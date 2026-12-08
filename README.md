@@ -1,4 +1,4 @@
-![Minimus Folio — Publish governed documentation pipelines](docs/social-preview.png)
+![Minimus Folio Writer workspace with the Outline, draft, and Editing tools](docs/social-preview.png)
 
 [![CI](https://github.com/thegitpit/minimus-folio/actions/workflows/ci.yml/badge.svg)](https://github.com/thegitpit/minimus-folio/actions/workflows/ci.yml)
 [![Live Demo](https://img.shields.io/badge/demo-live%20on%20GitHub%20Pages-2f6567)](https://thegitpit.github.io/minimus-folio/)
@@ -7,10 +7,11 @@
 
 # Minimus Folio
 
-**Publish governed documentation pipelines.**  
+**A browser-local editor for drafting, reviewing, and publishing structured help-center content.**
+
 **Chris Iacofano** · [minimus.digital/folio/](https://minimus.digital/folio/)
 
-Minimus Folio is a browser-local editor for structured editorial authoring, documentation governance, and verifiable static publishing. Open a sample guide, edit against structured section patterns, preview the page, and export a review bundle or publish a local help center directory. Drafts save in your browser.
+Open a sample guide, draft with reusable sections, and preview the page. Export a review bundle or publish a local help center directory. Drafts save in your browser.
 
 **[Try the live demo →](https://thegitpit.github.io/minimus-folio/)** *(runs entirely in your browser; nothing is uploaded)*
 
@@ -37,7 +38,7 @@ The portable demo runs offline with Node.js 24+. The walkthrough is tested in Ch
 
 The editor opens **Create and save your first draft**. Change the opening paragraph, wait for **Saved in this browser**, and reload to see it persist. Open **Preview** to read the draft. In **Review**, try **Revision compare** against the earlier sample and download a review file.
 
-![Minimus Folio Writer workspace with Revision compare open](docs/revision-compare.png)
+![Revision compare in Edits in place shows the original and edited opening paragraph](docs/revision-compare.png)
 
 **Choose an article** opens **My drafts** first. **New blank draft** and **Duplicate current** keep extra copies in this browser. The library keeps the 50 newest and names any older draft it removes. The open draft stays. **Import draft (.json, .md)** reads Minimus Folio JSON, Tiptap JSON, Markdown (`.md` or `.markdown`), or Storyblok JSON. Files larger than 2 MB are refused. A Minimus Folio JSON file can replace the starter or My drafts entry it was saved from, after you confirm. Comments and decision notes in that JSON come back with the draft. Markdown, Storyblok JSON, Tiptap JSON, and any other file open as a new draft in My drafts.
 
@@ -48,6 +49,14 @@ The editor opens **Create and save your first draft**. Change the opening paragr
 - **Blank article**
 - **Use reusable sections and Preview**, which walks through adding a warning and checking the layout
 - **Check Article Health and export a review bundle**, which explains findings, checkpoints, and downloads
+
+Open the reusable sections guide, insert a **Warning** in Write, and switch to **Preview** to see the warning below the **Jump to** navigation.
+
+![Desktop Preview shows a reusable warning and the Jump to navigation](docs/preview-surface.png)
+
+In the Article Health guide, refresh Preview and choose **Review → Article health** to see the six writing standards and any editorial suggestions.
+
+![Article Health shows all six writing standards and a suggestion to add key takeaways](docs/article-health.png)
 
 Follow guide links in Preview. In Write, clicking a link edits it. Drafts are saved per browser profile, address, and port. **Reset current draft** discards the open draft's edits and checkpoint, so copy any text you want to keep before resetting or clearing browser data. An HTML review report cannot restore a draft. Review JSON and Markdown can be imported again from **Choose an article**.
 
@@ -119,3 +128,5 @@ Bug reports, ideas, and small fixes are welcome. See [CONTRIBUTING.md](CONTRIBUT
 The Minimus Folio code is available under the [MIT License](LICENSE). The bundled dependencies and Atkinson Hyperlegible Next font keep their respective terms. See [third-party notices](NOTICES.txt) and the [Atkinson Hyperlegible Next font license](assets/atkinson-hyperlegible-next-OFL.txt). Review the notices when dependencies change.
 
 You may redistribute the Minimus Folio name, logo, and wordmark as bundled with an unmodified copy of the portable demo. Use your own branding when you distribute a modified version or present a fork as a separate project.
+
+See the [brand guide](docs/branding.md) for the wordmark, palette, product description, and screenshot recipe.

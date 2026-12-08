@@ -44,6 +44,7 @@ jobs:
             await cp("dist-demo", "dist-pages", { recursive: true });
             await rm("dist-pages/serve.mjs", { force: true });
             await rm("dist-pages/routes.mjs", { force: true });
+            await copyFile("docs/social-preview.png", "dist-pages/social-preview.png");
             await writeFile("dist-pages/.nojekyll", "");
             await copyFile("dist-pages/index.html", "dist-pages/404.html");
             for (const route of guidePaths) {

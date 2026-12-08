@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none" role="img" aria-labelledby="t">
+  <title id="t">Minimus Folio</title>
+  <rect x="1" y="1" width="30" height="30" rx="6" fill="#f2ead3" stroke="#d8ccb0" stroke-width="1" />
+  <g stroke="#323631" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="8" y="6.25" width="16" height="19.5" rx="1.5" />
+    <path d="M12 11.75h8" stroke="#2f6567" />
+    <path d="M12 16h8M12 20.25h5.25" />
+  </g>
+</svg>

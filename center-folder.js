@@ -1,0 +1,900 @@
+import { canonicalJSONString, compileArticlePackage, contentFingerprint } from "./article-package.js";
+import { isCenterArticleId, upsertCenterArticle } from "./center-library.js";
+import { isCustomDraftId } from "./draft-library.js";
+import { parseImportedDraftJSON } from "./draft-portability.js";
+import { persistableWriterDocumentJSON, writerLocalImageContentHash } from "./local-image-drop.js";
+import { compileLocalReviewData, normalizeReviewNotes, reviewPublishable, serializeLocalReviewJSON } from "./review-bundle.js";
+import {
+  applySharedSectionReplacement,
+  findPatternInstance,
+  mapPatternInstance,
+  planSharedSectionReplacement,
+  sharedSectionRecordFromInstance,
+  sharedSectionSource,
+  withSharedSectionSource,
+} from "./writer-engine.js";
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+const CATALOG_PATH = "catalog.json";
+const articlePath = (id) => `articles/${id}.json`;
+const imagePath = (hash) => `images/${hash}`;
+const reviewTempPath = (id) => `articles/${id}.json.tmp`;
+const CATALOG_TEMP_PATH = "catalog.json.tmp";
+
+const asBytes = (value) => {
+  if (typeof value === "string") return textEncoder.encode(value);
+  if (value instanceof Uint8Array) return new Uint8Array(value);
+  return new Uint8Array(value || []);
+};
+
+const sha256 = (bytes) => writerLocalImageContentHash(asBytes(bytes));
+
+const decode = (bytes) => textDecoder.decode(asBytes(bytes));
+
+const stampFrom = (now) => {
+  const parsed = Date.parse(now || "");
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : new Date().toISOString();
+};
+
+const relativePath = (value) => String(value || "").replaceAll("\\", "/").replace(/^\/+/u, "");
+
+const ROOT_RELATIVE_CENTER_PATH = /^\/[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/u;
+
+const normalizeCenterPath = (value) => {
+  const path = String(value ?? "").trim().replace(/\/+$/u, "");
+  return ROOT_RELATIVE_CENTER_PATH.test(path) ? path : "";
+};
+
+const centerPathsMatch = (existing, path) => {
+  const normalized = normalizeCenterPath(existing);
+  if (normalized) return normalized === path;
+  return String(existing ?? "").trim() === path;
+};
+
+const cleanCenterCategory = (value) => String(value ?? "").replace(/\s+/gu, " ").trim().slice(0, 80);
+
+const refusedAdd = (scratchId, error) => ({
+  ok: false,
+  wrote: false,
+  openId: null,
+  scratchId: String(scratchId || ""),
+  error,
+});
+
+// Decides whether a scratch draft may join the center. It does not write.
+export const decideAddToCenter = ({
+  id,
+  path,
+  category,
+  articles = [],
+  scratchId,
+} = {}) => {
+  const scratch = String(scratchId || "");
+  if (!isCustomDraftId(scratch)) {
+    return { ok: false, scratchId: scratch, error: "Only a scratch draft can be added to the center." };
+  }
+  const centerId = String(id ?? "").trim();
+  if (!isCenterArticleId(centerId)) {
+    return {
+      ok: false,
+      scratchId: scratch,
+      error: "Choose a center id made of lowercase letters, numbers, and hyphens. Sample guides, templates, and draft- ids stay out of the center.",
+    };
+  }
+  const centerPath = normalizeCenterPath(path);
+  if (!centerPath) {
+    return { ok: false, scratchId: scratch, error: "Use a path that starts with /." };
+  }
+  const centerCategory = cleanCenterCategory(category);
+  if (!centerCategory) {
+    return { ok: false, scratchId: scratch, error: "Add a category before this draft joins the center." };
+  }
+  const rows = Array.isArray(articles) ? articles : [];
+  if (rows.some((row) => row && String(row.id || "").trim() === centerId)) {
+    return { ok: false, scratchId: scratch, error: "That center id is already in the folder." };
+  }
+  if (rows.some((row) => row && centerPathsMatch(row.path, centerPath))) {
+    return { ok: false, scratchId: scratch, error: "That path is already used by another center article." };
+  }
+  return {
+    ok: true,
+    id: centerId,
+    path: centerPath,
+    category: centerCategory,
+    openId: centerId,
+    scratchId: scratch,
+  };
+};
+
+const sniffContentType = (bytes) => {
+  const view = asBytes(bytes);
+  if (view.length >= 8 && view[0] === 0x89 && view[1] === 0x50 && view[2] === 0x4e && view[3] === 0x47) return "image/png";
+  if (view.length >= 3 && view[0] === 0xff && view[1] === 0xd8 && view[2] === 0xff) return "image/jpeg";
+  if (view.length >= 6 && view[0] === 0x47 && view[1] === 0x49 && view[2] === 0x46) return "image/gif";
+  if (view.length >= 12 && view[0] === 0x52 && view[1] === 0x49 && view[2] === 0x46 && view[3] === 0x46) return "image/webp";
+  return "application/octet-stream";
+};
+
+const filenameForHash = (document, hash) => {
+  let filename = "";
+  const visit = (node) => {
+    if (filename || !node || typeof node !== "object") return;
+    if (node.type === "assetBlock" && node.attrs?.contentHash === hash) {
+      filename = String(node.attrs.title || node.attrs.filename || "");
+    }
+    for (const child of node.content || []) visit(child);
+  };
+  visit(document);
+  return filename;
+};
+
+export const centerDocumentImageHashes = (document) => {
+  const hashes = [];
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    const hash = node.type === "assetBlock" ? String(node.attrs?.contentHash || "") : "";
+    if (/^[a-f0-9]{64}$/u.test(hash) && !hashes.includes(hash)) hashes.push(hash);
+    for (const child of node.content || []) visit(child);
+  };
+  visit(document);
+  return hashes;
+};
+
+const contentProjection = ({ id, title, document, notes, publishable }) => ({
+  id: String(id || ""),
+  title: String(title || ""),
+  document: document ? persistableWriterDocumentJSON(document) : null,
+  notes: normalizeReviewNotes(notes),
+  publishable: publishable === true,
+});
+
+const reviewFingerprint = (parts) => contentFingerprint(contentProjection(parts));
+
+const hashCatalogRow = (row) => sha256(canonicalJSONString(row));
+
+const memoryFilesystem = (files) => {
+  const map = new Map();
+  for (const file of files || []) {
+    const path = relativePath(file?.path || file?.name);
+    if (!path) continue;
+    map.set(path, asBytes(file.bytes));
+  }
+  return {
+    kind: "picked-files",
+    async readFile(path) {
+      const key = relativePath(path);
+      return map.has(key) ? map.get(key) : null;
+    },
+    async writeFile() {
+      throw new Error("Picked center files cannot be written back to the folder.");
+    },
+    async rename() {
+      throw new Error("Picked center files cannot be written back to the folder.");
+    },
+    async list(directory) {
+      const prefix = relativePath(directory);
+      const base = prefix ? `${prefix}/` : "";
+      const names = new Set();
+      for (const path of map.keys()) {
+        if (base && !path.startsWith(base)) continue;
+        const rest = base ? path.slice(base.length) : path;
+        const name = rest.split("/")[0];
+        if (name) names.add(name);
+      }
+      return [...names];
+    },
+  };
+};
+
+const catalogFromBytes = (bytes) => {
+  if (!bytes) return { ok: false, error: "The center folder has no catalog.json." };
+  let catalog;
+  try {
+    catalog = JSON.parse(decode(bytes));
+  } catch {
+    return { ok: false, error: "catalog.json is not valid JSON." };
+  }
+  if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) {
+    return { ok: false, error: "catalog.json must be a JSON object." };
+  }
+  const articles = Array.isArray(catalog.articles) ? catalog.articles : [];
+  return { ok: true, catalog, articles };
+};
+
+const readCatalogFile = async (filesystem) => catalogFromBytes(await filesystem.readFile(CATALOG_PATH));
+
+const skipped = (id, reason, path = "") => ({ id: String(id || ""), path: String(path || ""), reason });
+
+const compileCenterReview = ({ id, title, document, notes, publishable }) => {
+  const articlePackage = compileArticlePackage({
+    documentId: id,
+    title: title || "",
+    editorJSON: persistableWriterDocumentJSON(document) || { type: "doc", content: [{ type: "paragraph" }] },
+    entryMode: id,
+    breadcrumb: "Minimus Folio › Help Center",
+    kicker: "Help Center",
+    meta: "Draft",
+    source: { kind: "center-article" },
+  });
+  return compileLocalReviewData(
+    articlePackage,
+    notes === undefined ? undefined : notes,
+    publishable,
+  );
+};
+
+const readReviewFile = async (filesystem, id) => {
+  const bytes = await filesystem.readFile(articlePath(id));
+  if (!bytes) return { ok: false, missing: true };
+  const text = decode(bytes);
+  let raw = null;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    raw = null;
+  }
+  const imported = parseImportedDraftJSON(text, { maxBytes: Number.MAX_SAFE_INTEGER });
+  if (!imported.ok) return { ok: false, missing: false, bytes, raw };
+  return {
+    ok: true,
+    bytes,
+    raw,
+    imported,
+    publishable: reviewPublishable(raw),
+    reviewHash: await sha256(bytes),
+  };
+};
+
+const hydrateImages = async (filesystem, document, imageStore) => {
+  const images = [];
+  for (const contentHash of centerDocumentImageHashes(document)) {
+    let record = null;
+    try {
+      record = imageStore?.get ? await imageStore.get(contentHash) : null;
+    } catch {
+      record = null;
+    }
+    if (record?.bytes && asBytes(record.bytes).byteLength) {
+      const bytes = asBytes(record.bytes);
+      images.push({
+        contentHash,
+        bytes,
+        contentType: record.contentType || sniffContentType(bytes),
+        filename: record.filename || filenameForHash(document, contentHash) || "image",
+      });
+      continue;
+    }
+    const sidecar = await filesystem.readFile(imagePath(contentHash));
+    if (!sidecar || !asBytes(sidecar).byteLength) continue;
+    const bytes = asBytes(sidecar);
+    images.push({
+      contentHash,
+      bytes,
+      contentType: sniffContentType(bytes),
+      filename: filenameForHash(document, contentHash) || "image",
+    });
+  }
+  return images;
+};
+
+const stageImages = async (images) => {
+  const staged = [];
+  for (const image of images || []) {
+    if (!image?.bytes) continue;
+    const bytes = asBytes(image.bytes);
+    const hash = await writerLocalImageContentHash(bytes);
+    if (image.contentHash && image.contentHash !== hash) {
+      return { ok: false, error: "Image bytes do not match the content hash." };
+    }
+    staged.push({
+      hash,
+      bytes,
+      contentType: image.contentType || sniffContentType(bytes),
+      filename: image.filename || "image",
+    });
+  }
+  return { ok: true, staged };
+};
+
+const writeSidecars = async (filesystem, staged) => {
+  for (const image of staged) {
+    const path = imagePath(image.hash);
+    const existing = await filesystem.readFile(path);
+    if (existing && asBytes(existing).byteLength) continue;
+    await filesystem.writeFile(path, image.bytes);
+  }
+};
+
+const catalogArticles = (catalog) => (Array.isArray(catalog?.articles) ? catalog.articles : []);
+
+const replaceCatalogRow = (catalog, id, row) => {
+  const articles = catalogArticles(catalog).map((item) => item);
+  const index = articles.findIndex((item) => item && item.id === id);
+  if (index >= 0) articles[index] = row;
+  else articles.push(row);
+  return { ...(catalog && typeof catalog === "object" && !Array.isArray(catalog) ? catalog : { version: 1 }), articles };
+};
+
+const confirmMessageFor = (title, id) =>
+  `The folder copy of "${title || id}" differs from the copy in this browser. Load the folder copy, or keep the browser copy?`;
+
+export const openCenterFolder = async ({ filesystem, files, browserCopies = {}, imageStore } = {}) => {
+  const port = filesystem || (files ? memoryFilesystem(files) : null);
+  if (!port) return { ok: false, error: "Choose a center folder to open.", articles: [], skipped: [] };
+  const catalogFile = await readCatalogFile(port);
+  if (!catalogFile.ok) return { ok: false, error: catalogFile.error, articles: [], skipped: [] };
+
+  const rows = catalogFile.articles.filter((row) => row && typeof row === "object" && !Array.isArray(row));
+  const pathCounts = new Map();
+  for (const row of rows) {
+    const path = typeof row.path === "string" ? row.path : "";
+    if (!path) continue;
+    pathCounts.set(path, (pathCounts.get(path) || 0) + 1);
+  }
+
+  const skippedRows = [];
+  const loaded = [];
+  const catalogIds = new Set();
+
+  for (const row of rows) {
+    const id = typeof row.id === "string" ? row.id.trim() : "";
+    const path = typeof row.path === "string" ? row.path : "";
+    if (!id) {
+      skippedRows.push(skipped("(missing id)", "unreadable-review", path));
+      continue;
+    }
+    catalogIds.add(id);
+    if (path && pathCounts.get(path) > 1) {
+      skippedRows.push(skipped(id, "duplicate-path", path));
+      continue;
+    }
+    const review = await readReviewFile(port, id);
+    if (review.missing) {
+      skippedRows.push(skipped(id, "missing-review-file", path));
+      continue;
+    }
+    if (!review.ok) {
+      skippedRows.push(skipped(id, "unreadable-review", path));
+      continue;
+    }
+    if (review.imported.documentId !== id) {
+      skippedRows.push(skipped(id, "id-mismatch", path));
+      continue;
+    }
+    const notes = review.imported.reviewNotes;
+    const browserCopy = browserCopies?.[id];
+    const folderParts = {
+      id,
+      title: review.imported.title,
+      document: review.imported.document,
+      notes,
+      publishable: review.publishable === true,
+    };
+    const needsConfirm = Boolean(browserCopy) && reviewFingerprint(folderParts) !== reviewFingerprint({
+      id: browserCopy.id || id,
+      title: browserCopy.title,
+      document: browserCopy.document,
+      notes: browserCopy.notes,
+      publishable: browserCopy.publishable === true,
+    });
+    loaded.push({
+      id,
+      title: review.imported.title,
+      document: review.imported.document,
+      notes,
+      publishable: review.publishable,
+      fingerprint: reviewFingerprint(folderParts),
+      reviewHash: review.reviewHash,
+      catalogRowHash: await hashCatalogRow(row),
+      catalogRow: row,
+      images: await hydrateImages(port, review.imported.document, imageStore),
+      needsConfirm,
+      confirmMessage: needsConfirm ? confirmMessageFor(review.imported.title, id) : "",
+    });
+  }
+
+  let names = [];
+  try {
+    names = await port.list("articles");
+  } catch {
+    names = [];
+  }
+  for (const name of names || []) {
+    if (!String(name).endsWith(".json") || String(name).endsWith(".json.tmp")) continue;
+    const id = String(name).slice(0, -".json".length);
+    if (!id || catalogIds.has(id)) continue;
+    skippedRows.push(skipped(id, "review-not-in-catalog", articlePath(id)));
+  }
+
+  return {
+    ok: true,
+    catalog: catalogFile.catalog,
+    articles: loaded,
+    skipped: skippedRows,
+  };
+};
+
+export const resolveCenterOpen = ({ article, browserCopy = null, choice, storage } = {}) => {
+  if (!article) return { ok: false, error: "There is no center article to open." };
+  const browserDocument = browserCopy?.document ?? null;
+  const browserNotes = browserCopy?.notes ?? null;
+  const browserTitle = browserCopy?.title || "";
+  if (article.needsConfirm && choice !== "load-folder" && choice !== "keep-browser") {
+    return {
+      ok: true,
+      needsConfirm: true,
+      applied: null,
+      id: article.id,
+      title: browserTitle,
+      document: browserDocument,
+      notes: browserNotes,
+      message: article.confirmMessage,
+    };
+  }
+  if (choice === "keep-browser") {
+    return {
+      ok: true,
+      needsConfirm: false,
+      applied: "browser",
+      id: article.id,
+      title: browserTitle,
+      document: browserDocument,
+      notes: browserNotes,
+    };
+  }
+  if (storage) {
+    upsertCenterArticle(storage, {
+      id: article.id,
+      title: article.title || "",
+      updatedAt: article.catalogRow?.updated || new Date().toISOString(),
+    });
+  }
+  return {
+    ok: true,
+    needsConfirm: false,
+    applied: "folder",
+    id: article.id,
+    title: article.title || "",
+    document: article.document,
+    notes: article.notes ?? null,
+    publishable: article.publishable,
+    reviewHash: article.reviewHash,
+    catalogRowHash: article.catalogRowHash,
+    catalogRow: article.catalogRow,
+    images: article.images || [],
+  };
+};
+
+const conflictResult = () => ({
+  ok: false,
+  conflict: true,
+  wrote: false,
+  choices: ["keep-browser", "load-folder"],
+});
+
+const loadFolderCopy = async (filesystem, id, imageStore) => {
+  const review = await readReviewFile(filesystem, id);
+  if (!review.ok) {
+    return { ok: false, conflict: true, wrote: false, error: "The folder review file could not be read." };
+  }
+  const catalogFile = await readCatalogFile(filesystem);
+  const row = catalogFile.ok ? catalogFile.articles.find((item) => item && item.id === id) : null;
+  return {
+    ok: true,
+    conflict: true,
+    wrote: false,
+    applied: "folder",
+    id,
+    title: review.imported.title,
+    document: review.imported.document,
+    notes: review.imported.reviewNotes,
+    publishable: review.publishable,
+    images: await hydrateImages(filesystem, review.imported.document, imageStore),
+    reviewHash: review.reviewHash,
+    catalogRowHash: row ? await hashCatalogRow(row) : "",
+    catalogRow: row,
+  };
+};
+
+export const saveCenterArticle = async ({
+  filesystem,
+  id,
+  title,
+  document,
+  notes,
+  images = [],
+  imageStore,
+  expectedReviewHash,
+  expectedCatalogRowHash,
+  choice,
+  now,
+  publishable,
+  catalogRow,
+} = {}) => {
+  if (!filesystem || filesystem.kind === "picked-files") {
+    return { ok: false, wrote: false, conflict: false, error: "This save cannot re-read the center folder." };
+  }
+  if (choice === "load-folder") return loadFolderCopy(filesystem, id, imageStore);
+  const reviewOnDisk = await filesystem.readFile(articlePath(id));
+  const catalogFile = await readCatalogFile(filesystem);
+  const missingCatalog = catalogFile.error === "The center folder has no catalog.json.";
+  if (!catalogFile.ok && (!missingCatalog || expectedCatalogRowHash)) {
+    return { ok: false, wrote: false, conflict: false, error: catalogFile.error };
+  }
+  const currentReviewHash = reviewOnDisk ? await sha256(reviewOnDisk) : "";
+  const diskRow = catalogFile.ok ? catalogFile.articles.find((item) => item && item.id === id) : null;
+  const currentRowHash = diskRow ? await hashCatalogRow(diskRow) : "";
+  const conflict = currentReviewHash !== expectedReviewHash || currentRowHash !== expectedCatalogRowHash;
+
+  if (conflict && choice !== "keep-browser") return conflictResult();
+
+  const staged = await stageImages(images);
+  if (!staged.ok) return { ok: false, wrote: false, conflict: false, error: staged.error };
+  const referenced = centerDocumentImageHashes(document);
+  if (referenced.some((hash) => !staged.staged.some((image) => image.hash === hash))) {
+    return { ok: false, wrote: false, conflict: false, error: "An image in this article has no bytes to save." };
+  }
+
+  // Sidecars first, then the review file, then the catalog. A rename that throws stops the rest.
+  await writeSidecars(filesystem, staged.staged);
+  const review = compileCenterReview({ id, title, document, notes, publishable });
+  const reviewBytes = textEncoder.encode(serializeLocalReviewJSON(review));
+  await filesystem.writeFile(reviewTempPath(id), reviewBytes);
+  await filesystem.rename(reviewTempPath(id), articlePath(id));
+
+  const stamp = stampFrom(now);
+  const sourceRow = choice === "keep-browser" && catalogRow ? catalogRow : (diskRow || catalogRow || { id });
+  const writtenRow = { ...sourceRow, id, updated: stamp };
+  const nextCatalog = replaceCatalogRow(catalogFile.ok ? catalogFile.catalog : { version: 1, articles: [] }, id, writtenRow);
+  const catalogBytes = textEncoder.encode(`${JSON.stringify(nextCatalog, null, 2)}\n`);
+  await filesystem.writeFile(CATALOG_TEMP_PATH, catalogBytes);
+  await filesystem.rename(CATALOG_TEMP_PATH, CATALOG_PATH);
+
+  return {
+    ok: true,
+    wrote: true,
+    conflict: false,
+    applied: choice === "keep-browser" ? "browser" : undefined,
+    id,
+    review,
+    reviewHash: await sha256(reviewBytes),
+    catalogRowHash: await hashCatalogRow(writtenRow),
+    catalogRow: writtenRow,
+  };
+};
+
+// The scratch library stays untouched. A successful add returns the center id to open
+// and the scratch id of the pre-add copy. The folder write is saveCenterArticle.
+export const addScratchDraftToCenter = async ({
+  filesystem,
+  scratchId,
+  id,
+  path,
+  category,
+  title,
+  document,
+  notes,
+  images,
+  imageStore,
+  now,
+} = {}) => {
+  if (!filesystem || filesystem.kind === "picked-files") {
+    return refusedAdd(scratchId, "Open the center folder before adding a draft to it.");
+  }
+  const catalogFile = await readCatalogFile(filesystem);
+  if (!catalogFile.ok && catalogFile.error !== "The center folder has no catalog.json.") {
+    return refusedAdd(scratchId, catalogFile.error);
+  }
+  const articles = catalogFile.ok ? catalogFile.articles : [];
+  const decision = decideAddToCenter({ id, path, category, articles, scratchId });
+  if (!decision.ok) return refusedAdd(decision.scratchId, decision.error);
+
+  const existingReview = await filesystem.readFile(articlePath(decision.id));
+  const catalogHasRow = articles.some((row) => row && String(row.id || "").trim() === decision.id);
+  if (existingReview && catalogHasRow) {
+    return refusedAdd(decision.scratchId, "That center id is already in the folder.");
+  }
+
+  const saved = await saveCenterArticle({
+    filesystem,
+    id: decision.id,
+    title,
+    document,
+    notes,
+    images,
+    imageStore,
+    expectedReviewHash: existingReview ? await sha256(existingReview) : "",
+    expectedCatalogRowHash: "",
+    now,
+    catalogRow: { id: decision.id, path: decision.path, category: decision.category },
+  });
+  if (!saved.ok || !saved.wrote) {
+    return {
+      ...refusedAdd(decision.scratchId, saved.error || "This draft was not added to the center."),
+      conflict: saved.conflict === true,
+    };
+  }
+  return {
+    ok: true,
+    wrote: true,
+    openId: decision.id,
+    scratchId: decision.scratchId,
+    reviewHash: saved.reviewHash,
+    catalogRowHash: saved.catalogRowHash,
+    catalogRow: saved.catalogRow,
+  };
+};
+
+const downloadNames = (files, folderName) =>
+  `Save these files into the ${folderName} folder, replacing ${files.map((file) => file.path).join(", ")}.`;
+
+export const prepareCenterFolderDownload = async ({
+  id,
+  title,
+  document,
+  notes,
+  images = [],
+  folderName = "center",
+  now,
+  publishable,
+  expectedReviewHash,
+  pickedReviewBytes,
+  pickedCatalogBytes,
+  choice,
+} = {}) => {
+  let comparedReviewFile = false;
+  if (pickedReviewBytes) {
+    comparedReviewFile = true;
+    const pickedHash = await sha256(pickedReviewBytes);
+    if (expectedReviewHash && pickedHash !== expectedReviewHash && choice !== "keep-browser") {
+      if (choice === "load-folder") {
+        const imported = parseImportedDraftJSON(decode(pickedReviewBytes), { maxBytes: Number.MAX_SAFE_INTEGER });
+        if (!imported.ok) {
+          return { ok: false, wrote: false, conflict: true, comparedFolder: false, comparedReviewFile: true, error: imported.error, files: null };
+        }
+        return {
+          ok: true,
+          wrote: false,
+          conflict: true,
+          comparedFolder: false,
+          comparedReviewFile: true,
+          applied: "folder",
+          files: null,
+          id: imported.documentId,
+          title: imported.title,
+          document: imported.document,
+          notes: imported.reviewNotes,
+          reviewHash: pickedHash,
+        };
+      }
+      return {
+        ...conflictResult(),
+        comparedFolder: false,
+        comparedReviewFile: true,
+        files: null,
+      };
+    }
+  }
+
+  const staged = await stageImages(images);
+  if (!staged.ok) {
+    return { ok: false, wrote: false, conflict: false, comparedFolder: false, comparedReviewFile, error: staged.error, files: null };
+  }
+  const review = compileCenterReview({ id, title, document, notes, publishable });
+  const reviewBytes = textEncoder.encode(serializeLocalReviewJSON(review));
+  const files = [
+    ...staged.staged.map((image) => ({ path: imagePath(image.hash), bytes: image.bytes })),
+    { path: articlePath(id), bytes: reviewBytes },
+  ];
+  if (pickedCatalogBytes) {
+    const pickedCatalog = catalogFromBytes(pickedCatalogBytes);
+    if (!pickedCatalog.ok) {
+      return { ok: false, wrote: false, conflict: false, comparedFolder: false, comparedReviewFile, error: pickedCatalog.error, files: null };
+    }
+    const current = pickedCatalog.articles.find((item) => item && item.id === id) || { id };
+    const writtenRow = { ...current, id, updated: stampFrom(now) };
+    const nextCatalog = replaceCatalogRow(pickedCatalog.catalog, id, writtenRow);
+    files.push({ path: CATALOG_PATH, bytes: textEncoder.encode(`${JSON.stringify(nextCatalog, null, 2)}\n`) });
+  }
+  return {
+    ok: true,
+    wrote: false,
+    conflict: false,
+    comparedFolder: false,
+    comparedReviewFile,
+    prompt: downloadNames(files, folderName || "center"),
+    files,
+    review,
+  };
+};
+
+const SHARED_SECTION_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+const sectionPath = (id) => `sections/${id}.json`;
+
+const readSharedSectionFile = async (filesystem, id) => {
+  const path = sectionPath(id);
+  const bytes = filesystem ? await filesystem.readFile(path) : null;
+  if (!bytes || !asBytes(bytes).byteLength) return { ok: false, missing: true, path };
+  const view = asBytes(bytes);
+  let record = null;
+  try {
+    record = JSON.parse(decode(view));
+  } catch {
+    return { ok: false, missing: false, path, error: "Shared section file is not valid JSON." };
+  }
+  if (!record || typeof record !== "object" || Array.isArray(record)) {
+    return { ok: false, missing: false, path, error: "Shared section file must be a JSON object." };
+  }
+  return { ok: true, missing: false, path, record, sourceHash: await sha256(view) };
+};
+
+// Writes sections/<id>.json from the instance already in the article, then stores
+// that id and the file hash beside the instance's copy-on-insert provenance.
+export const saveSharedSection = async ({ filesystem, document, instanceId, sharedId } = {}) => {
+  if (!filesystem || filesystem.kind === "picked-files") {
+    return { ok: false, wrote: false, error: "This save cannot write the center folder." };
+  }
+  const id = String(sharedId || "").trim();
+  if (!SHARED_SECTION_ID.test(id)) {
+    return { ok: false, wrote: false, error: "Choose a shared section id made of lowercase letters, numbers, and hyphens." };
+  }
+  const instance = findPatternInstance(document, instanceId);
+  if (!instance?.attrs) return { ok: false, wrote: false, error: "That section instance is not in this article." };
+  const record = sharedSectionRecordFromInstance(instance.attrs, id);
+  const path = sectionPath(id);
+  const bytes = textEncoder.encode(`${JSON.stringify(record, null, 2)}\n`);
+  await filesystem.writeFile(path, bytes);
+  const sourceHash = await sha256(bytes);
+  const mapped = mapPatternInstance(document, instanceId, (attrs) => withSharedSectionSource(attrs, { id, sourceHash }));
+  if (!mapped.found) return { ok: false, wrote: true, id, path, sourceHash, error: "That section instance is not in this article." };
+  return { ok: true, wrote: true, id, path, sourceHash, document: mapped.document };
+};
+
+// Reads the shared record and offers replacement when its hash differs.
+// The returned document is the one passed in, still unchanged.
+export const inspectSharedSection = async ({ filesystem, document, instanceId } = {}) => {
+  const instance = findPatternInstance(document, instanceId);
+  if (!instance?.attrs) {
+    return { ok: false, offer: false, document, error: "That section instance is not in this article." };
+  }
+  const source = sharedSectionSource(instance.attrs);
+  const sharedId = source.sharedSectionId;
+  if (!sharedId) return { ok: true, offer: false, document, message: "" };
+  const file = await readSharedSectionFile(filesystem, sharedId);
+  if (!file.ok) return { ok: true, offer: false, document, message: "", missing: file.missing === true };
+  const plan = planSharedSectionReplacement({
+    attrs: instance.attrs,
+    record: file.record,
+    sourceHash: file.sourceHash,
+  });
+  return {
+    ok: true,
+    offer: plan.offer === true,
+    message: plan.message || "",
+    document,
+    sharedSectionId: sharedId,
+    storedHash: plan.storedHash || source.sharedSourceHash,
+    sourceHash: file.sourceHash,
+  };
+};
+
+// Applies a shared record only when the writer accepts. Publish does not call this.
+export const acceptSharedSectionReplacement = async ({ filesystem, document, instanceId } = {}) => {
+  const instance = findPatternInstance(document, instanceId);
+  if (!instance?.attrs) {
+    return { ok: false, document, error: "That section instance is not in this article." };
+  }
+  const sharedId = sharedSectionSource(instance.attrs).sharedSectionId;
+  if (!sharedId) return { ok: false, document, error: "This section is not a shared section." };
+  const file = await readSharedSectionFile(filesystem, sharedId);
+  if (!file.ok) {
+    return {
+      ok: false,
+      document,
+      error: file.missing ? "The shared section record is missing." : file.error,
+    };
+  }
+  const applied = applySharedSectionReplacement(instance.attrs, {
+    record: file.record,
+    sourceHash: file.sourceHash,
+  });
+  if (!applied.ok) return { ok: false, document, error: "The shared section was not replaced." };
+  const mapped = mapPatternInstance(document, instanceId, () => applied.attrs);
+  return {
+    ok: mapped.found,
+    document: mapped.found ? mapped.document : document,
+    sourceHash: file.sourceHash,
+    sharedSectionId: sharedId,
+  };
+};
+
+const missingFile = (error) => error?.name === "NotFoundError";
+
+const directoryHandle = async (root, parts, { create }) => {
+  let current = root;
+  for (const name of parts) current = await current.getDirectoryHandle(name, { create });
+  return current;
+};
+
+export const createFileSystemAccessPort = (rootHandle) => {
+  if (!rootHandle) throw new Error("A center folder handle is required.");
+  return {
+    kind: "file-system-access",
+    async readFile(path) {
+      const parts = relativePath(path).split("/").filter(Boolean);
+      const name = parts.pop();
+      if (!name) return null;
+      try {
+        const directory = await directoryHandle(rootHandle, parts, { create: false });
+        const handle = await directory.getFileHandle(name);
+        const file = await handle.getFile();
+        return new Uint8Array(await file.arrayBuffer());
+      } catch (error) {
+        if (missingFile(error)) return null;
+        throw error;
+      }
+    },
+    async writeFile(path, bytes) {
+      const parts = relativePath(path).split("/").filter(Boolean);
+      const name = parts.pop();
+      const directory = await directoryHandle(rootHandle, parts, { create: true });
+      const handle = await directory.getFileHandle(name, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(asBytes(bytes));
+      await writable.close();
+    },
+    async rename(from, to) {
+      const fromParts = relativePath(from).split("/").filter(Boolean);
+      const toParts = relativePath(to).split("/").filter(Boolean);
+      const fromName = fromParts.pop();
+      const toName = toParts.pop();
+      const fromDirectory = await directoryHandle(rootHandle, fromParts, { create: false });
+      const toDirectory = await directoryHandle(rootHandle, toParts, { create: true });
+      const source = await fromDirectory.getFileHandle(fromName);
+      const sameDirectory = fromParts.join("/") === toParts.join("/");
+      let backupName = "";
+      try {
+        const existing = await toDirectory.getFileHandle(toName);
+        backupName = `.${toName}.replacing`;
+        await existing.move(backupName);
+      } catch (error) {
+        if (!missingFile(error)) throw error;
+        backupName = "";
+      }
+      try {
+        if (sameDirectory) await source.move(toName);
+        else await source.move(toDirectory, toName);
+      } catch (error) {
+        if (backupName) {
+          const backup = await toDirectory.getFileHandle(backupName);
+          await backup.move(toName);
+        }
+        throw error;
+      }
+      if (backupName) {
+        try {
+          await toDirectory.removeEntry(backupName);
+        } catch {
+          // The replacement is already in place.
+        }
+      }
+    },
+    async list(path) {
+      try {
+        const directory = await directoryHandle(rootHandle, relativePath(path).split("/").filter(Boolean), { create: false });
+        const names = [];
+        const iterator = typeof directory.entries === "function" ? directory.entries() : directory.values();
+        for await (const entry of iterator) {
+          const name = Array.isArray(entry) ? entry[0] : entry?.name;
+          if (name) names.push(name);
+        }
+        return names;
+      } catch (error) {
+        if (missingFile(error)) return [];
+        throw error;
+      }
+    },
+  };
+};

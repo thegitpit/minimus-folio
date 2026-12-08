@@ -1,0 +1,41 @@
+{
+  "name": "minimus-folio",
+  "version": "1.0.0",
+  "description": "Publish governed documentation pipelines — browser-local editorial authoring, structured sections, and review exports.",
+  "license": "MIT",
+  "author": {
+    "name": "Chris Iacofano",
+    "url": "https://minimus.digital/folio/"
+  },
+  "homepage": "https://minimus.digital/folio/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thegitpit/minimus-folio.git"
+  },
+  "bugs": {
+    "url": "https://github.com/thegitpit/minimus-folio/issues"
+  },
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.13.1",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "build:demo": "node build.mjs",
+    "package:demo": "node scripts/package-demo.mjs",
+    "verify": "node build.mjs && node --test verify.test.mjs",
+    "verify:preview": "node build.mjs && node --test --test-name-pattern=Static verify.test.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/atkinson-hyperlegible-next": "5.3.0",
+    "@tiptap/core": "3.35.1",
+    "@tiptap/pm": "3.35.1",
+    "@tiptap/starter-kit": "3.35.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "esbuild": "0.28.2"
+  }
+}

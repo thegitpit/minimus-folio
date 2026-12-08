@@ -1,0 +1,3843 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { execFileSync, spawnSync } from "node:child_process";
+import vm from "node:vm";
+import { chromium, expect } from "@playwright/test";
+import { guides, related, catalog } from "./guides.js";
+import { compileRelatedLinkFinder } from "./related-link-finder.js";
+import { compileArticlePackage } from "./article-package.js";
+import { compileArticleHealth, FOLIO_ARTICLE_HEALTH_VERSION, EDITORIAL_HEALTH_CHECK_IDS } from "./article-health.js";
+import {
+  FOLIO_REVIEW_BUNDLE_VERSION,
+  compileLocalReviewData,
+  compileReviewBundle,
+  renderReviewBundle,
+  reviewFindingsLabel,
+  sectionKindsFromContent,
+} from "./review-bundle.js";
+import { FOLIO_REVISION_COMPARE_VERSION, compileRevisionComparison, revisionHealthSignals } from "./revision-compare.js";
+import { createDraftSummary, DRAFT_SUMMARY_VERSION, isDraftSummary } from "./draft-summary.js";
+import {
+  articleMarkdownFilename,
+  browserWorkflowFromReviewImport,
+  compileArticleMarkdown,
+  IMPORTED_DRAFT_MAX_BYTES,
+  parseImportedDraftFile,
+  parseImportedDraftJSON,
+  parseImportedMarkdown,
+} from "./draft-portability.js";
+import {
+  addScratchDraftToCenter,
+  openCenterFolder,
+  prepareCenterFolderDownload,
+  resolveCenterOpen,
+  saveCenterArticle,
+} from "./center-folder.js";
+import * as centerFolderApi from "./center-folder.js";
+import { patternDefinition, validateMacroDefinition } from "./section-editor/pattern-definitions.js";
+import {
+  CENTER_LIBRARY_KEY,
+  isCenterArticleId,
+  placeImportedDraft,
+  readCenterLibrary,
+} from "./center-library.js";
+import {
+  createCustomDraftEntry,
+  deleteCustomDraftEntry,
+  DRAFT_LIBRARY_KEY,
+  draftLimitNotice,
+  isCustomDraftId,
+  readDraftLibrary,
+  upsertCustomDraftEntry,
+} from "./draft-library.js";
+import { createDemoStorage, demoStorageKey } from "./runtime-boundary.js";
+import {
+  DEFAULT_STORYBLOK_BLOK_MAPPING,
+  compileStoryblokBloks,
+  compileStoryblokRichtext,
+  storyblokExportFilename,
+  validateStoryblokMapping,
+} from "./storyblok-plugin.js";
+import { validateDemoAllowlist } from "./scripts/package-demo.mjs";
+import { backfillWriterDefinitionReceipts, patternAttributeValueEqual } from "./writer-engine.js";
+
+const root = resolve(process.env.DEMO_ROOT || "dist-demo");
+const { createDemoServer, safePackagePath } = await import(
+  pathToFileURL(root + "/serve.mjs")
+);
+const output = resolve(".artifacts/walkthrough");
+test("Static package, routes, notices and exact allowlist", async () => {
+  const list = JSON.parse(await readFile("demo/package-allowlist.json"));
+  await validateDemoAllowlist(root, list);
+  await assert.rejects(
+    validateDemoAllowlist(root, { ...list, files: list.files.slice(1) }),
+  );
+  assert.equal(safePackagePath("/%2e%2e/private"), null);
+  const projectLicense = await readFile("LICENSE", "utf8");
+  assert.match(projectLicense, /^MIT License\n/);
+  assert.equal(await readFile(root + "/LICENSE", "utf8"), projectLicense);
+  assert.match(await readFile(root + "/NOTICES.txt", "utf8"), /Tiptap GmbH/);
+  assert.match(
+    await readFile(root + "/assets/atkinson-hyperlegible-next-OFL.txt", "utf8"),
+    /OPEN FONT LICENSE/i,
+  );
+  const code = await readFile(root + "/app.js", "utf8");
+  assert.doesNotMatch(code, /\b(fetch|XMLHttpRequest|WebSocket|sendBeacon)\b/);
+  const hosts = [
+    ...new Set(
+      [...code.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)].map((m) => m[1]),
+    ),
+  ].sort();
+  assert.deepEqual(hosts, [
+    "prosemirror.net",
+    "writer.invalid",
+  ]);
+  const report = compileRelatedLinkFinder({
+    bridge: related,
+    currentArticle: related.articles[0],
+    document: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Preview sections review bundle" }],
+        },
+      ],
+    },
+    now: new Date().toISOString(),
+  });
+  assert.deepEqual(
+    report.suggestions.map((s) => s.href).sort(),
+    guides
+      .slice(1)
+      .map((g) => g.path)
+      .sort(),
+  );
+  const png = await readFile(root + "/" + catalog.assets[0].src);
+  assert.deepEqual(
+    [png.length, png.readUInt32BE(16), png.readUInt32BE(20)],
+    [
+      catalog.assets[0].bytes,
+      catalog.assets[0].width,
+      catalog.assets[0].height,
+    ],
+  );
+});
+
+test("Local review data keeps protected source payloads in the browser", () => {
+  const managed = {
+    type: "managedBlock",
+    attrs: {
+      managedId: "demo",
+      title: "Protected demo",
+      description: "Example block",
+      rawSource: "internal-source-bytes",
+      originalRawSource: "original-internal-source-bytes",
+      sourceComponent: "internal-component",
+    },
+  };
+  const articlePackage = compileArticlePackage({
+    title: "Review",
+    editorJSON: { type: "doc", content: [managed] },
+  });
+  const review = compileLocalReviewData(articlePackage);
+  assert.deepEqual(review.document.value.content[0].attrs, {
+    managedId: "demo",
+    title: "Protected demo",
+    description: "Example block",
+  });
+  assert.doesNotMatch(JSON.stringify(review), /internal-source-bytes|internal-component|rawSource/i);
+  assert.deepEqual(articlePackage.document.value.content[0], managed);
+  assert.ok(review.checks.source_blocks_preserved.length);
+});
+
+test("Existing pattern drafts load when pattern attrs were stored as JSON strings", () => {
+  const legacy = {
+    type: "doc",
+    content: [{
+      type: "patternBlock",
+      attrs: {
+        patternType: "warning",
+        message: "Careful",
+        patternData: JSON.stringify({ body: "Copy your text first." }),
+        lockedPaths: JSON.stringify(["message"]),
+        editablePaths: "[]",
+        provenance: JSON.stringify({ mode: "copy-on-insert", insertion_origin: "writer-section-gallery" }),
+      },
+    }],
+  };
+  const loaded = backfillWriterDefinitionReceipts(legacy);
+  const attrs = loaded.content[0].attrs;
+  assert.deepEqual(attrs.patternData, { body: "Copy your text first." });
+  assert.deepEqual(attrs.lockedPaths, ["message"]);
+  assert.deepEqual(attrs.editablePaths, []);
+  assert.equal(typeof attrs.provenance, "object");
+  assert.equal(Array.isArray(attrs.provenance), false);
+  assert.equal(patternAttributeValueEqual(attrs.patternData, JSON.stringify(attrs.patternData)), true);
+  assert.equal(patternAttributeValueEqual(attrs.patternData, { body: "Changed" }), false);
+  const again = backfillWriterDefinitionReceipts(JSON.parse(JSON.stringify(loaded)));
+  assert.deepEqual(again.content[0].attrs.patternData, attrs.patternData);
+  assert.equal(legacy.content[0].attrs.patternData.includes("Copy your text first."), true);
+});
+
+test("Article Health reports a protected-block edit as drift without Revision Compare", () => {
+  const managed = (id, rawSource) => ({
+    type: "managedBlock",
+    attrs: {
+      managedId: id,
+      title: "Protected block",
+      rawSource,
+      sourceComponent: "demo",
+    },
+  });
+  const prose = {
+    type: "paragraph",
+    content: [{ type: "text", text: "Open the screen and choose the option that finishes the task." }],
+  };
+  const baselineDocument = { type: "doc", content: [prose, managed("walkthrough", "original-bytes")] };
+  const baseline = {
+    immutable: true,
+    source_kind: "imported_source",
+    source_drift: false,
+    title: "A titled draft for the reader",
+    document: baselineDocument,
+  };
+  const signalsFor = (document, record = baseline) => revisionHealthSignals({
+    baseline: record,
+    protectedSourceBaseline: baseline,
+    current: { title: baseline.title, document },
+    generatedFrom: { entry_mode: "existing", local_document_id: "existing", prototype_version: "test" },
+  });
+  const comparedDrift = (document, record = baseline) => compileRevisionComparison({
+    baseline: record,
+    protectedSourceBaseline: baseline,
+    current: { title: baseline.title, document },
+    generatedFrom: { entry_mode: "existing", local_document_id: "existing", prototype_version: "test" },
+  }).baseline.source_drift === true;
+  const healthForSignals = (document, signals) => compileArticleHealth({
+    articlePackage: compileArticlePackage({
+      documentId: "existing",
+      title: baseline.title,
+      editorJSON: document,
+      protectedSourceBaseline: baseline,
+    }),
+    previewState: { state: "current" },
+    draftState: {
+      review_status: "draft",
+      has_unsaved_changes: false,
+      storage_available: true,
+      prototype_version: "test",
+    },
+    revisionSignals: { ...signals, protected_source_present: true },
+  });
+
+  const unchanged = signalsFor(baselineDocument);
+  assert.equal(unchanged.baseline_available, true);
+  assert.equal(unchanged.protected_source_drift, false);
+  assert.equal(unchanged.protected_source_drift, comparedDrift(baselineDocument));
+  assert.equal(
+    healthForSignals(baselineDocument, unchanged).findings.some((finding) => finding.check_id === "protected_source_drift"),
+    false,
+  );
+
+  const editedDocument = { type: "doc", content: [prose, managed("walkthrough", "edited-bytes")] };
+  const edited = signalsFor(editedDocument);
+  assert.equal(edited.protected_source_drift, true);
+  assert.equal(edited.unavailable_reason, null);
+  assert.equal(edited.protected_source_drift, comparedDrift(editedDocument));
+  assert.equal(
+    healthForSignals(editedDocument, edited).findings.some((finding) => finding.check_id === "protected_source_drift"),
+    true,
+  );
+
+  const addedDocument = {
+    type: "doc",
+    content: [prose, managed("walkthrough", "original-bytes"), managed("extra", "new-bytes")],
+  };
+  const added = signalsFor(addedDocument);
+  assert.equal(added.protected_source_drift, true);
+  assert.equal(added.protected_source_drift, comparedDrift(addedDocument));
+  assert.equal(
+    healthForSignals(addedDocument, added).findings.some((finding) => finding.check_id === "protected_source_drift"),
+    true,
+  );
+
+  const recorded = signalsFor(baselineDocument, { ...baseline, source_drift: true });
+  assert.equal(recorded.protected_source_drift, true);
+  assert.equal(recorded.protected_source_drift, comparedDrift(baselineDocument, { ...baseline, source_drift: true }));
+});
+
+test("Markdown export and JSON draft import are safe and round-trip cleanly", () => {
+  const doc = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "Read " },
+          { type: "text", text: "safe", marks: [{ type: "bold" }, { type: "link", attrs: { href: "/review" } }] },
+          { type: "text", text: " and " },
+          { type: "text", text: "unsafe", marks: [{ type: "link", attrs: { href: "javascript:alert(1)" } }] },
+        ],
+      },
+      { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Steps" }] },
+      {
+        type: "orderedList",
+        content: [
+          { type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "First step" }] }] },
+        ],
+      },
+      {
+        type: "patternBlock",
+        attrs: { patternType: "warning", message: "Copy your text first." },
+      },
+      {
+        type: "assetBlock",
+        attrs: { assetId: "toolbar", alt: "Toolbar screenshot", src: "blob:http://127.0.0.1/temp" },
+      },
+      {
+        type: "managedBlock",
+        attrs: { managedId: "m1", title: "Protected block", rawSource: "secret-raw-bytes" },
+      },
+      {
+        type: "paragraph",
+        attrs: { templateGuidance: true },
+        content: [{ type: "text", text: "Unreplaced guidance" }],
+      },
+    ],
+  };
+  const markdown = compileArticleMarkdown({
+    title: "Portability Guide",
+    document: doc,
+    assets: catalog.assets,
+  });
+  assert.match(markdown, /^# Portability Guide\n\n/);
+  assert.match(markdown, /\[(\*\*safe\*\*)\]\(\/review\)/);
+  assert.doesNotMatch(markdown, /javascript:/i);
+  assert.match(markdown, /## Steps\n\n1\. First step/);
+  assert.match(markdown, /> \*\*Warning:\*\* Copy your text first\./);
+  assert.match(markdown, /!\[Toolbar screenshot\]\(toolbar\.png\)/);
+  assert.match(markdown, /<!-- Protected block: Protected block -->/);
+  assert.doesNotMatch(markdown, /secret-raw-bytes|Unreplaced guidance/);
+  assert.equal(articleMarkdownFilename("Portability Guide"), "minimus-folio-portability-guide.md");
+
+  const exported = compileLocalReviewData(compileArticlePackage({
+    documentId: "existing",
+    title: "Portability Guide",
+    editorJSON: doc,
+  }));
+  const imported = parseImportedDraftJSON(JSON.stringify(exported));
+  assert.equal(imported.ok, true);
+  assert.equal(imported.title, "Portability Guide");
+  assert.equal(imported.documentId, "existing");
+  assert.doesNotMatch(JSON.stringify(imported.document), /blob:/);
+
+  const polluted = parseImportedDraftJSON('{"type":"doc","__proto__":{"polluted":true},"content":[{"type":"paragraph","content":[{"type":"text","text":"ok"}]}]}');
+  assert.equal(polluted.ok, true);
+  assert.equal(Object.hasOwn(polluted.document, "__proto__"), false);
+  assert.equal(parseImportedDraftJSON("{bad").ok, false);
+  assert.equal(parseImportedDraftJSON('{"hello":"world"}').ok, false);
+});
+
+test("Review JSON round-trips comments and decision notes outside Markdown", () => {
+  const articlePackage = compileArticlePackage({
+    documentId: "existing",
+    title: "Noted draft",
+    editorJSON: {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "The article body." }] }],
+    },
+  });
+  const commentBody = "<script>alert(1)</script> Say this in the comment body " + "B".repeat(1200);
+  const activity = [{
+    id: "activity-old",
+    kind: "change",
+    title: "Old change",
+    body: "dropped oldest change",
+    createdAt: "2026-12-01T00:00:00.000Z",
+  }];
+  for (let index = 0; index < 48; index += 1) {
+    activity.push({
+      id: `activity-change-${index}`,
+      kind: index === 3 ? "nope" : "change",
+      title: index === 3 ? "T".repeat(200) : `Change ${index}`,
+      body: index === 3 ? "D".repeat(1300) : `kept change ${index}`,
+      createdAt: index === 3 ? "not-a-date" : "2026-12-06T18:00:00.000Z",
+    });
+  }
+  activity.push(
+    {
+      id: "activity-status",
+      kind: "status",
+      title: "Marked ready",
+      body: "kept status note",
+      createdAt: "2026-12-06T18:30:00.000Z",
+    },
+    {
+      id: "activity-decision",
+      kind: "decision",
+      title: "Decision note",
+      body: "Keep this decision note",
+      createdAt: "2026-12-06T19:00:00.000Z",
+      extra: "drop-me",
+    },
+  );
+  const notes = {
+    comments: [
+      {
+        id: "comment-4",
+        quote: "<script>alert(1)</script> " + "Q".repeat(240),
+        body: commentBody,
+        location: "Opening paragraph " + "L".repeat(180),
+        status: "resolved",
+        extra: "drop-me",
+      },
+      {
+        id: "comment-2",
+        quote: "Open quote",
+        body: "Still open",
+        location: "Steps",
+        status: "open",
+      },
+    ],
+    activity,
+  };
+  const review = compileLocalReviewData(articlePackage, notes);
+  assert.equal(review.notes.comments.length, 2);
+  assert.equal(review.notes.comments[0].status, "resolved");
+  assert.equal(review.notes.comments[0].quote.length, 240);
+  assert.equal(review.notes.comments[0].quote.startsWith("<script>alert(1)</script> "), true);
+  assert.equal(review.notes.comments[0].body.length, 1000);
+  assert.equal(review.notes.comments[0].body.includes("Say this in the comment body"), true);
+  assert.equal(review.notes.comments[0].location.length, 160);
+  assert.equal(review.notes.comments[0].location.startsWith("Opening paragraph"), true);
+  assert.equal(review.notes.comments[0].extra, undefined);
+  assert.equal(review.notes.comments[1].quote, "Open quote");
+  assert.equal(review.notes.comments[1].body, "Still open");
+  assert.equal(review.notes.comments[1].location, "Steps");
+  assert.equal(review.notes.comments[1].status, "open");
+  assert.equal(review.notes.activity.length, 50);
+  assert.equal(review.notes.activity.some((entry) => entry.body === "dropped oldest change"), false);
+  assert.equal(review.notes.activity.some((entry) => entry.kind === "change" && entry.body === "kept change 10"), true);
+  assert.equal(review.notes.activity.find((entry) => entry.id === "activity-change-3").kind, "decision");
+  assert.equal(review.notes.activity.find((entry) => entry.id === "activity-change-3").title.length, 160);
+  assert.equal(review.notes.activity.find((entry) => entry.id === "activity-change-3").body.length, 1200);
+  assert.equal(review.notes.activity.find((entry) => entry.id === "activity-change-3").createdAt, "1970-01-01T00:00:00.000Z");
+  const status = review.notes.activity.find((entry) => entry.id === "activity-status");
+  const decision = review.notes.activity.find((entry) => entry.id === "activity-decision");
+  assert.equal(status.kind, "status");
+  assert.equal(status.body, "kept status note");
+  assert.equal(decision.kind, "decision");
+  assert.equal(decision.body, "Keep this decision note");
+  assert.equal(decision.extra, undefined);
+
+  const html = renderReviewBundle(compileReviewBundle({
+    title: "Noted draft",
+    reviewNotes: notes,
+    articlePackage,
+  }));
+  assert.match(html, /id="notes"/);
+  assert.match(html, /Resolved comment · Opening paragraph/);
+  assert.match(html, /Open comment · Steps/);
+  assert.match(html, /Open quote/);
+  assert.match(html, /Still open/);
+  assert.match(html, /Say this in the comment body/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script/i);
+  assert.match(html, /Decision · Decision note/);
+  assert.match(html, /Keep this decision note/);
+  assert.match(html, /Status · Marked ready/);
+  assert.match(html, /kept status note/);
+  assert.match(html, /Change · Change 10/);
+  assert.doesNotMatch(html, /dropped oldest change/);
+  assert.doesNotMatch(html, /drop-me/);
+
+  const imported = parseImportedDraftJSON(JSON.stringify(review));
+  assert.equal(imported.ok, true);
+  assert.equal(imported.documentId, "existing");
+  assert.deepEqual(imported.reviewNotes, review.notes);
+  assert.doesNotMatch(JSON.stringify(imported.document), /Say this in the comment body|Keep this decision note|Still open|kept status note/);
+  const markdown = compileArticleMarkdown({ title: imported.title, document: imported.document });
+  assert.match(markdown, /The article body/);
+  assert.doesNotMatch(markdown, /Say this in the comment body|Keep this decision note|Still open|Open quote|kept status note|Opening paragraph/);
+
+  const bare = compileLocalReviewData(articlePackage);
+  assert.equal(Object.hasOwn(bare, "notes"), false);
+  const bareImport = parseImportedDraftJSON(JSON.stringify(bare));
+  assert.equal(bareImport.ok, true);
+  assert.equal(bareImport.reviewNotes, null);
+  const markdownNotes = parseImportedDraftFile("# Title\n\nKeep this decision note\n", { filename: "draft.md" });
+  assert.equal(markdownNotes.ok, true);
+  assert.equal(markdownNotes.reviewNotes, undefined);
+  assert.match(JSON.stringify(markdownNotes.document), /Keep this decision note/);
+
+  const emptyHtml = renderReviewBundle(compileReviewBundle({ title: "Empty notes", reviewNotes: { comments: [], activity: [] } }));
+  assert.match(emptyHtml, /No comments were recorded/);
+  assert.match(emptyHtml, /No decision notes were recorded/);
+  const omitted = renderReviewBundle(compileReviewBundle({ title: "Omitted" }));
+  assert.doesNotMatch(omitted, /id="notes"/);
+});
+
+test("Health summary names only the counts that are present", () => {
+  const truth = {
+    health_available: true,
+    measured_blockers: 0,
+    measured_warnings: 0,
+    measured_suggestions: 0,
+    unavailable_checks: 0,
+  };
+  assert.equal(reviewFindingsLabel(truth), "No findings");
+  assert.equal(reviewFindingsLabel({ ...truth, measured_suggestions: 2 }), "2 suggestions");
+  assert.equal(reviewFindingsLabel({
+    ...truth,
+    measured_blockers: 1,
+    measured_suggestions: 2,
+    unavailable_checks: 1,
+  }), "1 blocker · 2 suggestions · 1 check unavailable");
+  assert.equal(reviewFindingsLabel({ health_available: false }), "Unavailable");
+});
+
+test("Fresh browser walkthrough and exported files", async (t) => {
+  await mkdir(output, { recursive: true });
+  const server = createDemoServer();
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const ctx = await browser.newContext({
+    serviceWorkers: "block",
+    viewport: { width: 1440, height: 960 },
+  });
+  const errors = [],
+    external = [],
+    requests = [];
+  ctx.on("page", (page) => {
+    page.on("pageerror", (e) => errors.push(e.stack));
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    page.on("websocket", (s) => external.push(s.url()));
+  });
+  ctx.on("request", (req) => requests.push(req.url()));
+  ctx.on("response", (r) => {
+    if (r.status() >= 400) errors.push(r.url());
+  });
+  await ctx.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (
+      url.origin === origin ||
+      ["data:", "blob:", "file:"].includes(url.protocol)
+    )
+      return route.continue();
+    external.push(url.href);
+    return route.abort();
+  });
+  const p = await ctx.newPage();
+  p.setDefaultTimeout(5000);
+  const click = (s) => p.locator(s).click(),
+    action = (a) => click('[data-action="' + a + '"]:visible');
+  const surface = (a) => click('[data-surface="' + a + '"]');
+  const editor = p.locator("[data-writer-editor] .ProseMirror"),
+    drawer = p.locator("[data-drawer]");
+  const save = () =>
+    expect(p.locator("[data-save-state]").first()).toHaveText(
+      "Saved in this browser",
+    );
+  const download = async (selector, name) => {
+    const [d] = await Promise.all([
+      p.waitForEvent("download"),
+      click(selector),
+    ]);
+    const path = output + "/" + name;
+    await d.saveAs(path);
+    return path;
+  };
+  const res = await p.goto(origin + "/?mode=production");
+  assert.match(res.headers()["content-security-policy"], /connect-src 'none'/);
+  await expect(p.locator("[data-writer-title]")).toHaveText(guides[0].title);
+  await surface("review");
+  await action("revision-compare");
+  await expect(drawer).toContainText("1 change since the earlier guide");
+  await action("close-drawer");
+  const marker = "Local walkthrough edit";
+  const commentText = "Carry this comment in the review file";
+  const decisionText = "Carry this decision in the review file";
+  await editor.locator(":scope > p").first().click();
+  await p.keyboard.press("Home");
+  await p.keyboard.insertText(marker + " ");
+  await save();
+  await p.reload();
+  await expect(editor).toContainText(marker);
+  await surface("preview");
+  await expect(p.locator("[data-article-canvas]")).toContainText(marker);
+  await surface("write");
+  await editor.locator(":scope > p").first().selectText();
+  const commentButton = p.locator('[data-writer-command="comment"]');
+  await expect(commentButton).toBeEnabled();
+  await commentButton.click();
+  await drawer.locator("[data-comment-input]").fill(commentText);
+  await click("[data-comment-add]");
+  await expect(drawer).toContainText(commentText);
+  await action("close-drawer");
+  await surface("review");
+  await action("activity");
+  await drawer.locator("[data-activity-input]").fill(decisionText);
+  await click("[data-activity-add]");
+  await expect(drawer).toContainText(decisionText);
+  await action("back-to-review");
+  await save();
+  await action("issues");
+  await p.getByRole("button", { name: "Check again" }).click();
+  await expect(drawer).toContainText("0 blockers");
+  await action("back-to-review");
+  await action("revision-compare");
+  await expect(drawer).toContainText("Start typing in Writer");
+  await expect(drawer).toContainText(marker);
+  await action("back-to-review");
+  const html = await download("[data-review-bundle-download]", "review.html");
+  const mdPath = await download("[data-markdown-download]", "draft.md");
+  const mdText = await readFile(mdPath, "utf8");
+  assert.ok(mdText.startsWith(`# ${guides[0].title}\n\n`));
+  assert.ok(mdText.includes(marker));
+  assert.doesNotMatch(mdText, /Carry this comment in the review file|Carry this decision in the review file/);
+  assert.doesNotMatch(mdText, /governed approval|write eligibility|storyblok-shaped-proposal|storyblok_article_uid|ExpandingBlockQuote/i);
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  await click("[data-markdown-copy]");
+  await expect
+    .poll(() => p.evaluate(() => navigator.clipboard.readText()))
+    .toBe(mdText);
+  const review = await ctx.newPage();
+  await review.goto(pathToFileURL(html).href);
+  for (const term of [
+    marker,
+    "What changed",
+    "Article Health",
+    "Start typing in Writer",
+    "Comments and decisions",
+    commentText,
+    decisionText,
+  ])
+    await expect(review.locator("body")).toContainText(new RegExp(term, "i"));
+  assert.equal(await review.locator("script").count(), 0);
+  const formerWorkflow = /governed approval|write eligibility|storyblok-shaped-proposal|storyblok_article_uid|ExpandingBlockQuote/i;
+  assert.doesNotMatch(await review.locator("body").innerText(), formerWorkflow);
+  const zip = async (name) => {
+    await click(".review-dialog__technical summary");
+    await action("export-package");
+    await expect(drawer).toContainText("Export review files");
+    await click("[data-package-evidence] > summary");
+    await p.getByText("Inspect review JSON", { exact: true }).click();
+    await p.getByText("Inspect checks JSON", { exact: true }).click();
+    const inspectedJSON = await drawer.locator("[data-package-json]").textContent();
+    const inspectedChecks = await drawer.locator("[data-receipt-json]").textContent();
+    assert.doesNotMatch(await drawer.innerText(), formerWorkflow);
+    if (name === "starter") {
+      const reviewData = await download("[data-package-download]", "review-data.json");
+      const checks = await download("[data-local-receipt-download]", "review-checks.json");
+      assert.equal(await readFile(reviewData, "utf8"), inspectedJSON);
+      assert.equal(await readFile(checks, "utf8"), inspectedChecks);
+    }
+    const path = await download("[data-image-handoff-download]", name + ".zip");
+    const unzip = (...args) => execFileSync("unzip", args);
+    unzip("-t", path);
+    const entries = unzip("-Z1", path).toString().trim().split("\n");
+    const get = (f) => unzip("-p", path, f);
+    const manifest = JSON.parse(get("manifest.json"));
+    assert.ok(manifest.source.bridge_sha256.match(/^[a-f0-9]{64}$/));
+    const reviewData = get(entries.find((file) => file.endsWith("-review-data-v1.json"))).toString();
+    assert.equal(reviewData, inspectedJSON);
+    assert.doesNotMatch(reviewData, formerWorkflow);
+    const article = JSON.parse(reviewData);
+    assert.equal(article.schema_version, "minimus-folio-local-review.v1");
+    assert.deepEqual(article.checks, JSON.parse(inspectedChecks));
+    assert.equal(article.document.format, "tiptap-json");
+    assert.ok(article.content_fingerprint.value);
+    const readable = get(entries.find((f) => f.endsWith(".html"))).toString();
+    assert.doesNotMatch(readable, formerWorkflow);
+    if (name === "starter") {
+      assert.ok(readable.includes(marker));
+      assert.ok(JSON.stringify(article.document.value).includes(marker));
+      assert.match(reviewData, /Carry this comment in the review file/);
+      assert.match(reviewData, /Carry this decision in the review file/);
+      assert.match(readable, /Decision · Decision note/);
+      assert.doesNotMatch(readable, /Carry this comment in the review file[\s\S]*<script/i);
+      assert.doesNotMatch(JSON.stringify(article.document.value), /Carry this comment in the review file|Carry this decision in the review file/);
+    } else {
+      assert.ok(JSON.stringify(article.document.value).includes("Keep a review copy."));
+      const png = await readFile(root + "/assets/toolbar.png");
+      assert.deepEqual(get("images/toolbar.png"), png);
+      assert.ok(readable.includes(png.toString("base64")));
+    }
+    console.log(name, entries);
+  };
+  await zip("starter");
+  await p.goto(origin);
+  await surface("review");
+  await action("revision-compare");
+  await click("[data-revision-checkpoint]");
+  await expect(drawer).toContainText("No changes since the checkpoint");
+  await action("close-drawer");
+  await action("rename-title");
+  await p.locator("[data-writer-title]").fill("My practice draft");
+  await p.keyboard.press("Enter");
+  await save();
+  await p.reload();
+  await expect(p.locator("[data-writer-title]")).toHaveText(
+    "My practice draft",
+  );
+  await p.goto(origin);
+  await action("articles");
+  p.once("dialog", (d) => d.accept());
+  await action("reset");
+  await p.reload();
+  await expect(editor).toContainText(guides[0].lead);
+  await expect(editor).not.toContainText(marker);
+  await action("articles");
+  await p.locator("[data-import-draft-input]").setInputFiles(output + "/review-data.json");
+  await save();
+  await p.reload();
+  await expect(editor).toContainText(marker);
+  await expect(editor).not.toContainText(commentText);
+  await expect(editor).not.toContainText(decisionText);
+  await surface("review");
+  await action("comments");
+  await expect(drawer).toContainText(commentText);
+  await action("close-drawer");
+  await surface("review");
+  await action("activity");
+  await expect(drawer).toContainText(decisionText);
+  await expect(drawer).toContainText("Decision");
+  await action("close-drawer");
+  await action("articles");
+  p.once("dialog", (d) => d.accept());
+  await action("reset");
+  await p.reload();
+  await expect(editor).not.toContainText(marker);
+  await action("articles");
+  await p.locator("article.entry-card", { has: p.getByRole("heading", { name: guides[1].title, exact: true }) }).getByRole("button", { name: "Open guide" }).click();
+  await expect(p.locator("[data-writer-title]")).toHaveText(guides[1].title);
+  await action("find-related-links");
+  await expect(drawer.locator('a[href="/review"]')).toHaveCount(1);
+  await action("close-drawer");
+  await action("insert-image");
+  await expect(drawer).toContainText("Writer Toolbar");
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  await click('[data-asset-inspect="toolbar"]');
+  await click("[data-asset-alt-proposal]");
+  await expect
+    .poll(() => p.evaluate(() => navigator.clipboard.readText()))
+    .toBe([
+      "Image alt proposal for human review",
+      "Asset ID: toolbar",
+      "Filename: toolbar.png",
+      "Source alt: The Writer toolbar includes Image, Section and Links.",
+      "Proposed alt: [describe this image in its article context]",
+    ].join("\n"));
+  await p.getByRole("button", { name: "Back to gallery" }).click();
+  await action("close-drawer");
+  await editor.locator(":scope > p").first().click();
+  await action("insert-pattern");
+  await click('[data-pattern-choice="warning"]');
+  await editor
+    .locator('[data-pattern-inline-field="message"]')
+    .fill("Keep a review copy.");
+  await save();
+  await p.reload();
+  await expect(editor).toContainText("Keep a review copy.");
+  await surface("preview");
+  await click('[data-preview="narrow"]');
+  await expect(p.locator("[data-article-canvas]")).toContainText(
+    "Keep a review copy.",
+  );
+  await surface("review");
+  await zip("sections");
+  for (const guide of guides) {
+    await p.goto(origin + guide.path + "?surface=preview");
+    await expect(p.locator("[data-article-title]")).toHaveText(guide.title);
+    const links = p.locator("[data-article-canvas] a");
+    await expect(links).toHaveCount(2);
+    for (const other of guides.filter((g) => g !== guide)) {
+      const [tab] = await Promise.all([
+        p.waitForEvent("popup"),
+        links.filter({ hasText: other.title }).click(),
+      ]);
+      await expect(tab.locator("[data-writer-title]")).toHaveText(other.title);
+      await tab.close();
+    }
+  }
+  for (const [choice, path] of [
+    ["create-from-scratch", "blank"],
+    ["create-from-template", "template"],
+  ]) {
+    await action("articles");
+    if (choice === "create-from-template") await click('[data-document-id="new"]');
+    else await action(choice);
+    await expect(p).toHaveURL(origin + "/?draft=" + path);
+    await editor.locator(":scope > p").first().click();
+    await p.keyboard.insertText(marker);
+    await save();
+    await p.reload();
+    await expect(editor).toContainText(marker);
+  }
+  assert.deepEqual(
+    requests.filter(
+      (url) => /^https?:/.test(url) && new URL(url).origin !== origin,
+    ),
+    [],
+  );
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  console.log(
+    requests.length,
+    "requests, zero external requests or browser errors",
+  );
+});
+
+const paragraph = (text) => ({ type: "paragraph", content: text ? [{ type: "text", text }] : [] });
+const heading = (text) => ({ type: "heading", attrs: { level: 2 }, content: [{ type: "text", text }] });
+const healthFor = (content, previewState = { state: "current" }) => compileArticleHealth({
+  articlePackage: compileArticlePackage({
+    documentId: "scratch",
+    title: "A titled draft for the reader",
+    editorJSON: { type: "doc", content },
+  }),
+  previewState,
+  draftState: {
+    review_status: "draft",
+    has_unsaved_changes: false,
+    storage_available: true,
+    prototype_version: "test",
+  },
+});
+const coverageRow = (html, id) => {
+  const match = html.match(new RegExp(`<tr><th scope="row">${id}<br>[\\s\\S]*?</tr>`));
+  assert.ok(match, id);
+  return match[0];
+};
+
+test("Review file badges, section kinds, and article goal summaries", async () => {
+  assert.equal(FOLIO_ARTICLE_HEALTH_VERSION, "minimus-folio-article-health.v3");
+  assert.equal(FOLIO_REVIEW_BUNDLE_VERSION, "minimus-folio-review-bundle.v1");
+  assert.equal(FOLIO_REVISION_COMPARE_VERSION, "minimus-folio-revision-compare.v1");
+  assert.equal(DRAFT_SUMMARY_VERSION, "minimus-folio-draft-summary.v1");
+
+  const met = healthFor([paragraph("Open the screen and choose the option that finishes the task.")]);
+  assert.equal(met.summary.review_readiness.gate, "clear");
+  assert.equal(met.summary.blocker, 0);
+  assert.equal(met.eligible_check_ids.includes("answer-first"), true);
+  assert.equal(met.coverage.find((check) => check.check_id === "answer-first").verdict, "pass");
+  assert.equal(met.eligible_check_ids.includes("key-takeaways"), false);
+  assert.equal(met.coverage.find((check) => check.check_id === "key-takeaways").verdict, "pass");
+  assert.equal(met.coverage.find((check) => check.check_id === "title_missing").verdict, "pass");
+  assert.equal(EDITORIAL_HEALTH_CHECK_IDS.includes("title_missing"), false);
+  const metFile = renderReviewBundle(compileReviewBundle({ title: "Met", articleHealth: met }));
+  assert.match(coverageRow(metFile, "answer-first"), /class="badge pass">pass</);
+  assert.doesNotMatch(coverageRow(metFile, "answer-first"), /Needs a person/);
+  assert.match(coverageRow(metFile, "key-takeaways"), /Needs a person/);
+  assert.equal(compileReviewBundle({ articleHealth: met }).article_health.coverage
+    .find((check) => check.check_id === "key-takeaways").verdict, "pass");
+  assert.match(coverageRow(metFile, "image_alt_missing"), /Needs a person/);
+  assert.match(coverageRow(metFile, "title_missing"), /class="badge pass">pass</);
+
+  const suggested = healthFor([
+    heading("How do I start?"),
+    paragraph("Open the screen and choose the option that finishes the task."),
+  ]);
+  const answer = suggested.findings.find((finding) => finding.check_id === "answer-first");
+  assert.equal(answer.severity, "suggestion");
+  assert.equal(suggested.summary.review_readiness.gate, "clear");
+  assert.equal(suggested.coverage.find((check) => check.check_id === "answer-first").verdict, "fail");
+  const suggestedFile = renderReviewBundle(compileReviewBundle({ title: "Suggestion", articleHealth: suggested }));
+  assert.match(coverageRow(suggestedFile, "answer-first"), /class="badge fail">fail</);
+  assert.doesNotMatch(coverageRow(suggestedFile, "answer-first"), /Needs a person/);
+
+  const unknown = healthFor([paragraph("Open the screen and choose the option that finishes the task.")], { state: "missing" });
+  assert.equal(unknown.coverage.find((check) => check.check_id === "preview_stale").verdict, "unknown");
+  const unknownFile = renderReviewBundle(compileReviewBundle({ title: "Unknown", articleHealth: unknown }));
+  assert.match(coverageRow(unknownFile, "preview_stale"), /class="badge unknown">unknown</);
+  assert.doesNotMatch(coverageRow(unknownFile, "preview_stale"), /Needs a person/);
+
+  assert.deepEqual(sectionKindsFromContent([
+    paragraph("Ordinary"),
+    heading("A heading"),
+    { type: "assetBlock", attrs: { alt: "Shot" } },
+    { type: "patternBlock", attrs: { patternType: "warning", message: "Stay put" } },
+    { type: "patternBlock", attrs: { patternType: "note", message: "Also a warning" } },
+    { type: "orderedList", attrs: { sourceGroup: "fix-steps" }, content: [] },
+    { type: "bulletList", attrs: { sourceGroup: "detail-points" }, content: [] },
+    { type: "orderedList", content: [] },
+    { type: "bulletList", content: [] },
+  ]), ["Warning", "Warning", "Steps", "Bullets"]);
+  const unchangedWarning = renderReviewBundle(compileReviewBundle({
+    title: "Section kinds",
+    sectionKinds: ["Warning"],
+    articlePackage: compileArticlePackage({
+      title: "Section kinds",
+      editorJSON: {
+        type: "doc",
+        content: [{ type: "patternBlock", attrs: { patternType: "warning", message: "Stay put" } }],
+      },
+    }),
+    comparison: {
+      status: "changed",
+      baseline: { label: "Checkpoint", source_kind: "checkpoint", source_drift: false, availability: "available" },
+      summary: { added: 0, changed: 1, moved: 0, removed: 0, total: 1, protected_touched: 0 },
+      position_shifts: { count: 0, groups: [] },
+      categories: [{ id: "prose", label: "Prose and lists", count: 1 }],
+      changes: [{
+        category: "prose", kind: "changed", unit: "paragraph", label: "Paragraph",
+        baseline_position: 0, current_position: 0, protected: false, position_only: false,
+        excerpt: { baseline: "Old sentence", current: "New sentence" }, detail: [],
+      }],
+    },
+  }));
+  const comparison = unchangedWarning.slice(unchangedWarning.indexOf('id="comparison"'), unchangedWarning.indexOf('id="section-kinds"'));
+  const kinds = unchangedWarning.slice(unchangedWarning.indexOf('id="section-kinds"'), unchangedWarning.indexOf('id="images"'));
+  assert.match(comparison, /New sentence/);
+  assert.doesNotMatch(comparison, /Warning/);
+  assert.match(kinds, /<li>Warning<\/li>/);
+  assert.doesNotMatch(unchangedWarning, /<script/i);
+  assert.match(unchangedWarning, /minimus-folio-review-bundle\.v1/);
+  assert.match(unchangedWarning, /minimus-folio-article-health\.v3/);
+  const ignoredDocument = renderReviewBundle(compileReviewBundle({
+    title: "No kinds",
+    sectionKinds: [],
+    articlePackage: compileArticlePackage({
+      title: "No kinds",
+      editorJSON: { type: "doc", content: [{ type: "patternBlock", attrs: { patternType: "warning", message: "Stay put" } }] },
+    }),
+  }));
+  assert.match(ignoredDocument, /There are no section patterns\./);
+
+  const savedAt = "2026-12-05T18:00:00.000Z";
+  const oldHowTo = {
+    schema_version: DRAFT_SUMMARY_VERSION,
+    saved_at: savedAt,
+    title: "Untitled how-to article",
+    start_kind: "template",
+    article_health: { blockers: 0, warnings: 0, coverage: "complete" },
+    preview_state: "never_built",
+    review_state: "draft",
+    section_instances: [],
+  };
+  assert.equal(isDraftSummary(oldHowTo), true);
+  assert.equal(isDraftSummary({ ...oldHowTo, document_id: "new" }), true);
+  assert.equal(isDraftSummary({ ...oldHowTo, document_id: "fix-a-problem" }), true);
+  assert.equal(isDraftSummary({ ...oldHowTo, document_id: "existing" }), false);
+  const goalSummary = createDraftSummary({
+    savedAt, title: "Fix a problem", startKind: "template", documentId: "fix-a-problem",
+    previewState: "never_built", reviewState: "draft", document: { type: "doc", content: [] },
+  });
+  assert.equal(goalSummary?.document_id, "fix-a-problem");
+  assert.equal(goalSummary?.start_kind, "template");
+  assert.equal(createDraftSummary({
+    savedAt, title: "Fix a problem", startKind: "template", documentId: "existing",
+    previewState: "never_built", reviewState: "draft", document: { type: "doc", content: [] },
+  }), null);
+  assert.match(guides[0].sections[0][1], /Use template for a how-to outline/);
+  const picker = await readFile("index.html", "utf8");
+  assert.match(picker, /How-to article/);
+  assert.match(picker, /Use template/);
+  assert.match(picker, /Blank article/);
+  for (const goal of ["Fix a problem", "Explain an idea", "Lay out the details", "Get someone started", "Announce a change"]) {
+    assert.ok(picker.indexOf("How-to article") < picker.indexOf(goal));
+    assert.ok(picker.indexOf(goal) < picker.indexOf("Blank article"));
+  }
+});
+
+test("Editorial standards, compare display, article goals, and review file", async (t) => {
+  const server = createDemoServer();
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const ctx = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 960 } });
+  const errors = [];
+  const external = [];
+  ctx.on("page", (page) => {
+    page.on("pageerror", (e) => errors.push(e.stack));
+    page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  });
+  await ctx.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin || ["data:", "blob:", "file:"].includes(url.protocol)) return route.continue();
+    external.push(url.href);
+    return route.abort();
+  });
+  const p = await ctx.newPage();
+  p.setDefaultTimeout(8000);
+  const click = (s) => p.locator(s).click();
+  const action = (name) => click(`[data-action="${name}"]:visible`);
+  const surface = (name) => click(`[data-surface="${name}"]`);
+  const editor = p.locator("[data-writer-editor] .ProseMirror");
+  const drawer = p.locator("[data-drawer]");
+  const canvas = p.locator("[data-article-canvas]");
+  await p.goto(origin + "/");
+  await surface("review");
+  await action("issues");
+  await p.getByRole("button", { name: "Check again" }).click();
+  await expect(drawer).toContainText("0 blockers");
+  const standardIds = await drawer.locator("[data-health-standard]").evaluateAll((nodes) => nodes.map((node) => node.dataset.healthStandard));
+  assert.deepEqual(standardIds, [...EDITORIAL_HEALTH_CHECK_IDS]);
+  await expect(drawer.locator('[data-health-standard="media-proof"]')).toContainText("Needs a person");
+  await expect(drawer.locator('[data-health-standard="media-proof"]')).not.toContainText("Met");
+  await expect(drawer.locator('[data-health-standard="answer-first"]')).not.toContainText("Needs a person");
+  const suggestion = drawer.locator('[data-health-standard-status="suggestion"]');
+  if (await suggestion.count()) {
+    const title = (await suggestion.first().innerText()).split("—")[0].trim();
+    await expect(drawer.locator("details").filter({ hasText: title })).toHaveCount(1);
+  }
+  await action("back-to-review");
+  await action("revision-compare");
+  await expect(drawer.locator("[data-revision-view]")).toHaveValue("change-list");
+  await expect(drawer.locator(".revision-compare__status")).toContainText("1 change since the earlier guide");
+  await expect(drawer).toContainText("Text edited");
+  await expect(drawer).toContainText("Start typing in Writer");
+  await drawer.locator("[data-revision-view]").selectOption("in-place");
+  await expect(drawer.locator(".revision-change--changed s")).toContainText("Start typing in Writer");
+  await expect(drawer.locator(".revision-change--changed")).toContainText(guides[0].lead.slice(0, 24));
+  await expect(drawer.locator(".revision-change--changed")).not.toContainText("Text edited");
+  await drawer.locator("[data-revision-view]").selectOption("new-words");
+  await expect(drawer.locator(".revision-change--changed")).toContainText(guides[0].lead.slice(0, 24));
+  await expect(drawer.locator(".revision-change--changed")).not.toContainText("Start typing in Writer");
+  await expect(drawer.locator(".revision-change--changed")).not.toContainText("→");
+  await drawer.locator("[data-revision-view]").selectOption("beside");
+  const stack = drawer.locator(".revision-change__beside");
+  await expect(stack.locator(".revision-change__role").nth(0)).toHaveText("Current");
+  await expect(stack.locator(".revision-change__role").nth(1)).toHaveText("Updated");
+  await expect(stack.locator("p").nth(0)).toContainText("Start typing in Writer");
+  await expect(stack.locator("p").nth(1)).toContainText(guides[0].lead.slice(0, 24));
+  await drawer.locator("[data-revision-view]").selectOption("hidden");
+  await expect(drawer.locator(".revision-compare__status")).toContainText("1 change since the earlier guide");
+  await expect(drawer.locator(".revision-category")).toHaveCount(0);
+  await p.reload();
+  await surface("review");
+  await action("revision-compare");
+  await expect(drawer.locator("[data-revision-view]")).toHaveValue("hidden");
+  await p.evaluate(() => localStorage.setItem("folio.demo.guides.revision-compare-view.v1", "nope"));
+  await p.reload();
+  await surface("review");
+  await action("revision-compare");
+  await expect(drawer.locator("[data-revision-view]")).toHaveValue("change-list");
+  await expect(drawer).toContainText("Text edited");
+  await drawer.locator("[data-revision-view]").selectOption("beside");
+  await action("back-to-review");
+  const [download] = await Promise.all([
+    p.waitForEvent("download"),
+    click("[data-review-bundle-download]"),
+  ]);
+  const reviewPath = resolve(".artifacts/walkthrough/compare-review.html");
+  await mkdir(resolve(".artifacts/walkthrough"), { recursive: true });
+  await download.saveAs(reviewPath);
+  const reviewHtml = await readFile(reviewPath, "utf8");
+  assert.match(reviewHtml.slice(reviewHtml.indexOf('id="comparison"'), reviewHtml.indexOf('id="section-kinds"')), /Start typing in Writer/);
+  assert.match(coverageRow(reviewHtml, "media-proof"), /Needs a person/);
+  assert.doesNotMatch(reviewHtml, /<script/i);
+  await p.locator("[data-review-dialog] button[aria-label='Close']").click();
+  await action("insert-image");
+  await click('[data-asset-choice="toolbar"]');
+  await surface("review");
+  await action("revision-compare");
+  await drawer.locator("[data-revision-view]").selectOption("in-place");
+  await expect(drawer.locator(".revision-change--added").filter({ hasText: /toolbar/i })).toHaveCount(1);
+  await expect(drawer.locator(".revision-change--added s")).toHaveCount(0);
+  await action("close-drawer");
+  await action("articles");
+  await p.locator("article.entry-card", { has: p.getByRole("heading", { name: "Fix a problem", exact: true }) }).getByRole("button").click();
+  await expect(p).toHaveURL(origin + "/?draft=fix-a-problem");
+  await expect(p.locator("[data-writer-title]")).toHaveText("Fix a problem");
+  await expect(editor).toContainText("What's going wrong");
+  await expect(editor).not.toContainText("Before you begin");
+  await expect(editor).toContainText("Find the setting or screen involved.");
+  const promptMark = await editor.locator("[data-template-guidance]").first().evaluate((el) => getComputedStyle(el, "::before").content);
+  assert.match(promptMark, /Prompt/);
+  await surface("review");
+  await action("issues");
+  await expect(drawer).toContainText("0 blockers");
+  await expect(drawer.locator('[data-health-standard="answer-first"]')).toContainText("Met");
+  await expect(drawer.locator('[data-health-standard="key-takeaways"]')).toContainText("Suggestion");
+  await expect(drawer.locator('[data-health-standard="question-headings"]')).toContainText("Suggestion");
+  await expect(drawer.locator('[data-health-standard="question-headings"]')).toContainText("This heading does not read as a question.");
+  await expect(drawer.locator("[data-health-standard-action='question-headings']")).toHaveAttribute("aria-label", /Fix it/);
+  await expect(drawer.locator("[data-health-standard-action='answer-first']")).toHaveCount(0);
+  await expect(drawer.locator("[data-health-standard-action='richer-body-blocks']")).toHaveCount(0);
+  await expect(drawer.locator("[data-health-standard-action='media-proof']")).toHaveCount(0);
+  await expect(drawer.locator("[data-health-standard-action='relative-link-handoff']")).toHaveCount(0);
+  await drawer.locator("[data-health-standard-action='key-takeaways']").click();
+  await expect(drawer.locator("[data-key-takeaways-placement]")).toContainText('before "What\'s going wrong"');
+  await drawer.locator("[data-macro-field='featureName']").fill("Password reset");
+  await drawer.locator("[data-macro-field='readerOutcome']").fill("sign in again");
+  await drawer.locator("[data-apply-pattern]").click();
+  await expect(editor.locator("[data-pattern-type='quick-answer']")).toContainText("Password reset");
+  const blockOrder = await editor.evaluate((root) =>
+    [...root.children].slice(0, 3).map((node) => node.dataset.patternType || node.tagName.toLowerCase()),
+  );
+  assert.deepEqual(blockOrder.slice(0, 2), ["p", "quick-answer"]);
+  await surface("review");
+  await action("issues");
+  await expect(drawer.locator('[data-health-standard="key-takeaways"]')).toContainText("Met");
+  await expect(drawer.locator("[data-health-standard-action='key-takeaways']")).toHaveCount(0);
+  await expect(drawer).toContainText("0 blockers");
+  await drawer.locator("[data-health-standard-action='question-headings']").click();
+  await expect(drawer.locator("[data-question-heading-target]")).toContainText('Replace "Fix it"');
+  await expect(drawer.locator("[data-action='back-to-review']")).toBeVisible();
+  await drawer.locator("[data-apply-question-heading]").click();
+  await expect(editor.locator("h2").filter({ hasText: /^Fix it$/ })).toHaveCount(1);
+  await expect(drawer.locator("[data-question-heading-form]")).toBeVisible();
+  await drawer.locator("[data-health-standard-cancel='question-headings']").click();
+  await expect(drawer.locator("[data-health-standards]")).toBeVisible();
+  await expect(drawer.locator("[data-action='back-to-review']")).toBeVisible();
+  await expect(drawer.locator('[data-health-standard="question-headings"]')).toContainText("Suggestion");
+  await drawer.locator("[data-health-standard-action='question-headings']").click();
+  await drawer.locator("[data-heading-question]").fill("How do I fix it?");
+  await drawer.locator("[data-apply-question-heading]").click();
+  await expect(editor.locator("h2").nth(1)).toHaveText("How do I fix it?");
+  await expect(editor.locator("h2").filter({ hasText: /^Fix it$/ })).toHaveCount(0);
+  await expect(editor.locator("h2").nth(0)).toHaveText("What's going wrong");
+  await surface("review");
+  await action("issues");
+  await expect(drawer.locator('[data-health-standard="question-headings"]')).toContainText("Met");
+  await expect(drawer.locator("[data-health-standard-action='question-headings']")).toHaveCount(0);
+  await expect(drawer.locator('[data-health-standard="key-takeaways"]')).toContainText("Met");
+  await expect(drawer).toContainText("0 blockers");
+  await action("close-drawer");
+  await surface("preview");
+  await expect(canvas).toContainText("What's going wrong");
+  await expect(canvas).toContainText("How do I fix it?");
+  const quickAnswer = canvas.locator("[data-article-reading='quick-answer']");
+  await expect(quickAnswer.locator("h2")).toHaveText("Quick answer");
+  await expect(quickAnswer.locator("h2")).toHaveAttribute("data-preview-component", "SectionTitle");
+  await expect(quickAnswer.locator("p").first()).toHaveText("Password reset helps you sign in again.");
+  await expect(quickAnswer.locator("p").first()).toHaveAttribute("data-preview-component", "BodyText");
+  await expect(quickAnswer.locator("p[data-list-kind='unordered']")).toHaveText("sign in again");
+  await expect(quickAnswer).toHaveAttribute("data-preview-support", "supported");
+  await expect(canvas.locator(".pattern-block--quick-answer")).toHaveCount(0);
+  await expect(canvas.locator("[data-preview-support='browser-local']")).toHaveCount(0);
+  await expect(p.locator("[data-preview-support-legend]")).toBeHidden();
+  await expect(canvas).not.toContainText("Find the setting or screen involved.");
+  await expect(canvas).not.toContainText("Describe the symptom the reader can recognize.");
+  await p.reload();
+  await surface("preview");
+  await expect(canvas).not.toContainText("Find the setting or screen involved.");
+  await surface("write");
+  await expect(editor).toContainText("Find the setting or screen involved.");
+  await editor.locator("[data-template-guidance]").first().click();
+  await p.keyboard.type("Noted");
+  await expect(editor.locator("p").first()).not.toHaveAttribute("data-template-guidance");
+  await surface("review");
+  await action("issues");
+  await expect(drawer).toContainText("Preview stale");
+  await expect(drawer).toContainText("1 blocker");
+  await expect(drawer.locator('[data-health-standard="key-takeaways"]')).toContainText("Met");
+  await expect(drawer.locator('[data-health-standard="question-headings"]')).toContainText("Met");
+  await expect(drawer.locator("[data-health-standard-action='question-headings']")).toHaveCount(0);
+  await action("back-to-review");
+  const [goalDownload] = await Promise.all([
+    p.waitForEvent("download"),
+    click("[data-review-bundle-download]"),
+  ]);
+  const goalPath = resolve(".artifacts/walkthrough/goal-review.html");
+  await goalDownload.saveAs(goalPath);
+  const goalHtml = await readFile(goalPath, "utf8");
+  const goalKinds = goalHtml.slice(goalHtml.indexOf('id="section-kinds"'), goalHtml.indexOf('id="images"'));
+  assert.match(goalKinds, /<li>Steps<\/li>/);
+  assert.match(goalKinds, /<li>Bullets<\/li>/);
+  assert.match(goalKinds, /<li>Quick answer \/ key takeaways<\/li>/);
+  assert.doesNotMatch(goalKinds, /Find the setting or screen involved/);
+  assert.doesNotMatch(goalHtml, /<script/i);
+  const goalChanged = goalHtml.slice(goalHtml.indexOf('id="comparison"'), goalHtml.indexOf('id="section-kinds"'));
+  assert.doesNotMatch(goalChanged, /<li>Steps<\/li>|<li>Bullets<\/li>/);
+  await p.evaluate((summary) => localStorage.setItem("folio.demo.guides.draft-summary.v1", JSON.stringify(summary)), {
+    schema_version: "minimus-folio-draft-summary.v1",
+    saved_at: "2026-12-05T18:00:00.000Z",
+    title: "Untitled how-to article",
+    start_kind: "template",
+    article_health: { blockers: 0, warnings: 0, coverage: "complete" },
+    preview_state: "never_built",
+    review_state: "draft",
+    section_instances: [],
+  });
+  await p.goto(origin + "/?draft=template");
+  await expect(p.locator("[data-writer-title]")).toHaveText("Untitled how-to article");
+  await expect(editor).toContainText("Before you begin");
+  await expect(editor).not.toContainText("What's going wrong");
+  await p.goto(origin + "/?draft=fix-a-problem");
+  await expect(editor).toContainText("What's going wrong");
+  await expect(editor).not.toContainText("Before you begin");
+  await p.goto(origin + "/?draft=blank");
+  await expect(editor).not.toContainText("Before you begin");
+  await expect(editor).not.toContainText("What's going wrong");
+  await p.goto(origin + guides[0].path);
+  await expect(p.locator("[data-writer-title]")).toHaveText(guides[0].title);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+});
+
+test("Storyblok plugin exports Richtext v2, custom flat Bloks, and round-trips imports safely", () => {
+  const assets = [
+    { id: "toolbar", title: "Writer toolbar", alt: "Writer toolbar controls", src: "/assets/toolbar.png" },
+  ];
+  const preservedBlok = {
+    _uid: "sb-custom-hero-1",
+    component: "pricing_banner",
+    headline: "Custom space component",
+    cta_label: "Learn more",
+  };
+  const sampleDoc = {
+    type: "doc",
+    content: [
+      { type: "paragraph", attrs: { templateGuidance: true }, content: [{ type: "text", text: "Prompt to ignore" }] },
+      { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Getting started" }] },
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "Read the " },
+          { type: "text", text: "guide", marks: [{ type: "bold" }, { type: "link", attrs: { href: "/guides/intro" } }] },
+          { type: "text", text: " or " },
+          { type: "text", text: "email us", marks: [{ type: "link", attrs: { href: "mailto:help@writer.invalid" } }] },
+          { type: "text", text: " " },
+          { type: "text", text: "bad", marks: [{ type: "link", attrs: { href: "javascript:alert(1)" } }] },
+        ],
+      },
+      {
+        type: "orderedList",
+        attrs: { start: 2 },
+        content: [
+          { type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "Second step" }] }] },
+        ],
+      },
+      { type: "assetBlock", attrs: { assetId: "toolbar", title: "Writer toolbar", alt: "Writer toolbar controls", src: "/assets/toolbar.png" } },
+      { type: "patternBlock", attrs: { patternType: "warning", message: "Back up your draft first.", patternData: {} } },
+      {
+        type: "patternBlock",
+        attrs: {
+          patternType: "quick-answer",
+          message: "",
+          patternData: { featureName: "Exports", readerOutcome: "move drafts cleanly", importantLimit: "Offline only" },
+        },
+      },
+      {
+        type: "managedBlock",
+        attrs: {
+          managedId: "sb-custom-hero-1",
+          sourceComponent: "pricing_banner",
+          title: "pricing_banner",
+          rawSource: JSON.stringify(preservedBlok),
+        },
+      },
+    ],
+  };
+
+  // 1. Generic Storyblok Richtext v2 export
+  const rt = compileStoryblokRichtext({ title: "Storyblok Guide", document: sampleDoc, assets });
+  assert.equal(rt.type, "doc");
+  assert.ok(!JSON.stringify(rt).includes("Prompt to ignore"), "template guidance must be excluded");
+  assert.ok(!JSON.stringify(rt).includes("javascript:"), "unsafe link must be stripped");
+  const ol = rt.content.find((node) => node.type === "ordered_list");
+  assert.ok(ol, "orderedList must convert to snake_case ordered_list");
+  assert.equal(ol.attrs.order, 2);
+  assert.equal(ol.content[0].type, "list_item");
+  const para = rt.content.find((node) => node.type === "paragraph");
+  const emailNode = para.content.find((n) => n.text === "email us");
+  assert.equal(emailNode.marks[0].attrs.linktype, "email");
+  assert.equal(emailNode.marks[0].attrs.href, "help@writer.invalid");
+  const imgNode = rt.content.find((node) => node.type === "image");
+  assert.equal(imgNode.attrs.src, "/assets/toolbar.png");
+  const blokNode = rt.content.find((node) => node.type === "blok");
+  assert.equal(blokNode.attrs.body[0].component, "pricing_banner");
+
+  // 2. Round-trip Storyblok Richtext v2 import
+  const rtWithInlineImageAndUnsupported = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "Hello ", marks: [{ type: "bold" }, { type: "strike" }, { type: "code" }] },
+          { type: "image", attrs: { src: "/assets/toolbar.png", alt: "Toolbar" } },
+          { type: "text", text: "Email", marks: [{ type: "link", attrs: { href: "docs@writer.invalid", linktype: "email" } }] },
+        ],
+      },
+      { type: "bullet_list", content: [{ type: "list_item", content: [{ type: "paragraph", content: [{ type: "text", text: "Item one" }] }] }] },
+      { type: "code_block", content: [{ type: "text", text: "const x = 1;" }] },
+    ],
+  };
+  const importedRt = parseImportedDraftJSON(JSON.stringify(rtWithInlineImageAndUnsupported));
+  assert.equal(importedRt.ok, true);
+  assert.equal(importedRt.sourceFormat, "storyblok-richtext");
+  assert.ok(importedRt.document.content.some((n) => n.type === "assetBlock" && n.attrs.src === "/assets/toolbar.png"));
+  assert.ok(importedRt.document.content.some((n) => n.type === "bulletList"));
+  assert.ok(!JSON.stringify(importedRt.document).includes('"strike"'));
+  assert.ok(!JSON.stringify(importedRt.document).includes('"codeBlock"'));
+  assert.ok(JSON.stringify(importedRt.document).includes("mailto:docs@writer.invalid"));
+
+  // 3. Flat Storyblok Blok export with custom mapping + prototype-pollution safety
+  const validated = validateStoryblokMapping('{"__proto__":{"polluted":true},"pageComponent":"help_doc","body":{"component":"prose_item","field":"rich_body"}}');
+  assert.equal(validated.ok, true);
+  assert.equal(({}).polluted, undefined);
+  assert.equal(validated.mapping.pageComponent, "help_doc");
+  assert.equal(validated.mapping.body.component, "prose_item");
+  assert.equal(validateStoryblokMapping("{bad json").ok, false);
+
+  const bloksPayload = compileStoryblokBloks({
+    documentId: "sb-test",
+    title: "Storyblok Guide",
+    document: sampleDoc,
+    assets,
+    mapping: validated.mapping,
+  });
+  assert.equal(bloksPayload.story.name, "Storyblok Guide");
+  assert.equal(bloksPayload.story.content.component, "help_doc");
+  const bodyBloks = bloksPayload.story.content.body;
+  assert.ok(bodyBloks.every((b) => typeof b._uid === "string" && typeof b.component === "string" && !("fields" in b)));
+  assert.ok(bodyBloks.some((b) => b.component === "prose_item" && b.rich_body?.type === "doc"));
+  assert.ok(bodyBloks.some((b) => b.component === "callout_block" && b.kind === "warning"));
+  assert.ok(bodyBloks.some((b) => b.component === "quick_answer" && b.feature_name === "Exports"));
+  assert.deepEqual(bodyBloks.find((b) => b.component === "pricing_banner"), preservedBlok);
+  assert.equal(storyblokExportFilename("Storyblok Guide", "richtext"), "minimus-folio-storyblok-guide-storyblok-richtext.json");
+  assert.equal(storyblokExportFilename("Storyblok Guide", "bloks"), "minimus-folio-storyblok-guide-storyblok-bloks.json");
+
+  // 4. Storyblok Story import round-trip preserving unknown custom bloks verbatim
+  const importedStory = parseImportedDraftJSON(JSON.stringify(bloksPayload), { storyblokMapping: validated.mapping });
+  assert.equal(importedStory.ok, true);
+  assert.equal(importedStory.sourceFormat, "storyblok-story");
+  assert.equal(importedStory.title, "Storyblok Guide");
+  const managed = importedStory.document.content.find((n) => n.type === "managedBlock");
+  assert.ok(managed, "unknown Storyblok blok must import as managedBlock");
+  assert.equal(managed.attrs.sourceComponent, "pricing_banner");
+  assert.deepEqual(JSON.parse(managed.attrs.rawSource), preservedBlok);
+
+  // Re-exporting imported Storyblok Story preserves the unknown custom blok verbatim!
+  const reExported = compileStoryblokBloks({
+    documentId: "sb-test",
+    title: importedStory.title,
+    document: importedStory.document,
+    assets,
+    mapping: validated.mapping,
+  });
+  assert.deepEqual(reExported.story.content.body.find((b) => b.component === "pricing_banner"), preservedBlok);
+  assert.ok(DEFAULT_STORYBLOK_BLOK_MAPPING.pageComponent === "article");
+});
+
+test("Browser Storyblok export/import plugin and stability regressions", async (t) => {
+  await mkdir(output, { recursive: true });
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch({ headless: true });
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 1440, height: 900 } });
+  const p = await ctx.newPage();
+  const errors = [];
+  const external = [];
+  p.on("pageerror", (e) => errors.push(String(e)));
+  p.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  p.on("request", (r) => {
+    const u = r.url();
+    if (!u.startsWith(origin) && !u.startsWith("data:") && !u.startsWith("blob:")) external.push(u);
+  });
+
+  await p.goto(origin);
+  p.setDefaultTimeout(8000);
+  const editor = p.locator("[data-writer-editor] .ProseMirror");
+  const drawer = p.locator("[data-drawer]");
+  await expect(editor).toBeVisible();
+
+  // Regression check 1: Bundled toolbar asset should NOT trigger image_asset_unknown warning
+  await p.locator('[data-action="insert-image"]:visible').click();
+  await drawer.locator('[data-asset-choice="toolbar"]').click();
+  await expect(editor.locator(".writer-asset")).toHaveCount(1);
+  await p.locator('[data-surface="review"]').click();
+  await p.locator('[data-action="issues"]:visible').click();
+  await p.getByRole("button", { name: "Check again" }).click();
+  await expect(drawer).not.toContainText("not in the current asset list");
+  await p.locator('[data-action="back-to-review"]:visible').click();
+
+  // Storyblok export drawer: Richtext v2 + Custom Blok mapping
+  await p.locator("[data-storyblok-plugin] summary").click();
+  await p.locator('[data-action="storyblok-export"]:visible').click();
+  await expect(drawer).toContainText("Storyblok export");
+  const rtText = await drawer.locator("[data-storyblok-json]").textContent();
+  const rtParsed = JSON.parse(rtText);
+  assert.equal(rtParsed.type, "doc");
+  assert.ok(rtParsed.content.some((n) => n.type === "image"));
+
+  await drawer.locator('[data-storyblok-mode="bloks"]').click();
+  // Mapping preset updates visual fields & generated JSON
+  await drawer.locator('[data-storyblok-preset="help-center"]').click();
+  await expect(drawer.locator('[data-storyblok-field-input="pageComponent"]')).toHaveValue("help_article");
+  const presetBloks = JSON.parse(await drawer.locator("[data-storyblok-json]").textContent());
+  assert.equal(presetBloks.story.content.component, "help_article");
+  assert.ok(presetBloks.story.content.body.some((b) => b.component === "body_text"));
+
+  // Editing visual input updates generated JSON without hand-editing raw JSON
+  await drawer.locator('[data-storyblok-field-input="pageComponent"]').fill("custom_doc");
+  const visualBloks = JSON.parse(await drawer.locator("[data-storyblok-json]").textContent());
+  assert.equal(visualBloks.story.content.component, "custom_doc");
+
+  // Editing raw JSON textarea also works and syncs back to visual fields
+  const mappingTextarea = drawer.locator("[data-storyblok-mapping-input]");
+  const customMap = { ...DEFAULT_STORYBLOK_BLOK_MAPPING, pageComponent: "kb_article" };
+  await mappingTextarea.fill(JSON.stringify(customMap, null, 2));
+  await expect(drawer.locator('[data-storyblok-field-input="pageComponent"]')).toHaveValue("kb_article");
+  const bloksText = await drawer.locator("[data-storyblok-json]").textContent();
+  const bloksParsed = JSON.parse(bloksText);
+  assert.equal(bloksParsed.story.content.component, "kb_article");
+  assert.ok(bloksParsed.story.content.body.every((b) => typeof b._uid === "string" && typeof b.component === "string"));
+
+  // Paste import tab inside Storyblok drawer
+  await drawer.locator('[data-storyblok-tab="import"]').click();
+  const pastedStory = {
+    story: {
+      name: "Pasted Storyblok Draft",
+      content: {
+        _uid: "paste-page-1",
+        component: "kb_article",
+        title: "Pasted Storyblok Draft",
+        body: [
+          {
+            _uid: "paste-body-1",
+            component: "richtext_block",
+            content: {
+              type: "doc",
+              content: [{ type: "paragraph", content: [{ type: "text", text: "Pasted directly from Storyblok." }] }],
+            },
+          },
+          { _uid: "paste-cta-1", component: "cta_card", label: "Try now" },
+        ],
+      },
+    },
+  };
+  await drawer.locator("[data-storyblok-import-input]").fill(JSON.stringify(pastedStory));
+  await expect(drawer.locator("[data-storyblok-import-preview]")).toContainText("1 custom blok preserved verbatim");
+  await drawer.locator("[data-storyblok-import-submit]").click();
+  await expect(p.locator("[data-writer-title]")).toHaveText("Pasted Storyblok Draft");
+  await expect(editor).toContainText("Pasted directly from Storyblok.");
+  await expect(editor).toContainText("cta_card");
+
+  // Regression check 2: Schema-invalid JSON import fails gracefully without destroying the editor
+  await p.locator('[data-action="articles"]:visible').click();
+  await p.locator("[data-import-draft-input]").setInputFiles({
+    name: "invalid-schema.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ type: "doc", content: [{ type: "nonexistentWidget" }] })),
+  });
+  await expect(p.locator("[data-import-feedback]")).toBeVisible();
+  await expect(p.locator("[data-import-feedback]")).toContainText("not supported");
+
+  // Storyblok Story JSON import preserving unknown custom blok as protected content
+  const importedStoryPayload = {
+    story: {
+      name: "Imported Storyblok Article",
+      content: {
+        _uid: "page-1",
+        component: "kb_article",
+        title: "Imported Storyblok Article",
+        body: [
+          { _uid: "h-1", component: "heading_block", text: "Overview", level: 2 },
+          {
+            _uid: "b-1",
+            component: "richtext_block",
+            content: {
+              type: "doc",
+              content: [{ type: "paragraph", content: [{ type: "text", text: "Storyblok round-trip body." }] }],
+            },
+          },
+          { _uid: "custom-99", component: "promo_banner", badge: "New" },
+        ],
+      },
+    },
+  };
+  await p.locator("[data-import-draft-input]").setInputFiles({
+    name: "storyblok-story.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(importedStoryPayload)),
+  });
+  await expect(p.locator("[data-writer-title]")).toHaveText("Imported Storyblok Article");
+  await expect(editor).toContainText("Storyblok round-trip body.");
+  await expect(editor).toContainText("promo_banner");
+
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+});
+
+test("Markdown import and multi-draft library store work safely", () => {
+  const md = [
+    "---",
+    'title: "Frontmatter Fallback"',
+    "---",
+    "# Importing Markdown Drafts",
+    "",
+    "Write with **bold**, *italic*, <u>underlined</u>, `inline code`, [safe link](/guides/intro), and [bad link](javascript:alert(1)).",
+    "",
+    "## Steps to follow",
+    "",
+    "2. First numbered item",
+    "   - Nested bullet",
+    "3. Second item with escaped \\*stars\\*",
+    "",
+    "#### Deep heading becomes H3",
+    "",
+    "![Toolbar preview](/assets/toolbar.png)",
+    "",
+    "> **Warning:** Always review before sharing.",
+    "",
+    "> Regular quote block.",
+    "",
+    "```js",
+    "const ok = true;",
+    "```",
+    "",
+    "---",
+    "<!-- comment to ignore -->",
+  ].join("\n");
+
+  const imported = parseImportedDraftFile(md, { filename: "guide.md" });
+  assert.equal(imported.ok, true);
+  assert.equal(imported.sourceFormat, "markdown");
+  assert.equal(imported.title, "Importing Markdown Drafts");
+  assert.equal(imported.documentId, null);
+  const content = imported.document.content;
+  assert.ok(!JSON.stringify(content).includes("javascript:"), "unsafe link must be stripped");
+  assert.ok(!JSON.stringify(content).includes('"codeBlock"'), "codeBlock must not be emitted");
+  assert.ok(!JSON.stringify(content).includes('"horizontalRule"'), "horizontalRule must not be emitted");
+  assert.ok(content.some((n) => n.type === "heading" && n.attrs?.level === 2));
+  assert.ok(content.some((n) => n.type === "heading" && n.attrs?.level === 3));
+  assert.ok(content.some((n) => n.type === "orderedList" && n.attrs?.start === 2));
+  assert.ok(content.some((n) => n.type === "assetBlock" && n.attrs?.src === "/assets/toolbar.png"));
+  assert.ok(content.some((n) => n.type === "patternBlock" && n.attrs?.patternType === "warning" && n.attrs?.message === "Always review before sharing."));
+  assert.ok(content.some((n) => n.type === "blockquote"));
+  assert.ok(JSON.stringify(content).includes("escaped *stars*"));
+
+  // Round-trip compileArticleMarkdown -> parseImportedMarkdown
+  const reMarkdown = compileArticleMarkdown({ title: imported.title, document: imported.document });
+  const roundTripped = parseImportedMarkdown(reMarkdown, { filename: "roundtrip.md" });
+  assert.equal(roundTripped.ok, true);
+  assert.equal(roundTripped.title, "Importing Markdown Drafts");
+  assert.ok(roundTripped.document.content.some((n) => n.type === "patternBlock" && n.attrs?.patternType === "warning"));
+  assert.equal(roundTripped.document.content.filter((n) => n.type === "patternBlock" && n.attrs?.patternType === "warning").length, 1);
+
+  const sectionDoc = {
+    type: "doc",
+    content: [
+      {
+        type: "patternBlock",
+        attrs: {
+          patternType: "quick-answer",
+          patternData: { featureName: "Drafts", readerOutcome: "stay in this browser", importantLimit: "Clearing storage removes them." },
+        },
+      },
+      {
+        type: "patternBlock",
+        attrs: {
+          patternType: "faq-group",
+          patternData: { entries: [{ question: "Where is it saved?", answer: "In this browser." }] },
+        },
+      },
+      {
+        type: "patternBlock",
+        attrs: {
+          patternType: "navigation-procedure",
+          patternData: { startingArea: "Review", destination: "Export", action: "Download Markdown", screenshot: "toolbar", relatedArticle: "/review" },
+        },
+      },
+      {
+        type: "patternBlock",
+        attrs: {
+          patternType: "summary-with-steps",
+          patternData: {
+            summary: "Show detailed steps",
+            summaryCards: [{ heading: "Check the draft", body: "Open Review first.", assetId: "toolbar" }],
+            steps: [{ instruction: "Open Review", assetId: "" }, { instruction: "Download the file", assetId: "toolbar" }],
+          },
+        },
+      },
+      {
+        type: "patternBlock",
+        attrs: {
+          patternType: "summary-card",
+          patternData: { heading: "Summary", body: "One card.", assetId: "toolbar" },
+        },
+      },
+      {
+        type: "patternBlock",
+        attrs: {
+          patternType: "expandable-detail",
+          patternData: { variant: "how-why", title: "Why it saves", summary: "", body: "The browser keeps it.", purpose: "So a reload works.", whatToAdd: "" },
+        },
+      },
+      {
+        type: "patternBlock",
+        attrs: {
+          patternType: "step-by-step",
+          patternData: { summary: "Show detailed steps", steps: [{ instruction: "Write the step", assetId: "" }, { instruction: "Read it back", assetId: "" }] },
+        },
+      },
+      {
+        type: "patternBlock",
+        attrs: { patternType: "warning", message: "Copy your text before you reset." },
+      },
+    ],
+  };
+  const sectionMarkdown = compileArticleMarkdown({ title: "Section round trip", document: sectionDoc, assets: catalog.assets });
+  assert.match(sectionMarkdown, /minimus-folio-section:quick-answer/);
+  assert.match(sectionMarkdown, /### Quick answer/);
+  assert.match(sectionMarkdown, /> \*\*Warning:\*\* Copy your text before you reset\./);
+  const sectionImport = parseImportedMarkdown(sectionMarkdown, { filename: "sections.md" });
+  assert.equal(sectionImport.ok, true);
+  const restored = sectionImport.document.content.filter((node) => node.type === "patternBlock");
+  assert.deepEqual(restored.map((node) => node.attrs.patternType), [
+    "quick-answer", "faq-group", "navigation-procedure", "summary-with-steps", "summary-card", "expandable-detail", "step-by-step", "warning",
+  ]);
+  assert.equal(restored[0].attrs.patternData.featureName, "Drafts");
+  assert.equal(restored[0].attrs.patternData.importantLimit, "Clearing storage removes them.");
+  assert.equal(restored[1].attrs.patternData.entries[0].question, "Where is it saved?");
+  assert.equal(restored[2].attrs.patternData.destination, "Export");
+  assert.equal(restored[2].attrs.patternData.screenshot, "toolbar");
+  assert.equal(restored[3].attrs.patternData.summaryCards[0].heading, "Check the draft");
+  assert.equal(restored[3].attrs.patternData.steps[1].instruction, "Download the file");
+  assert.equal(restored[4].attrs.patternData.assetId, "toolbar");
+  assert.equal(restored[5].attrs.patternData.variant, "how-why");
+  assert.equal(restored[5].attrs.patternData.purpose, "So a reload works.");
+  assert.equal(restored[6].attrs.patternData.steps[0].instruction, "Write the step");
+  assert.equal(restored[7].attrs.message, "Copy your text before you reset.");
+  const ordinaryHeading = parseImportedMarkdown("### Quick answer\n\nThis stays a heading.\n", { filename: "plain.md" });
+  assert.ok(ordinaryHeading.document.content.some((node) => node.type === "heading" && node.content?.[0]?.text === "Quick answer"));
+  assert.ok(!ordinaryHeading.document.content.some((node) => node.type === "patternBlock"));
+
+  // Multi-draft library storage tests
+  const mem = new Map();
+  const storage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+  };
+  const demo = createDemoStorage(storage);
+  const first = createCustomDraftEntry([], { title: "Alpha Guide", now: "2026-12-06T10:00:00.000Z" });
+  assert.ok(isCustomDraftId(first.id));
+  upsertCustomDraftEntry(storage, first);
+  const second = createCustomDraftEntry(readDraftLibrary(storage), { title: "Alpha Guide", now: "2026-12-06T10:00:00.000Z" });
+  assert.notEqual(second.id, first.id);
+  upsertCustomDraftEntry(storage, { ...second, updatedAt: "2026-12-06T11:00:00.000Z" });
+  const listed = readDraftLibrary(storage);
+  assert.equal(listed.length, 2);
+  assert.equal(listed[0].id, second.id, "newest updated draft must appear first");
+  demo.setItem(demoStorageKey(first.id, "title"), "Alpha Guide");
+  demo.setItem(demoStorageKey(first.id, "tiptap-v1"), '{"type":"doc","content":[]}');
+  deleteCustomDraftEntry(storage, demo, first.id);
+  assert.equal(readDraftLibrary(storage).length, 1);
+  assert.equal(demo.getItem(demoStorageKey(first.id, "title")), null);
+  assert.equal(demo.getItem(demoStorageKey(first.id, "tiptap-v1")), null);
+
+  const capped = new Map();
+  const cappedStorage = {
+    getItem: (k) => (capped.has(k) ? capped.get(k) : null),
+    setItem: (k, v) => capped.set(k, String(v)),
+    removeItem: (k) => capped.delete(k),
+  };
+  const cappedDemo = createDemoStorage(cappedStorage);
+  const seeded = [];
+  for (let index = 0; index < 50; index += 1) {
+    const entry = createCustomDraftEntry(readDraftLibrary(cappedStorage), {
+      title: index === 0 ? "Oldest draft" : `Draft ${index}`,
+      now: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    });
+    upsertCustomDraftEntry(cappedStorage, { ...entry, updatedAt: entry.createdAt });
+    cappedDemo.setItem(demoStorageKey(entry.id, "title"), entry.title);
+    seeded.push(entry);
+  }
+  const newest = createCustomDraftEntry(readDraftLibrary(cappedStorage), {
+    title: "Newest draft",
+    now: "2026-12-06T12:00:00.000Z",
+  });
+  const limited = upsertCustomDraftEntry(cappedStorage, newest, cappedDemo, { keepIds: [seeded[0].id] });
+  assert.equal(limited.drafts.length, 50);
+  assert.equal(limited.dropped.length, 1);
+  assert.equal(limited.dropped[0].title, "Draft 1");
+  assert.equal(draftLimitNotice(limited.dropped), ` Removed "Draft 1" to keep the 50 newest drafts.`);
+  assert.equal(cappedDemo.getItem(demoStorageKey(limited.dropped[0].id, "title")), null);
+  assert.ok(readDraftLibrary(cappedStorage).some((entry) => entry.id === seeded[0].id));
+  assert.ok(readDraftLibrary(cappedStorage).some((entry) => entry.title === "Newest draft"));
+});
+
+test("Browser multi-draft library and Markdown (.md) import", async (t) => {
+  await mkdir(output, { recursive: true });
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch({ headless: true });
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const p = await ctx.newPage();
+  p.setDefaultTimeout(8000);
+  const errors = [];
+  const external = [];
+  p.on("pageerror", (e) => errors.push(String(e)));
+  p.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  p.on("request", (r) => {
+    const u = r.url();
+    if (!u.startsWith(origin) && !u.startsWith("data:") && !u.startsWith("blob:")) external.push(u);
+  });
+
+  await p.goto(origin);
+  const editor = p.locator("[data-writer-editor] .ProseMirror");
+  await expect(editor).toBeVisible();
+
+  // 1. Import a Markdown (.md) file -> lands in a new custom draft in My drafts
+  const sampleMd = [
+    "# Markdown Imported Article",
+    "",
+    "Welcome to **Minimus Folio**.",
+    "",
+    "## Next steps",
+    "",
+    "- First bullet item",
+    "- Second bullet item",
+    "",
+    "> **Warning:** Keep backups.",
+  ].join("\n");
+  await p.locator('[data-action="articles"]:visible').click();
+  await p.locator("[data-import-draft-input]").setInputFiles({
+    name: "imported-guide.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from(sampleMd),
+  });
+  await expect(p.locator("[data-writer-title]")).toHaveText("Markdown Imported Article");
+  await expect(editor).toContainText("Welcome to Minimus Folio.");
+  await expect(editor).toContainText("Keep backups.");
+
+  // Reloading keeps the custom draft open via /?draft=draft-...
+  await p.reload();
+  await expect(p.locator("[data-writer-title]")).toHaveText("Markdown Imported Article");
+  await expect(editor).toContainText("First bullet item");
+
+  // 2. Create a second blank draft, duplicate it, switch back, and delete a draft
+  await p.locator('[data-action="articles"]:visible').click();
+  await expect(p.locator("[data-custom-draft-card]")).toHaveCount(1);
+  await p.locator('[data-action="new-custom-draft"]:visible').click();
+  await p.locator("[data-writer-title]").fill("Second Custom Draft");
+  await editor.click();
+  await p.keyboard.type("Second draft body text.");
+  await expect(p.locator("[data-save-state]").first()).toHaveText("Saved in this browser");
+
+  await p.locator('[data-action="articles"]:visible').click();
+  await expect(p.locator("[data-custom-draft-card]")).toHaveCount(2);
+  await p.locator('[data-action="duplicate-current-draft"]:visible').click();
+  await expect(p.locator("[data-writer-title]")).toHaveText("Second Custom Draft (copy)");
+  await expect(editor).toContainText("Second draft body text.");
+
+  // Switch back to the Markdown draft, then delete the duplicated copy
+  await p.locator('[data-action="articles"]:visible').click();
+  await expect(p.locator("[data-custom-draft-card]")).toHaveCount(3);
+  const copyCard = p.locator("[data-custom-draft-card]").filter({ hasText: "Second Custom Draft (copy)" });
+  p.once("dialog", (d) => d.accept());
+  await copyCard.locator("[data-delete-custom-draft]").click();
+  await expect(p.locator("[data-custom-draft-card]")).toHaveCount(2);
+
+  const mdCard = p.locator("[data-custom-draft-card]").filter({ hasText: "Markdown Imported Article" });
+  await mdCard.locator("[data-open-custom-draft]").click();
+  await expect(p.locator("[data-writer-title]")).toHaveText("Markdown Imported Article");
+  await expect(editor).toContainText("Welcome to Minimus Folio.");
+
+  await p.evaluate(() => {
+    const drafts = [];
+    for (let index = 0; index < 50; index += 1) {
+      const minute = String(index).padStart(2, "0");
+      drafts.push({
+        id: `draft-seed-${index}`,
+        title: index === 0 ? "Oldest stored draft" : `Stored draft ${index}`,
+        createdAt: index === 0 ? "2020-01-01T00:00:00.000Z" : `2026-01-01T00:${minute}:00.000Z`,
+        updatedAt: index === 0 ? "2020-01-01T00:00:00.000Z" : `2026-01-01T00:${minute}:00.000Z`,
+      });
+    }
+    localStorage.setItem("folio.demo.guides.draft-library.v1", JSON.stringify({ version: 1, drafts }));
+    localStorage.setItem("folio.demo.guides.draft-seed-0.title", "Oldest stored draft");
+  });
+  await p.reload();
+  await expect(p.locator("[data-articles-dialog]")).toBeVisible();
+  await p.locator('[data-action="new-custom-draft"]:visible').click();
+  await expect(p.locator("[data-toast]")).toContainText('Removed "Oldest stored draft" to keep the 50 newest drafts.');
+  await expect.poll(() => p.evaluate(() => localStorage.getItem("folio.demo.guides.draft-seed-0.title"))).toBe(null);
+
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+});
+
+const memoryStorage = () => {
+  const mem = new Map();
+  return {
+    getItem: (key) => (mem.has(key) ? mem.get(key) : null),
+    setItem: (key, value) => mem.set(key, String(value)),
+    removeItem: (key) => mem.delete(key),
+  };
+};
+
+const reviewImportText = ({ id, title, body = "Imported body." }) => JSON.stringify({
+  schema_version: "minimus-folio-local-review.v1",
+  article: { title, local_document_id: id },
+  document: {
+    format: "tiptap-json",
+    value: {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: body }] }],
+    },
+  },
+});
+
+test("Center registry: review JSON import keeps reset-password across reload", () => {
+  const storage = memoryStorage();
+  const imported = placeImportedDraft({
+    rawText: reviewImportText({ id: "reset-password", title: "Reset your password" }),
+    filename: "reset-password.json",
+    storage,
+    now: "2026-12-07T12:00:00.000Z",
+  });
+  assert.equal(imported.ok, true);
+  assert.equal(imported.placement, "center");
+  assert.equal(imported.documentId, "reset-password");
+  assert.equal(isCenterArticleId("reset-password"), true);
+  assert.equal(isCustomDraftId(imported.documentId), false);
+  const reloaded = readCenterLibrary(storage);
+  assert.equal(reloaded.length, 1);
+  assert.equal(reloaded[0].id, "reset-password", "reload must show reset-password, not a new draft- id");
+  assert.equal(readDraftLibrary(storage).some((entry) => entry.id === "reset-password" || isCustomDraftId(entry.id)), false);
+  assert.equal(CENTER_LIBRARY_KEY, "folio.demo.guides.center-library.v1");
+  assert.notEqual(CENTER_LIBRARY_KEY, DRAFT_LIBRARY_KEY);
+  assert.equal(storage.getItem(DRAFT_LIBRARY_KEY), null);
+  assert.match(storage.getItem(CENTER_LIBRARY_KEY), /"reset-password"/u);
+});
+
+test("Center registry: sample-guide id keeps the starter replace confirm", () => {
+  const storage = memoryStorage();
+  const existingTitle = guides.find((guide) => guide.id === "existing").title;
+  const imported = placeImportedDraft({
+    rawText: reviewImportText({ id: "existing", title: "Imported existing" }),
+    filename: "existing.json",
+    storage,
+    hasStoredDraft: (id) => id === "existing",
+    now: "2026-12-07T12:00:00.000Z",
+  });
+  assert.equal(imported.ok, true);
+  assert.equal(imported.placement, "starter");
+  assert.equal(imported.documentId, "existing");
+  assert.equal(imported.needsConfirm, true);
+  assert.equal(
+    imported.confirmMessage,
+    `Replace the saved draft in "${existingTitle}" with "Imported existing"?`,
+  );
+  assert.equal(isCenterArticleId("existing"), false);
+  assert.equal(readCenterLibrary(storage).length, 0);
+  assert.equal(storage.getItem(CENTER_LIBRARY_KEY), null);
+
+  const accepted = placeImportedDraft({
+    rawText: reviewImportText({ id: "existing", title: "Imported existing" }),
+    filename: "existing.json",
+    storage,
+    hasStoredDraft: (id) => id === "existing",
+    confirmed: true,
+    now: "2026-12-07T12:00:00.000Z",
+  });
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.documentId, "existing");
+  assert.equal(accepted.placement, "starter");
+  assert.equal(readCenterLibrary(storage).length, 0);
+  assert.equal(readDraftLibrary(storage).length, 0);
+});
+
+test("Center registry: Markdown import mints a scratch draft id", () => {
+  const storage = memoryStorage();
+  const imported = placeImportedDraft({
+    rawText: "# Reset a password\n\nSend a new one.\n",
+    filename: "reset.md",
+    storage,
+    now: "2026-12-07T12:00:00.000Z",
+  });
+  assert.equal(imported.ok, true);
+  assert.equal(imported.placement, "scratch");
+  assert.match(imported.documentId, /^draft-[a-z0-9-]+$/u);
+  assert.equal(isCustomDraftId(imported.documentId), true);
+  assert.equal(isCenterArticleId(imported.documentId), false);
+  assert.equal(readDraftLibrary(storage).some((entry) => entry.id === imported.documentId), true);
+  assert.equal(readCenterLibrary(storage).length, 0);
+});
+
+test("Center registry: scratch cap leaves the center article in place", () => {
+  const storage = memoryStorage();
+  const demo = createDemoStorage(storage);
+  const imported = placeImportedDraft({
+    rawText: reviewImportText({ id: "reset-password", title: "Reset your password" }),
+    filename: "reset-password.json",
+    storage,
+    now: "2026-12-07T12:00:00.000Z",
+  });
+  assert.equal(imported.documentId, "reset-password");
+  demo.setItem(demoStorageKey("reset-password", "title"), "Reset your password");
+  const seeded = [];
+  for (let index = 0; index < 50; index += 1) {
+    const entry = createCustomDraftEntry(readDraftLibrary(storage), {
+      title: index === 0 ? "Oldest scratch" : `Scratch ${index}`,
+      now: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    });
+    upsertCustomDraftEntry(storage, { ...entry, updatedAt: entry.createdAt });
+    demo.setItem(demoStorageKey(entry.id, "title"), entry.title);
+    seeded.push(entry);
+  }
+  const newest = createCustomDraftEntry(readDraftLibrary(storage), {
+    title: "Newest scratch",
+    now: "2026-12-07T15:00:00.000Z",
+  });
+  const limited = upsertCustomDraftEntry(storage, newest, demo);
+  assert.equal(limited.drafts.length, 50);
+  assert.equal(limited.dropped.length, 1);
+  assert.equal(limited.dropped[0].id, seeded[0].id);
+  assert.equal(limited.dropped[0].title, "Oldest scratch");
+  assert.equal(demo.getItem(demoStorageKey(seeded[0].id, "title")), null);
+  assert.equal(readDraftLibrary(storage).some((entry) => entry.id === seeded[0].id), false);
+  assert.equal(readDraftLibrary(storage).some((entry) => entry.id === "reset-password"), false);
+  assert.equal(demo.getItem(demoStorageKey("reset-password", "title")), "Reset your password");
+  const reloaded = readCenterLibrary(storage);
+  assert.equal(reloaded.length, 1);
+  assert.equal(reloaded[0].id, "reset-password");
+});
+
+test("Center registry: draft- id import stays on the scratch path", () => {
+  const storage = memoryStorage();
+  const imported = placeImportedDraft({
+    rawText: reviewImportText({ id: "draft-from-review", title: "From review" }),
+    filename: "draft-from-review.json",
+    storage,
+    now: "2026-12-07T12:00:00.000Z",
+  });
+  assert.equal(imported.ok, true);
+  assert.equal(imported.placement, "scratch");
+  assert.match(imported.documentId, /^draft-[a-z0-9-]+$/u);
+  assert.notEqual(imported.documentId, "draft-from-review");
+  assert.equal(isCustomDraftId(imported.documentId), true);
+  assert.equal(isCenterArticleId("draft-from-review"), false);
+  assert.equal(readCenterLibrary(storage).length, 0);
+  assert.equal(readDraftLibrary(storage).some((entry) => entry.id === imported.documentId), true);
+  assert.equal(readDraftLibrary(storage).some((entry) => entry.id === "draft-from-review"), false);
+});
+
+const ONE_PIXEL_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+const centerParagraph = (text) => ({
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+});
+
+const centerDocumentText = (document) => document?.content?.[0]?.content?.[0]?.text || "";
+
+const centerReviewJSON = ({ id, title, body, notes, document }) => `${JSON.stringify({
+  schema_version: "minimus-folio-local-review.v1",
+  article: { title, local_document_id: id },
+  document: { format: "tiptap-json", value: document || centerParagraph(body) },
+  ...(notes ? { notes } : {}),
+}, null, 2)}\n`;
+
+const centerCatalogJSON = (articles) => `${JSON.stringify({ version: 1, articles }, null, 2)}\n`;
+
+const centerRow = (id, path, category = "Account", updated = "2026-12-01T00:00:00.000Z") => ({
+  id, path, category, updated,
+});
+
+const emptyImageStore = { get: async () => null };
+
+const createNodeCenterFilesystem = (root, { rename: renameImpl } = {}) => ({
+  async readFile(relativePath) {
+    try {
+      return await readFile(join(root, relativePath));
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      throw error;
+    }
+  },
+  async writeFile(relativePath, bytes) {
+    const path = join(root, relativePath);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, bytes);
+  },
+  async rename(from, to) {
+    if (renameImpl) return renameImpl(from, to);
+    await mkdir(dirname(join(root, to)), { recursive: true });
+    const { rename } = await import("node:fs/promises");
+    await rename(join(root, from), join(root, to));
+  },
+  async list(relativePath) {
+    try {
+      return await readdir(join(root, relativePath));
+    } catch (error) {
+      if (error?.code === "ENOENT") return [];
+      throw error;
+    }
+  },
+});
+
+const withCenterFixture = async (run) => {
+  const root = await mkdtemp(join(tmpdir(), "minimus-folio-center-"));
+  try {
+    await mkdir(join(root, "articles"), { recursive: true });
+    await mkdir(join(root, "images"), { recursive: true });
+    return await run(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+};
+
+const listRelativeFiles = async (root, directory = root) => {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...await listRelativeFiles(root, path));
+    else files.push(relative(root, path));
+  }
+  return files;
+};
+
+const decisionNotes = {
+  comments: [{
+    id: "comment-1",
+    quote: "Reset link",
+    body: "Say where the link goes",
+    location: "Intro",
+    status: "open",
+  }],
+  activity: [{
+    id: "activity-1",
+    kind: "decision",
+    title: "Decision note",
+    body: "Keep this decision note",
+    createdAt: "2026-12-07T12:00:00.000Z",
+  }],
+};
+
+test("Center folder: save writes the sidecar, then renames the review file, then the catalog", async () => {
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  const previousReview = centerReviewJSON({
+    id: "reset-password",
+    title: "Reset your password",
+    body: "Previous folder body.",
+    notes: decisionNotes,
+  });
+  const previousCatalog = centerCatalogJSON([
+    centerRow("reset-password", "/help/reset-password"),
+  ]);
+  const document = {
+    type: "doc",
+    content: [
+      {
+        type: "assetBlock",
+        attrs: {
+          assetId: `local-${hash.slice(0, 16)}`,
+          localStaged: true,
+          contentHash: hash,
+          alt: "Diagram",
+          title: "diagram.png",
+          src: "blob:http://127.0.0.1/temp",
+        },
+      },
+      { type: "paragraph", content: [{ type: "text", text: "See the diagram." }] },
+    ],
+  };
+  const saveInput = (filesystem, opened) => ({
+    filesystem,
+    id: "reset-password",
+    title: "Reset your password",
+    document,
+    notes: decisionNotes,
+    images: [{ contentHash: hash, bytes: ONE_PIXEL_PNG, contentType: "image/png", filename: "diagram.png" }],
+    expectedReviewHash: opened.articles[0].reviewHash,
+    expectedCatalogRowHash: opened.articles[0].catalogRowHash,
+    now: "2026-12-07T18:00:00.000Z",
+  });
+
+  await withCenterFixture(async (root) => {
+    await writeFile(join(root, "articles", "reset-password.json"), previousReview);
+    await writeFile(join(root, "catalog.json"), previousCatalog);
+    const filesystem = createNodeCenterFilesystem(root, {
+      rename: (_from, to) => {
+        throw new Error(`rename stopped: ${to}`);
+      },
+    });
+    const opened = await openCenterFolder({ filesystem, imageStore: emptyImageStore });
+    await assert.rejects(
+      () => saveCenterArticle(saveInput(filesystem, opened)),
+      (error) => {
+        assert.match(error.message, /articles\/reset-password\.json/u);
+        return true;
+      },
+    );
+    assert.deepEqual(await readFile(join(root, "images", hash)), ONE_PIXEL_PNG);
+    assert.equal(await readFile(join(root, "articles", "reset-password.json"), "utf8"), previousReview);
+    assert.equal(await readFile(join(root, "catalog.json"), "utf8"), previousCatalog);
+  });
+
+  await withCenterFixture(async (root) => {
+    await writeFile(join(root, "articles", "reset-password.json"), previousReview);
+    await writeFile(join(root, "catalog.json"), previousCatalog);
+    const filesystem = createNodeCenterFilesystem(root);
+    const opened = await openCenterFolder({ filesystem, imageStore: emptyImageStore });
+    const saved = await saveCenterArticle(saveInput(filesystem, opened));
+    assert.equal(saved.ok, true);
+    assert.equal(saved.wrote, true);
+    assert.equal(saved.conflict, false);
+    const review = JSON.parse(await readFile(join(root, "articles", "reset-password.json"), "utf8"));
+    assert.equal(review.schema_version, "minimus-folio-local-review.v1");
+    assert.equal(review.article.local_document_id, "reset-password");
+    assert.equal(review.notes.comments[0].body, "Say where the link goes");
+    assert.equal(review.notes.activity[0].kind, "decision");
+    assert.equal(review.notes.activity[0].body, "Keep this decision note");
+    assert.equal(review.document.value.content.some((node) => node.type === "assetBlock" && node.attrs.contentHash === hash), true);
+    assert.doesNotMatch(JSON.stringify(review), /blob:/u);
+    const catalog = JSON.parse(await readFile(join(root, "catalog.json"), "utf8"));
+    const row = catalog.articles.find((item) => item.id === "reset-password");
+    assert.equal(row.path, "/help/reset-password");
+    assert.equal(row.category, "Account");
+    assert.equal(row.updated, "2026-12-07T18:00:00.000Z");
+    assert.deepEqual(await readFile(join(root, "images", hash)), ONE_PIXEL_PNG);
+    assert.equal((await listRelativeFiles(root)).some((path) => path.includes(".tmp")), false);
+    assert.equal(saved.review.article.local_document_id, "reset-password");
+    assert.equal(saved.review.notes.activity[0].body, "Keep this decision note");
+  });
+});
+
+test("Center folder: open hydrates a sidecar when the image store is empty", async () => {
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  const document = {
+    type: "doc",
+    content: [{
+      type: "assetBlock",
+      attrs: {
+        assetId: `local-${hash.slice(0, 16)}`,
+        localStaged: true,
+        contentHash: hash,
+        alt: "Diagram",
+        title: "diagram.png",
+      },
+    }],
+  };
+  await withCenterFixture(async (root) => {
+    await writeFile(join(root, "images", hash), ONE_PIXEL_PNG);
+    await writeFile(join(root, "articles", "reset-password.json"), centerReviewJSON({
+      id: "reset-password",
+      title: "Reset your password",
+      document,
+    }));
+    await writeFile(join(root, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password"),
+    ]));
+    const opened = await openCenterFolder({
+      filesystem: createNodeCenterFilesystem(root),
+      imageStore: emptyImageStore,
+    });
+    assert.equal(opened.ok, true);
+    assert.equal(opened.articles.length, 1);
+    const image = opened.articles[0].images.find((item) => item.contentHash === hash);
+    assert.ok(image, "the sidecar hash is returned with the article");
+    assert.equal(Buffer.from(image.bytes).toString("hex"), ONE_PIXEL_PNG.toString("hex"));
+    assert.equal(opened.articles[0].document.content[0].attrs.contentHash, hash);
+  });
+});
+
+test("Center folder: a changed review file or catalog row refuses the save", async () => {
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  const notes = decisionNotes;
+  const originalReview = centerReviewJSON({
+    id: "reset-password",
+    title: "Reset your password",
+    body: "Opened body.",
+    notes,
+  });
+  const originalCatalog = centerCatalogJSON([
+    centerRow("reset-password", "/help/reset-password"),
+    centerRow("other-article", "/help/other", "Billing"),
+  ]);
+  const document = centerParagraph("Browser body.");
+  const images = [{ contentHash: hash, bytes: ONE_PIXEL_PNG, contentType: "image/png", filename: "diagram.png" }];
+
+  await withCenterFixture(async (root) => {
+    await writeFile(join(root, "articles", "reset-password.json"), originalReview);
+    await writeFile(join(root, "catalog.json"), originalCatalog);
+    const filesystem = createNodeCenterFilesystem(root);
+    const opened = await openCenterFolder({ filesystem, imageStore: emptyImageStore });
+    const article = opened.articles.find((item) => item.id === "reset-password");
+    const changedReview = centerReviewJSON({
+      id: "reset-password",
+      title: "Reset your password",
+      body: "Someone else edited the folder.",
+      notes,
+    });
+    await writeFile(join(root, "articles", "reset-password.json"), changedReview);
+    const refused = await saveCenterArticle({
+      filesystem,
+      id: "reset-password",
+      title: "Reset your password",
+      document,
+      notes,
+      images,
+      expectedReviewHash: article.reviewHash,
+      expectedCatalogRowHash: article.catalogRowHash,
+      now: "2026-12-07T18:00:00.000Z",
+    });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.conflict, true);
+    assert.equal(refused.wrote, false);
+    assert.deepEqual(refused.choices, ["keep-browser", "load-folder"]);
+    assert.equal(await readFile(join(root, "articles", "reset-password.json"), "utf8"), changedReview);
+    assert.equal(await readFile(join(root, "catalog.json"), "utf8"), originalCatalog);
+    assert.equal(await readFile(join(root, "images", hash)).then(() => true, () => false), false);
+
+    const loaded = await saveCenterArticle({
+      filesystem,
+      id: "reset-password",
+      title: "Reset your password",
+      document,
+      notes,
+      images,
+      expectedReviewHash: article.reviewHash,
+      expectedCatalogRowHash: article.catalogRowHash,
+      choice: "load-folder",
+      now: "2026-12-07T18:00:00.000Z",
+    });
+    assert.equal(loaded.wrote, false);
+    assert.equal(loaded.applied, "folder");
+    assert.equal(centerDocumentText(loaded.document), "Someone else edited the folder.");
+    assert.equal(loaded.notes.activity[0].body, "Keep this decision note");
+    assert.equal(await readFile(join(root, "articles", "reset-password.json"), "utf8"), changedReview);
+    assert.equal(await readFile(join(root, "images", hash)).then(() => true, () => false), false);
+
+    const kept = await saveCenterArticle({
+      filesystem,
+      id: "reset-password",
+      title: "Reset your password",
+      document,
+      notes,
+      images,
+      expectedReviewHash: article.reviewHash,
+      expectedCatalogRowHash: article.catalogRowHash,
+      choice: "keep-browser",
+      now: "2026-12-07T18:00:00.000Z",
+    });
+    assert.equal(kept.ok, true);
+    assert.equal(kept.wrote, true);
+    const written = JSON.parse(await readFile(join(root, "articles", "reset-password.json"), "utf8"));
+    assert.equal(centerDocumentText(written.document.value), "Browser body.");
+    assert.equal(written.article.local_document_id, "reset-password");
+    assert.equal(written.notes.activity[0].body, "Keep this decision note");
+  });
+
+  await withCenterFixture(async (root) => {
+    await writeFile(join(root, "articles", "reset-password.json"), originalReview);
+    await writeFile(join(root, "catalog.json"), originalCatalog);
+    const filesystem = createNodeCenterFilesystem(root);
+    const opened = await openCenterFolder({ filesystem, imageStore: emptyImageStore });
+    const article = opened.articles.find((item) => item.id === "reset-password");
+    const changedCatalog = centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account", "2026-12-06T00:00:00.000Z"),
+      centerRow("other-article", "/help/other", "Billing"),
+    ]);
+    await writeFile(join(root, "catalog.json"), changedCatalog);
+    const refused = await saveCenterArticle({
+      filesystem,
+      id: "reset-password",
+      title: "Reset your password",
+      document,
+      notes,
+      images,
+      expectedReviewHash: article.reviewHash,
+      expectedCatalogRowHash: article.catalogRowHash,
+      now: "2026-12-07T18:00:00.000Z",
+    });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.conflict, true);
+    assert.equal(refused.wrote, false);
+    assert.deepEqual(refused.choices, ["keep-browser", "load-folder"]);
+    assert.equal(await readFile(join(root, "articles", "reset-password.json"), "utf8"), originalReview);
+    assert.equal(await readFile(join(root, "catalog.json"), "utf8"), changedCatalog);
+    assert.equal(await readFile(join(root, "images", hash)).then(() => true, () => false), false);
+  });
+});
+
+test("Center folder: a different browser copy asks before the folder replaces it", async () => {
+  const folderNotes = {
+    comments: [],
+    activity: [{
+      id: "activity-folder",
+      kind: "decision",
+      title: "Folder decision",
+      body: "Ship the folder note",
+      createdAt: "2026-12-07T12:00:00.000Z",
+    }],
+  };
+  const browserCopy = {
+    id: "reset-password",
+    title: "Reset your password",
+    document: centerParagraph("Browser sentence."),
+    notes: {
+      comments: [],
+      activity: [{
+        id: "activity-browser",
+        kind: "decision",
+        title: "Browser decision",
+        body: "Keep the browser note",
+        createdAt: "2026-12-07T12:00:00.000Z",
+      }],
+    },
+  };
+  await withCenterFixture(async (root) => {
+    await writeFile(join(root, "articles", "reset-password.json"), centerReviewJSON({
+      id: "reset-password",
+      title: "Reset your password",
+      body: "Folder sentence.",
+      notes: folderNotes,
+    }));
+    await writeFile(join(root, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password"),
+    ]));
+    const storage = memoryStorage();
+    const opened = await openCenterFolder({
+      filesystem: createNodeCenterFilesystem(root),
+      browserCopies: { "reset-password": browserCopy },
+      imageStore: emptyImageStore,
+      storage,
+    });
+    const article = opened.articles[0];
+    assert.equal(article.needsConfirm, true);
+    assert.match(article.confirmMessage, /folder/iu);
+    assert.match(article.confirmMessage, /browser/iu);
+    assert.equal(readCenterLibrary(storage).length, 0);
+
+    const pending = resolveCenterOpen({ article, browserCopy, storage });
+    assert.equal(pending.needsConfirm, true);
+    assert.equal(pending.applied, null);
+    assert.equal(centerDocumentText(pending.document), "Browser sentence.");
+    assert.equal(pending.notes.activity[0].body, "Keep the browser note");
+    assert.equal(readCenterLibrary(storage).length, 0);
+
+    const declined = resolveCenterOpen({ article, browserCopy, choice: "keep-browser", storage });
+    assert.equal(declined.needsConfirm, false);
+    assert.equal(declined.applied, "browser");
+    assert.equal(centerDocumentText(declined.document), "Browser sentence.");
+    assert.equal(declined.notes.activity[0].body, "Keep the browser note");
+    assert.equal(readCenterLibrary(storage).length, 0);
+    assert.equal(await readFile(join(root, "articles", "reset-password.json"), "utf8").then((text) => text.includes("Folder sentence.")), true);
+
+    const loaded = resolveCenterOpen({ article, browserCopy, choice: "load-folder", storage });
+    assert.equal(loaded.needsConfirm, false);
+    assert.equal(loaded.applied, "folder");
+    assert.equal(centerDocumentText(loaded.document), "Folder sentence.");
+    assert.equal(loaded.notes.activity[0].body, "Ship the folder note");
+    assert.equal(loaded.id, "reset-password");
+    assert.equal(readCenterLibrary(storage).map((entry) => entry.id).join(","), "reset-password");
+    assert.equal(readDraftLibrary(storage).length, 0);
+  });
+});
+
+test("Center folder: a review file larger than 2 MB opens and the single-file importer still refuses it", async () => {
+  const body = "A".repeat(IMPORTED_DRAFT_MAX_BYTES);
+  const review = centerReviewJSON({
+    id: "large-article",
+    title: "Large article",
+    body,
+  });
+  assert.ok(Buffer.byteLength(review) > IMPORTED_DRAFT_MAX_BYTES);
+  await withCenterFixture(async (root) => {
+    await writeFile(join(root, "articles", "large-article.json"), review);
+    await writeFile(join(root, "catalog.json"), centerCatalogJSON([
+      centerRow("large-article", "/help/large-article"),
+    ]));
+    const opened = await openCenterFolder({
+      filesystem: createNodeCenterFilesystem(root),
+      imageStore: emptyImageStore,
+    });
+    assert.equal(opened.ok, true);
+    assert.equal(opened.articles[0].id, "large-article");
+    assert.equal(centerDocumentText(opened.articles[0].document), body);
+    assert.equal(opened.skipped.length, 0);
+  });
+  const imported = parseImportedDraftJSON(review);
+  assert.equal(imported.ok, false);
+  assert.match(imported.error, /2 MB/u);
+  const importedFile = parseImportedDraftFile(review, { filename: "large-article.json" });
+  assert.equal(importedFile.ok, false);
+  assert.equal(IMPORTED_DRAFT_MAX_BYTES, 2 * 1024 * 1024);
+});
+
+test("Center folder: a mismatched, missing, duplicate, or uncataloged review is skipped", async () => {
+  await withCenterFixture(async (root) => {
+    await writeFile(join(root, "articles", "mismatch.json"), centerReviewJSON({
+      id: "other-name",
+      title: "Mismatched",
+      body: "The file id is not the catalog id.",
+    }));
+    await writeFile(join(root, "articles", "dup-a.json"), centerReviewJSON({
+      id: "dup-a",
+      title: "Duplicate A",
+      body: "Same path as B.",
+    }));
+    await writeFile(join(root, "articles", "dup-b.json"), centerReviewJSON({
+      id: "dup-b",
+      title: "Duplicate B",
+      body: "Same path as A.",
+    }));
+    await writeFile(join(root, "articles", "kept.json"), centerReviewJSON({
+      id: "kept",
+      title: "Kept article",
+      body: "This row matches.",
+      notes: decisionNotes,
+    }));
+    await writeFile(join(root, "articles", "orphan.json"), centerReviewJSON({
+      id: "orphan",
+      title: "Orphan review",
+      body: "Not in the catalog.",
+    }));
+    await writeFile(join(root, "catalog.json"), centerCatalogJSON([
+      centerRow("mismatch", "/help/mismatch"),
+      centerRow("missing-file", "/help/missing"),
+      centerRow("dup-a", "/help/same"),
+      centerRow("dup-b", "/help/same", "Billing"),
+      centerRow("kept", "/help/kept"),
+    ]));
+    const storage = memoryStorage();
+    const opened = await openCenterFolder({
+      filesystem: createNodeCenterFilesystem(root),
+      imageStore: emptyImageStore,
+      storage,
+    });
+    assert.equal(opened.ok, true);
+    assert.deepEqual(opened.articles.map((article) => article.id), ["kept"]);
+    assert.equal(opened.articles.some((article) => String(article.id).startsWith("draft-")), false);
+    const skipped = new Map(opened.skipped.map((item) => [item.id, item.reason]));
+    assert.equal(skipped.get("mismatch"), "id-mismatch");
+    assert.equal(skipped.get("missing-file"), "missing-review-file");
+    assert.equal(skipped.get("dup-a"), "duplicate-path");
+    assert.equal(skipped.get("dup-b"), "duplicate-path");
+    assert.equal(skipped.get("orphan"), "review-not-in-catalog");
+    for (const item of opened.skipped) {
+      assert.doesNotMatch(item.id, /^draft-/u);
+      assert.equal(item.mintedId, undefined);
+      assert.equal(Object.values(item).some((value) => typeof value === "string" && value.startsWith("draft-")), false);
+    }
+    assert.equal(readCenterLibrary(storage).length, 0);
+    assert.equal(readDraftLibrary(storage).length, 0);
+    const applied = resolveCenterOpen({ article: opened.articles[0], storage });
+    assert.equal(applied.applied, "folder");
+    assert.equal(applied.id, "kept");
+    assert.deepEqual(readCenterLibrary(storage).map((entry) => entry.id), ["kept"]);
+    assert.equal(readDraftLibrary(storage).some((entry) => String(entry.id).startsWith("draft-")), false);
+  });
+});
+
+test("Center folder: a download names the folder it replaces and does not claim a comparison", async () => {
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  const prepared = await prepareCenterFolderDownload({
+    id: "reset-password",
+    title: "Reset your password",
+    document: centerParagraph("Browser body."),
+    notes: decisionNotes,
+    images: [{ contentHash: hash, bytes: ONE_PIXEL_PNG, contentType: "image/png", filename: "diagram.png" }],
+    pickedCatalogBytes: Buffer.from(centerCatalogJSON([
+      centerRow("other-article", "/help/other", "Billing"),
+      centerRow("reset-password", "/help/reset-password"),
+    ])),
+    folderName: "center",
+    now: "2026-12-07T18:00:00.000Z",
+  });
+  assert.equal(prepared.ok, true);
+  assert.equal(prepared.comparedFolder, false);
+  assert.equal(prepared.comparedReviewFile, false);
+  assert.equal(prepared.conflict, false);
+  assert.match(prepared.prompt, /center/u);
+  assert.match(prepared.prompt, /catalog\.json/u);
+  assert.match(prepared.prompt, /articles\/reset-password\.json/u);
+  assert.match(prepared.prompt, new RegExp(hash, "u"));
+  assert.doesNotMatch(prepared.prompt, /compared|up to date|no conflict|unchanged|stale/iu);
+  const paths = prepared.files.map((file) => file.path).sort();
+  assert.deepEqual(paths, [
+    `articles/reset-password.json`,
+    "catalog.json",
+    `images/${hash}`,
+  ].sort());
+  const sidecar = prepared.files.find((file) => file.path === `images/${hash}`);
+  assert.equal(Buffer.from(sidecar.bytes).toString("hex"), ONE_PIXEL_PNG.toString("hex"));
+  const review = JSON.parse(Buffer.from(prepared.files.find((file) => file.path.startsWith("articles/")).bytes).toString("utf8"));
+  assert.equal(review.article.local_document_id, "reset-password");
+  assert.equal(review.notes.activity[0].body, "Keep this decision note");
+  const catalog = JSON.parse(Buffer.from(prepared.files.find((file) => file.path === "catalog.json").bytes).toString("utf8"));
+  assert.deepEqual(catalog.articles.map((row) => row.id), ["other-article", "reset-password"]);
+
+  const withoutCatalog = await prepareCenterFolderDownload({
+    id: "reset-password",
+    title: "Reset your password",
+    document: centerParagraph("Browser body."),
+    notes: decisionNotes,
+    images: [],
+    folderName: "center",
+  });
+  assert.equal(withoutCatalog.ok, true);
+  assert.equal(withoutCatalog.files.some((file) => file.path === "catalog.json"), false);
+  assert.doesNotMatch(withoutCatalog.prompt, /catalog\.json/u);
+
+  const picked = Buffer.from(centerReviewJSON({
+    id: "reset-password",
+    title: "Reset your password",
+    body: "Folder body changed.",
+  }));
+  const checked = await prepareCenterFolderDownload({
+    id: "reset-password",
+    title: "Reset your password",
+    document: centerParagraph("Browser body."),
+    notes: decisionNotes,
+    images: [],
+    catalog: { version: 1, articles: [centerRow("reset-password", "/help/reset-password")] },
+    folderName: "center",
+    expectedReviewHash: createHash("sha256").update(picked).digest("hex").replace(/./u, "0"),
+    pickedReviewBytes: picked,
+  });
+  assert.equal(checked.ok, false);
+  assert.equal(checked.conflict, true);
+  assert.equal(checked.comparedFolder, false);
+  assert.equal(checked.comparedReviewFile, true);
+  assert.equal(checked.wrote, false);
+  assert.deepEqual(checked.choices, ["keep-browser", "load-folder"]);
+  assert.equal(checked.files, null);
+});
+
+test("publishable mark survives import into empty storage and the workflow stays draft", async () => {
+  const id = "reset-password";
+  await withCenterFixture(async (root) => {
+    await writeFile(join(root, "articles", `${id}.json`), centerReviewJSON({
+      id,
+      title: "Reset your password",
+      body: "Previous folder body.",
+      notes: decisionNotes,
+    }));
+    await writeFile(join(root, "catalog.json"), centerCatalogJSON([
+      centerRow(id, "/help/reset-password"),
+    ]));
+    const filesystem = createNodeCenterFilesystem(root);
+    const opened = await openCenterFolder({ filesystem, imageStore: emptyImageStore });
+    const saved = await saveCenterArticle({
+      filesystem,
+      id,
+      title: "Reset your password",
+      document: centerParagraph("Publish this body."),
+      notes: decisionNotes,
+      expectedReviewHash: opened.articles[0].reviewHash,
+      expectedCatalogRowHash: opened.articles[0].catalogRowHash,
+      publishable: true,
+      now: "2026-12-07T18:00:00.000Z",
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.wrote, true);
+
+    const raw = await readFile(join(root, "articles", `${id}.json`), "utf8");
+    const file = JSON.parse(raw);
+    assert.equal(file.schema_version, "minimus-folio-local-review.v1");
+    assert.equal(file.publishable, true);
+    assert.equal(file.notes.comments[0].body, "Say where the link goes");
+
+    const storage = memoryStorage();
+    const imported = parseImportedDraftJSON(raw);
+    const placed = placeImportedDraft({
+      parsed: imported,
+      filename: `${id}.json`,
+      storage,
+      now: "2026-12-07T19:00:00.000Z",
+    });
+    assert.equal(imported.ok, true);
+    assert.equal(placed.ok, true);
+    assert.equal(placed.placement, "center");
+    assert.equal(placed.documentId, id);
+    assert.equal(readCenterLibrary(storage).map((entry) => entry.id).join(","), id);
+    assert.equal(readDraftLibrary(storage).length, 0);
+    assert.equal(imported.publishable, true);
+
+    const workflow = browserWorkflowFromReviewImport(imported, {
+      comments: [{ id: "comment-9", quote: "Ready quote", body: "Ready body", location: "Body", status: "open" }],
+      activity: [{ id: "activity-9", kind: "status", title: "Marked ready", body: "ready flag", createdAt: "2026-12-07T18:00:00.000Z" }],
+      suggestion: { status: "dismissed" },
+      reviewStatus: "ready",
+      readyMarkedAt: "2026-12-07T18:00:00.000Z",
+    });
+    const demo = createDemoStorage(storage);
+    demo.setItem(demoStorageKey(id, "workflow"), JSON.stringify(workflow));
+    const storedWorkflow = JSON.parse(demo.getItem(demoStorageKey(id, "workflow")));
+    assert.equal(storedWorkflow.reviewStatus, "draft");
+    assert.equal(storedWorkflow.readyMarkedAt, null);
+    assert.equal(imported.publishable, true);
+    assert.notEqual(imported.publishable, file.review.status);
+    assert.equal(storedWorkflow.comments[0].body, "Say where the link goes");
+    assert.equal(storedWorkflow.comments[0].status, "open");
+    assert.equal(storedWorkflow.activity[0].body, "Keep this decision note");
+    assert.equal(storedWorkflow.suggestion.status, "dismissed");
+    assert.equal(await readFile(join(root, "articles", `${id}.json`), "utf8").then((text) => JSON.parse(text).publishable), true);
+
+    const articlePackage = compileArticlePackage({
+      documentId: id,
+      title: "Reset your password",
+      editorJSON: centerParagraph("Publish this body."),
+    });
+    const serializedTrue = compileLocalReviewData(articlePackage, decisionNotes, true);
+    assert.equal(serializedTrue.publishable, true);
+    assert.notEqual(serializedTrue.publishable, serializedTrue.review.status);
+    assert.equal(parseImportedDraftJSON(JSON.stringify(serializedTrue)).publishable, true);
+    const serializedAbsent = compileLocalReviewData(articlePackage, decisionNotes);
+    assert.equal(Object.hasOwn(serializedAbsent, "publishable"), false);
+    assert.notEqual(parseImportedDraftJSON(JSON.stringify(serializedAbsent)).publishable, true);
+    const serializedFalse = compileLocalReviewData(articlePackage, decisionNotes, false);
+    assert.equal(serializedFalse.publishable, false);
+    assert.equal(parseImportedDraftJSON(JSON.stringify(serializedFalse)).publishable, false);
+    assert.equal(parseImportedDraftJSON(JSON.stringify(serializedFalse)).reviewNotes.comments[0].body, "Say where the link goes");
+  });
+});
+
+test("a review file with no publishable field imports as not publishable and comments still round-trip", () => {
+  const raw = centerReviewJSON({
+    id: "reset-password",
+    title: "Reset your password",
+    body: "Unmarked body.",
+    notes: decisionNotes,
+  });
+  assert.equal(Object.hasOwn(JSON.parse(raw), "publishable"), false);
+  const storage = memoryStorage();
+  const imported = parseImportedDraftJSON(raw);
+  const placed = placeImportedDraft({
+    parsed: imported,
+    filename: "reset-password.json",
+    storage,
+    now: "2026-12-07T19:00:00.000Z",
+  });
+  assert.equal(imported.ok, true);
+  assert.equal(placed.placement, "center");
+  assert.equal(readCenterLibrary(storage).map((entry) => entry.id).join(","), "reset-password");
+  assert.notEqual(imported.publishable, true);
+  assert.equal(imported.reviewNotes.comments[0].body, "Say where the link goes");
+  assert.equal(imported.reviewNotes.comments[0].status, "open");
+  assert.equal(imported.reviewNotes.comments[0].quote, "Reset link");
+  assert.equal(imported.reviewNotes.activity[0].kind, "decision");
+  assert.equal(imported.reviewNotes.activity[0].body, "Keep this decision note");
+
+  const explicitFalse = parseImportedDraftJSON(JSON.stringify({ ...JSON.parse(raw), publishable: false }));
+  assert.equal(explicitFalse.ok, true);
+  assert.equal(explicitFalse.publishable, false);
+  assert.notEqual(explicitFalse.publishable, true);
+  assert.equal(explicitFalse.reviewNotes.comments[0].body, "Say where the link goes");
+  assert.equal(explicitFalse.reviewNotes.activity[0].body, "Keep this decision note");
+});
+
+const placeScratchDraft = (storage, rawText, filename) => {
+  const parsed = parseImportedDraftFile(rawText, { filename });
+  assert.equal(parsed.ok, true);
+  const placed = placeImportedDraft({
+    parsed,
+    filename,
+    storage,
+    now: "2026-12-07T12:00:00.000Z",
+  });
+  assert.equal(placed.ok, true);
+  assert.equal(placed.placement, "scratch");
+  assert.equal(isCustomDraftId(placed.documentId), true);
+  assert.equal(readDraftLibrary(storage).some((entry) => entry.id === placed.documentId), true);
+  assert.equal(readCenterLibrary(storage).some((entry) => entry.id === placed.documentId), false);
+  return { parsed, placed, scratchId: placed.documentId };
+};
+
+test("Add to center: a scratch draft joins only with a free id, unique path, and category", async () => {
+  const addInput = (filesystem, scratch, { id, path, category }) => ({
+    filesystem,
+    imageStore: emptyImageStore,
+    storage,
+    scratchId: scratch.scratchId,
+    id,
+    path,
+    category,
+    title: scratch.parsed.title,
+    document: scratch.parsed.document,
+    now: "2026-12-07T18:00:00.000Z",
+  });
+  let storage;
+
+  await withCenterFixture(async (root) => {
+    storage = memoryStorage();
+    const scratch = placeScratchDraft(
+      storage,
+      "# Reset your password\n\nSend a new link.\n",
+      "reset.md",
+    );
+    const filesystem = createNodeCenterFilesystem(root);
+    const added = await addScratchDraftToCenter(addInput(filesystem, scratch, {
+      id: "reset-password",
+      path: "/reset-password",
+      category: "billing",
+    }));
+    assert.equal(added.openId, "reset-password");
+    assert.equal(added.wrote, true);
+    assert.equal(added.scratchId, scratch.scratchId);
+    assert.notEqual(added.openId, scratch.scratchId);
+    assert.equal(readDraftLibrary(storage).some((entry) => entry.id === scratch.scratchId), true);
+    assert.equal(readDraftLibrary(storage).some((entry) => entry.id === "reset-password"), false);
+
+    const reviewText = await readFile(join(root, "articles", "reset-password.json"), "utf8");
+    const review = JSON.parse(reviewText);
+    assert.equal(review.schema_version, "minimus-folio-local-review.v1");
+    assert.equal(review.article.local_document_id, "reset-password");
+    assert.equal(centerDocumentText(review.document.value), "Send a new link.");
+    assert.equal(Object.hasOwn(review, "publishable"), false);
+    assert.notEqual(review.publishable, true);
+    assert.equal(await filesystem.readFile(`articles/${scratch.scratchId}.json`), null);
+
+    const catalogText = await readFile(join(root, "catalog.json"), "utf8");
+    const catalog = JSON.parse(catalogText);
+    const row = catalog.articles.find((item) => item.id === "reset-password");
+    assert.ok(row, "the folder catalog gains a row for the new center id");
+    assert.equal(row.path, "/reset-password");
+    assert.equal(row.category, "billing");
+    assert.equal(row.updated, "2026-12-07T18:00:00.000Z");
+
+    const second = placeScratchDraft(
+      storage,
+      "# Send a reset link\n\nUse the same path.\n",
+      "send-reset.md",
+    );
+    const refusedPath = await addScratchDraftToCenter(addInput(filesystem, second, {
+      id: "send-a-reset-link",
+      path: "/reset-password",
+      category: "billing",
+    }));
+    assert.equal(refusedPath.ok, false);
+    assert.equal(refusedPath.wrote, false);
+    assert.equal(await readFile(join(root, "catalog.json"), "utf8"), catalogText);
+    assert.equal(await readFile(join(root, "articles", "reset-password.json"), "utf8"), reviewText);
+    assert.equal(await filesystem.readFile("articles/send-a-reset-link.json"), null);
+    assert.equal(readDraftLibrary(storage).some((entry) => entry.id === second.scratchId), true);
+    assert.equal(readDraftLibrary(storage).some((entry) => entry.id === "send-a-reset-link"), false);
+
+    const refusedId = await addScratchDraftToCenter(addInput(filesystem, second, {
+      id: "reset-password",
+      path: "/other-reset",
+      category: "billing",
+    }));
+    assert.equal(refusedId.ok, false);
+    assert.equal(refusedId.wrote, false);
+    assert.equal(await readFile(join(root, "catalog.json"), "utf8"), catalogText);
+    assert.equal(await readFile(join(root, "articles", "reset-password.json"), "utf8"), reviewText);
+    assert.equal(await filesystem.readFile("articles/other-reset.json"), null);
+  });
+
+  await withCenterFixture(async (root) => {
+    storage = memoryStorage();
+    const scratch = placeScratchDraft(
+      storage,
+      "# Reset your password\n\nSend a new link.\n",
+      "reset.md",
+    );
+    const filesystem = createNodeCenterFilesystem(root);
+    for (const category of ["", "   "]) {
+      const refused = await addScratchDraftToCenter(addInput(filesystem, scratch, {
+        id: "reset-password",
+        path: "/reset-password",
+        category,
+      }));
+      assert.equal(refused.ok, false);
+      assert.equal(refused.wrote, false);
+      assert.equal(await filesystem.readFile("catalog.json"), null);
+      assert.equal(await filesystem.readFile("articles/reset-password.json"), null);
+      assert.equal(readDraftLibrary(storage).some((entry) => entry.id === scratch.scratchId), true);
+    }
+  });
+
+  await withCenterFixture(async (root) => {
+    storage = memoryStorage();
+    const story = {
+      story: {
+        id: 90210,
+        uuid: "6c1e0a3a-storyblok-reset",
+        slug: "reset-password",
+        name: "Reset from Storyblok",
+        content: {
+          _uid: "page-sb",
+          component: "article",
+          title: "Reset from Storyblok",
+          body: [{
+            _uid: "body-sb",
+            component: "richtext_block",
+            content: {
+              type: "doc",
+              content: [{ type: "paragraph", content: [{ type: "text", text: "Sent from Storyblok." }] }],
+            },
+          }],
+        },
+      },
+    };
+    const scratch = placeScratchDraft(storage, JSON.stringify(story), "storyblok-story.json");
+    assert.equal(scratch.parsed.sourceFormat, "storyblok-story");
+    assert.notEqual(scratch.scratchId, String(story.story.id));
+    assert.notEqual(scratch.scratchId, story.story.uuid);
+    assert.notEqual(scratch.scratchId, story.story.slug);
+    const filesystem = createNodeCenterFilesystem(root);
+    const added = await addScratchDraftToCenter(addInput(filesystem, scratch, {
+      id: "billing-reset",
+      path: "/billing-reset",
+      category: "billing",
+    }));
+    assert.equal(added.openId, "billing-reset");
+    assert.equal(added.scratchId, scratch.scratchId);
+    assert.notEqual(added.openId, String(story.story.id));
+    assert.notEqual(added.openId, story.story.uuid);
+    assert.notEqual(added.openId, story.story.slug);
+    assert.notEqual(added.openId, scratch.scratchId);
+    const review = JSON.parse(await readFile(join(root, "articles", "billing-reset.json"), "utf8"));
+    assert.equal(review.article.local_document_id, "billing-reset");
+    assert.equal(centerDocumentText(review.document.value), "Sent from Storyblok.");
+    assert.equal(Object.hasOwn(review, "publishable"), false);
+    assert.equal(await filesystem.readFile("articles/90210.json"), null);
+    assert.equal(await filesystem.readFile(`articles/${story.story.uuid}.json`), null);
+    assert.equal(await filesystem.readFile("articles/reset-password.json"), null);
+    assert.equal(await filesystem.readFile(`articles/${scratch.scratchId}.json`), null);
+    assert.equal(readDraftLibrary(storage).some((entry) => entry.id === scratch.scratchId), true);
+    assert.equal(readDraftLibrary(storage).some((entry) => entry.id === "billing-reset"), false);
+    const catalog = JSON.parse(await readFile(join(root, "catalog.json"), "utf8"));
+    assert.equal(catalog.articles.find((item) => item.id === "billing-reset").path, "/billing-reset");
+    assert.equal(catalog.articles.some((item) => item.id === String(story.story.id) || item.id === story.story.slug), false);
+  });
+
+  await withCenterFixture(async (root) => {
+    storage = memoryStorage();
+    const scratch = placeScratchDraft(
+      storage,
+      "# Reset your password\n\nSend a new link.\n",
+      "reset.md",
+    );
+    const filesystem = createNodeCenterFilesystem(root);
+    for (const id of ["existing", "draft-foo"]) {
+      const refused = await addScratchDraftToCenter(addInput(filesystem, scratch, {
+        id,
+        path: "/reset-password",
+        category: "billing",
+      }));
+      assert.equal(refused.ok, false);
+      assert.equal(refused.wrote, false);
+      assert.notEqual(refused.openId, id);
+      assert.equal(await filesystem.readFile("catalog.json"), null);
+      assert.equal(await filesystem.readFile(`articles/${id}.json`), null);
+      assert.equal(await filesystem.readFile("articles/reset-password.json"), null);
+      assert.equal(readDraftLibrary(storage).some((entry) => entry.id === scratch.scratchId), true);
+    }
+  });
+});
+
+const centerLinkCatalog = {
+  articles: [
+    { id: "pay-invoice", path: "/pay-invoice", title: "Pay a billing invoice", category: "billing", updated: "2026-12-07T16:00:00.000Z" },
+    { id: "update-billing", path: "/update-billing", title: "Update billing details", category: "billing", updated: "2026-12-07T18:00:00.000Z" },
+    { id: "account-billing", path: "/account-billing", title: "Billing overview", category: "account", updated: "2026-12-07T17:00:00.000Z" },
+    { id: "loose-note", path: "/loose-billing", title: "Billing notes", category: "", updated: "2026-12-07T15:00:00.000Z" },
+  ],
+};
+
+const centerLinkDocument = (href) => ({
+  type: "doc",
+  content: [{
+    type: "paragraph",
+    content: [{
+      type: "text",
+      text: "Read the billing article",
+      marks: [{ type: "link", attrs: { href } }],
+    }],
+  }],
+});
+
+const centerLinkHealth = (href, linkAuthority) => compileArticleHealth({
+  articlePackage: compileArticlePackage({
+    documentId: "pay-invoice",
+    title: "Pay a billing invoice",
+    editorJSON: centerLinkDocument(href),
+  }),
+  previewState: { state: "current" },
+  draftState: {
+    review_status: "draft",
+    has_unsaved_changes: false,
+    storage_available: true,
+    prototype_version: "test",
+  },
+  linkAuthority,
+});
+
+const loadCatalogLinkModules = async () => {
+  const finder = await import("./related-link-finder.js");
+  const health = await import("./article-health.js");
+  return { finder, health };
+};
+
+test("Center article catalog link: billing title match suggests the other billing article", async () => {
+  const { finder } = await loadCatalogLinkModules();
+  const bridge = typeof finder.relatedLinkBridgeForDocument === "function"
+    ? finder.relatedLinkBridgeForDocument({
+      centerArticle: true,
+      catalog: centerLinkCatalog,
+      sampleBridge: related,
+    })
+    : null;
+  const report = compileRelatedLinkFinder({
+    bridge,
+    currentArticle: {
+      id: "pay-invoice",
+      path: "/pay-invoice",
+      title: "Pay a billing invoice",
+      category: "billing",
+    },
+    document: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Pay the billing invoice." }] }] },
+    now: "2026-12-07T20:00:00.000Z",
+  });
+  assert.deepEqual(report.suggestions.map((suggestion) => suggestion.href), ["/update-billing"]);
+  assert.equal(report.suggestions[0].path, "/update-billing");
+  assert.equal(report.suggestions.some((suggestion) => suggestion.href === "/review"), false);
+});
+
+test("catalog link: a center catalog path is navigable and available", async () => {
+  const { health } = await loadCatalogLinkModules();
+  const linkAuthority = typeof health.linkAuthorityForDocument === "function"
+    ? health.linkAuthorityForDocument({
+      centerArticle: true,
+      catalog: centerLinkCatalog,
+      sampleAuthority: { kind: "in_repo", routes: ["/review"], navigable_routes: ["/review"], covered_namespaces: [], asset_paths: [] },
+    })
+    : { kind: "none" };
+  const report = centerLinkHealth("/update-billing", linkAuthority);
+  assert.equal(report.link_authority.verified, 1);
+  assert.equal(report.findings.some((finding) => finding.check_id === "link_internal_route_missing"), false);
+  assert.equal(report.findings.some((finding) => finding.check_id === "link_internal_route_unverifiable"), false);
+  assert.equal(report.summary.blocker, 0);
+});
+
+test("catalog link: /not-in-catalog stays an unverifiable warning", async () => {
+  const { health } = await loadCatalogLinkModules();
+  const linkAuthority = typeof health.linkAuthorityForDocument === "function"
+    ? health.linkAuthorityForDocument({
+      centerArticle: true,
+      catalog: centerLinkCatalog,
+      sampleAuthority: { kind: "in_repo", routes: ["/review"], navigable_routes: ["/review"], covered_namespaces: ["/"], asset_paths: [] },
+    })
+    : { kind: "none" };
+  const report = centerLinkHealth("/not-in-catalog", linkAuthority);
+  const unverifiable = report.findings.find((finding) => finding.check_id === "link_internal_route_unverifiable");
+  assert.equal(unverifiable?.severity, "warning");
+  assert.equal(report.findings.some((finding) => finding.check_id === "link_internal_route_missing"), false);
+  assert.equal(report.findings.some((finding) => finding.severity === "blocker"), false);
+});
+
+test("Center article catalog link: a scratch draft with an empty category gets no center suggestions", async () => {
+  const { finder } = await loadCatalogLinkModules();
+  const bridge = typeof finder.relatedLinkBridgeForDocument === "function"
+    ? finder.relatedLinkBridgeForDocument({
+      centerArticle: false,
+      catalog: centerLinkCatalog,
+      sampleBridge: related,
+    })
+    : null;
+  const report = compileRelatedLinkFinder({
+    bridge,
+    currentArticle: {
+      id: "scratch",
+      path: "",
+      title: "Pay a billing invoice",
+      category: "",
+    },
+    document: { type: "doc", content: [] },
+    now: "2026-12-07T20:00:00.000Z",
+  });
+  assert.equal(bridge, related);
+  assert.equal(report.suggestions.length, 0);
+  assert.equal(report.suggestions.some((suggestion) => suggestion.path === "/update-billing"), false);
+});
+
+test("catalog link: sample-guide health still uses the build-time routes", async () => {
+  const { finder, health } = await loadCatalogLinkModules();
+  const buildTimeAuthority = {
+    kind: "in_repo",
+    version: "article-health-link-authority.v3",
+    routes: ["/first-draft", "/sections", "/review"],
+    navigable_routes: ["/first-draft", "/sections", "/review"],
+    covered_namespaces: [],
+    asset_paths: [],
+  };
+  const linkAuthority = typeof health.linkAuthorityForDocument === "function"
+    ? health.linkAuthorityForDocument({
+      centerArticle: false,
+      catalog: centerLinkCatalog,
+      sampleAuthority: buildTimeAuthority,
+    })
+    : { kind: "none", routes: [], navigable_routes: [] };
+  const sampleBridge = typeof finder.relatedLinkBridgeForDocument === "function"
+    ? finder.relatedLinkBridgeForDocument({
+      centerArticle: false,
+      catalog: centerLinkCatalog,
+      sampleBridge: related,
+    })
+    : null;
+  assert.equal(sampleBridge, related);
+  assert.deepEqual(linkAuthority.routes, buildTimeAuthority.routes);
+  assert.equal(linkAuthority.routes.includes("/update-billing"), false);
+  const reviewHealth = centerLinkHealth("/review", linkAuthority);
+  assert.equal(reviewHealth.link_authority.kind, "in_repo");
+  assert.equal(reviewHealth.link_authority.verified, 1);
+  assert.equal(reviewHealth.findings.some((finding) => finding.check_id === "link_internal_route_missing"), false);
+  assert.equal(reviewHealth.findings.some((finding) => finding.check_id === "link_internal_route_unverifiable"), false);
+  const catalogOnly = centerLinkHealth("/update-billing", linkAuthority);
+  assert.equal(catalogOnly.link_authority.verified, 0);
+  assert.equal(catalogOnly.findings.find((finding) => finding.check_id === "link_internal_route_unverifiable")?.severity, "warning");
+  assert.equal(catalogOnly.findings.some((finding) => finding.check_id === "link_internal_route_missing"), false);
+});
+
+const NO_MATCH_MESSAGE = "No articles match that search.";
+const SHARED_SECTION_TEXT = "Shared section text that publish must not read.";
+const PRIVATE_REVIEW_NOTE = "private-review-note-should-not-publish";
+const STORYBLOK_EXPORT_MARKER = "STORYBLOK_EXPORT_MARKER";
+
+const publishReviewJSON = ({ id, title, body, document, notes, publishable }) => `${JSON.stringify({
+  schema_version: "minimus-folio-local-review.v1",
+  article: { title, local_document_id: id },
+  document: { format: "tiptap-json", value: document || centerParagraph(body) },
+  ...(notes ? { notes } : {}),
+  ...(publishable === true || publishable === false ? { publishable } : {}),
+}, null, 2)}\n`;
+
+const withPublishDirs = async (run) => {
+  const center = await mkdtemp(join(tmpdir(), "minimus-folio-center-"));
+  const out = await mkdtemp(join(tmpdir(), "minimus-folio-help-site-"));
+  try {
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(join(center, "images"), { recursive: true });
+    return await run(center, out);
+  } finally {
+    await rm(center, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+};
+
+const runPublishCenter = (center, out, extra = []) => {
+  const result = spawnSync(process.execPath, [
+    resolve("scripts/publish-center.mjs"),
+    "--center",
+    center,
+    "--out",
+    out,
+    ...extra,
+  ], { encoding: "utf8" });
+  assert.equal(
+    result.status,
+    0,
+    `publish-center.mjs failed\n${result.stderr || ""}\n${result.stdout || ""}`,
+  );
+  return JSON.parse(result.stdout);
+};
+
+const publicFiles = async (out) => (await listRelativeFiles(out))
+  .map((file) => file.replaceAll("\\", "/"))
+  .sort();
+
+const publicText = async (out) => {
+  const chunks = [];
+  for (const file of await publicFiles(out)) {
+    chunks.push(await readFile(join(out, file), "utf8"));
+  }
+  return chunks.join("\n");
+};
+
+const writePublishableResetArticle = async (center, { imageHash = null, includeImage = false } = {}) => {
+  const content = [
+    { type: "paragraph", content: [{ type: "text", text: "Send a reset link to the inbox." }] },
+    { type: "paragraph", content: [{ type: "text", text: "Terms & conditions apply." }] },
+    {
+      type: "patternBlock",
+      attrs: {
+        patternType: "warning",
+        message: "Copy the current password first.",
+        patternData: { body: "Copy the current password first." },
+      },
+    },
+  ];
+  if (includeImage) {
+    content.push({
+      type: "assetBlock",
+      attrs: {
+        contentHash: imageHash,
+        alt: "Reset diagram",
+        title: "diagram.png",
+        src: "blob:http://127.0.0.1/temp",
+      },
+    });
+  }
+  await writeFile(join(center, "articles", "reset-password.json"), publishReviewJSON({
+    id: "reset-password",
+    title: "Reset your password",
+    document: { type: "doc", content },
+    publishable: true,
+    notes: {
+      comments: [{
+        id: "comment-1",
+        quote: "Reset link",
+        body: PRIVATE_REVIEW_NOTE,
+        location: "Intro",
+        status: "open",
+      }],
+    },
+  }));
+};
+
+test("Publish the public directory from publishable rows only", async () => {
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  await withPublishDirs(async (center, out) => {
+    await writeFile(join(center, "images", hash), ONE_PIXEL_PNG);
+    await mkdir(join(center, "sections"), { recursive: true });
+    await writeFile(join(center, "sections", "warning.json"), `${JSON.stringify({
+      id: "warning",
+      body: SHARED_SECTION_TEXT,
+    })}\n`);
+    await writeFile(join(center, "reset-password-storyblok-richtext.json"), `${JSON.stringify({
+      marker: STORYBLOK_EXPORT_MARKER,
+      story: { content: { component: "help_doc" } },
+    })}\n`);
+    await writePublishableResetArticle(center, { includeImage: true, imageHash: hash });
+    await writeFile(join(center, "articles", "billing-note.json"), publishReviewJSON({
+      id: "billing-note",
+      title: "Unmarked billing article",
+      body: "Keep this billing secret.",
+    }));
+    await writeFile(join(center, "articles", "closed-note.json"), publishReviewJSON({
+      id: "closed-note",
+      title: "Closed note",
+      body: "This closed note stays unpublished.",
+      publishable: false,
+    }));
+    const catalog = centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account"),
+      centerRow("billing-note", "/help/billing-note", "Billing"),
+      centerRow("closed-note", "/help/closed-note", "Billing"),
+    ]);
+    await writeFile(join(center, "catalog.json"), catalog);
+
+    const report = runPublishCenter(center, out);
+    const files = await publicFiles(out);
+    const home = await readFile(join(out, "index.html"), "utf8");
+    const article = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    const category = await readFile(join(out, "categories/account/index.html"), "utf8");
+
+    assert.equal(report.base, "/");
+    assert.deepEqual(report.published.map((row) => row.id), ["reset-password"]);
+    assert.equal(report.published[0].path, "/help/reset-password");
+    assert.equal(report.published[0].href, "/help/reset-password");
+    assert.equal(report.published[0].file, "help/reset-password/index.html");
+    assert.equal(report.skipped.find((row) => row.id === "billing-note").reason, "not publishable");
+    assert.equal(report.skipped.find((row) => row.id === "closed-note").reason, "not publishable");
+    assert.equal(files.includes("index.html"), true);
+    assert.equal(files.includes("help/reset-password/index.html"), true);
+    assert.equal(files.includes("categories/account/index.html"), true);
+    assert.equal(files.some((file) => file.includes("billing-note") || file.includes("closed-note") || file.includes("categories/billing")), false);
+    assert.match(home, /href="\/help\/reset-password"/);
+    assert.match(home, /href="\/categories\/account"/);
+    assert.match(home, />Account</);
+    assert.doesNotMatch(home, /Unmarked billing article|Closed note|Billing/);
+    assert.match(category, /href="\/help\/reset-password"/);
+    assert.match(article, /Send a reset link to the inbox\./);
+    assert.match(article, /Terms &amp; conditions apply\./);
+    assert.match(article, /Copy the current password first\./);
+    assert.doesNotMatch(article, /src="blob:|blob:http/);
+    assert.match(article, new RegExp(`src="\\.\\./\\.\\./images/${hash}\\.png"`));
+    assert.match(article, /alt="Reset diagram"/);
+    assert.deepEqual(await readFile(join(out, "images", `${hash}.png`)), ONE_PIXEL_PNG);
+    assert.equal((await publicText(out)).includes(SHARED_SECTION_TEXT), false);
+    assert.equal(await readFile(join(center, "catalog.json"), "utf8"), catalog);
+    assert.equal(files.includes("catalog.json"), false);
+  });
+});
+
+test("Publish the public directory loads search-index.js without fetch", async () => {
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  await withPublishDirs(async (center, out) => {
+    await writeFile(join(center, "images", hash), ONE_PIXEL_PNG);
+    await writePublishableResetArticle(center, { includeImage: true, imageHash: hash });
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account"),
+    ]));
+    runPublishCenter(center, out);
+    const files = await publicFiles(out);
+    const article = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    const search = await readFile(join(out, "search-index.js"), "utf8");
+    assert.equal(files.includes("search-index.js"), true);
+    assert.match(article, /<script src="\.\.\/\.\.\/search-index\.js"><\/script>/);
+    assert.match(article, /connect-src 'none'/);
+    assert.match(article, /script-src 'self'/);
+    assert.doesNotMatch(article, /\b(fetch|XMLHttpRequest|WebSocket|sendBeacon)\b/);
+    assert.doesNotMatch(search, /\b(fetch|XMLHttpRequest|WebSocket|sendBeacon)\b/);
+  });
+});
+
+test("Publish the public directory leaves out Storyblok and review JSON", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writePublishableResetArticle(center);
+    await writeFile(join(center, "reset-password-storyblok-richtext.json"), `${JSON.stringify({
+      marker: STORYBLOK_EXPORT_MARKER,
+    })}\n`);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account"),
+    ]));
+    runPublishCenter(center, out);
+    const files = await publicFiles(out);
+    const text = await publicText(out);
+    assert.equal(files.some((file) => file.endsWith(".json")), false);
+    assert.equal(files.some((file) => file.includes("storyblok") || file.includes("articles/")), false);
+    assert.equal(text.includes(STORYBLOK_EXPORT_MARKER), false);
+    assert.equal(text.includes("minimus-folio-local-review.v1"), false);
+    assert.equal(text.includes(PRIVATE_REVIEW_NOTE), false);
+    assert.doesNotMatch(text, /was this helpful|did this article help|data-feedback/i);
+  });
+});
+
+test("Publish the public directory prefixes the article href with the base", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writePublishableResetArticle(center);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account"),
+    ]));
+    const report = runPublishCenter(center, out, ["--base", "/minimus-folio/"]);
+    const home = await readFile(join(out, "index.html"), "utf8");
+    const search = await readFile(join(out, "search-index.js"), "utf8");
+    assert.equal(report.base, "/minimus-folio/");
+    assert.equal(report.published[0].path, "/help/reset-password");
+    assert.equal(report.published[0].href, "/minimus-folio/help/reset-password");
+    assert.match(home, /href="\/minimus-folio\/help\/reset-password"/);
+    assert.match(search, /\/minimus-folio\/help\/reset-password/);
+  });
+});
+
+test("Publish the public directory records a missing sidecar without an image src", async () => {
+  const missingHash = createHash("sha256").update("missing-sidecar").digest("hex");
+  await withPublishDirs(async (center, out) => {
+    await writePublishableResetArticle(center, { includeImage: true, imageHash: missingHash });
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account"),
+    ]));
+    const report = runPublishCenter(center, out);
+    const article = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    const files = await publicFiles(out);
+    assert.equal(report.published[0].id, "reset-password");
+    assert.match(article, /Send a reset link to the inbox\./);
+    assert.doesNotMatch(article, /<img\b/);
+    assert.equal(article.includes(missingHash), false);
+    assert.equal(files.some((file) => file.includes(missingHash)), false);
+    assert.equal(report.omittedImages[0].id, "reset-password");
+    assert.equal(report.omittedImages[0].hash, missingHash);
+    assert.equal(report.omittedImages[0].reason, "missing sidecar");
+  });
+});
+
+test("Publish the public directory shows a static no-match message", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writePublishableResetArticle(center);
+    await writeFile(join(center, "articles", "billing-note.json"), publishReviewJSON({
+      id: "billing-note",
+      title: "Unmarked billing article",
+      body: "Keep this billing secret.",
+    }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account"),
+      centerRow("billing-note", "/help/billing-note", "Billing"),
+    ]));
+    runPublishCenter(center, out);
+    const before = await publicFiles(out);
+    const home = await readFile(join(out, "index.html"), "utf8");
+    const search = await readFile(join(out, "search-index.js"), "utf8");
+    assert.match(home, new RegExp(`<p data-center-search-empty hidden>${NO_MATCH_MESSAGE}</p>`));
+    assert.doesNotMatch(search, /localStorage|indexedDB|failed[-_ ]?search|sendBeacon|\bfetch\b|XMLHttpRequest|WebSocket/);
+    const empty = { hidden: true };
+    const results = { nodes: [], replaceChildren(...nodes) { this.nodes = nodes; } };
+    let listener = null;
+    const input = {
+      value: "billing secret",
+      addEventListener(_type, fn) { listener = fn; },
+    };
+    const sandbox = {
+      document: {
+        readyState: "complete",
+        addEventListener() {},
+        createElement(tag) {
+          assert.equal(tag, "a");
+          return { href: "", textContent: "" };
+        },
+        querySelector(selector) {
+          if (selector === "[data-center-search]") return input;
+          if (selector === "[data-center-search-results]") return results;
+          if (selector === "[data-center-search-empty]") return empty;
+          return null;
+        },
+      },
+    };
+    vm.runInNewContext(search, sandbox);
+    assert.equal(typeof listener, "function");
+    listener();
+    assert.equal(empty.hidden, false);
+    assert.deepEqual(results.nodes, []);
+    const missed = sandbox.folioSearch("billing secret");
+    assert.equal(missed.message, NO_MATCH_MESSAGE);
+    assert.equal(missed.matches.length, 0);
+    const found = sandbox.folioSearch("reset link");
+    assert.equal(found.message, "");
+    assert.equal(found.matches.some((match) => match.href === "/help/reset-password" && match.title === "Reset your password"), true);
+    assert.deepEqual(await publicFiles(out), before);
+    assert.equal(before.some((file) => /failed[-_ ]?search/i.test(file)), false);
+  });
+});
+
+test("Publish the public directory names and omits an inconsistent catalog row", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writePublishableResetArticle(center);
+    await writeFile(join(center, "articles", "wrong-id.json"), publishReviewJSON({
+      id: "other-name",
+      title: "Mismatched review",
+      body: "This id does not match the catalog.",
+      publishable: true,
+    }));
+    await writeFile(join(center, "articles", "shared-one.json"), publishReviewJSON({
+      id: "shared-one",
+      title: "Shared one",
+      body: "First article at a shared path.",
+      publishable: true,
+    }));
+    await writeFile(join(center, "articles", "shared-two.json"), publishReviewJSON({
+      id: "shared-two",
+      title: "Shared two",
+      body: "Second article at a shared path.",
+      publishable: true,
+    }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account"),
+      centerRow("gone-article", "/help/gone", "Account"),
+      centerRow("wrong-id", "/help/wrong", "Account"),
+      centerRow("shared-one", "/help/shared", "Account"),
+      centerRow("shared-two", "/help/shared", "Account"),
+    ]));
+    const report = runPublishCenter(center, out);
+    const files = await publicFiles(out);
+    const text = await publicText(out);
+    const reason = (id) => report.skipped.find((row) => row.id === id)?.reason;
+    assert.deepEqual(report.published.map((row) => row.id), ["reset-password"]);
+    assert.equal(reason("gone-article"), "review file is missing");
+    assert.equal(reason("wrong-id"), "catalog id does not match local_document_id");
+    assert.equal(reason("shared-one"), "duplicate catalog path");
+    assert.equal(reason("shared-two"), "duplicate catalog path");
+    assert.equal(report.published.some((row) => row.id === "other-name" || row.id === "wrong-id" || row.id === "gone-article"), false);
+    assert.equal(files.some((file) => /other-name|wrong-id|gone-article|shared-one|shared-two|draft-/.test(file)), false);
+    assert.equal(text.includes("This id does not match the catalog."), false);
+    assert.equal(text.includes("First article at a shared path."), false);
+    assert.equal(text.includes("Second article at a shared path."), false);
+  });
+});
+
+const SHARED_INSTANCE_TEXT = "Copy the current password first.";
+const NEWER_SHARED_INSTANCE_TEXT = "Use a manager-approved password.";
+const NEWER_SHARED_PAGE_TEXT = "NEWER_SHARED_SECTION_PAGE_TEXT";
+const MISSING_SHARED_LOCAL_TEXT = "LOCAL_COPY_STILL_PUBLISHED";
+
+const sharedWarningDocument = (text, provenance = {}) => ({
+  type: "doc",
+  content: [
+    { type: "paragraph", content: [{ type: "text", text: "Keep this paragraph." }] },
+    {
+      type: "patternBlock",
+      attrs: {
+        instanceId: "pattern-warning",
+        patternType: "warning",
+        message: text,
+        patternData: { body: text },
+        provenance: {
+          mode: "copy-on-insert",
+          insertion_origin: "writer-section-gallery",
+          propagation: "none",
+          ...provenance,
+        },
+      },
+    },
+  ],
+});
+
+const sharedPatternAttrs = (document) => document.content.find((node) => node.type === "patternBlock").attrs;
+
+const replaceSharedRecordText = (value, from, to) => {
+  if (typeof value === "string") return value.split(from).join(to);
+  if (Array.isArray(value)) return value.map((item) => replaceSharedRecordText(item, from, to));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, replaceSharedRecordText(child, from, to)]));
+  }
+  return value;
+};
+
+test("shared section: saving an instance writes sections/<id>.json and stores the id and hash", async () => {
+  const saveSharedSection = centerFolderApi.saveSharedSection;
+  assert.equal(
+    typeof saveSharedSection,
+    "function",
+    "saveSharedSection should write sections/<id>.json and store the id and hash on the instance",
+  );
+  await withCenterFixture(async (root) => {
+    const filesystem = createNodeCenterFilesystem(root);
+    const document = sharedWarningDocument(SHARED_INSTANCE_TEXT);
+    const before = structuredClone(document);
+    const saved = await saveSharedSection({
+      filesystem,
+      document,
+      instanceId: "pattern-warning",
+      sharedId: "password-warning",
+    });
+    assert.equal(saved.ok, true);
+    assert.deepEqual(document, before);
+    const filePath = join(root, "sections", "password-warning.json");
+    const bytes = await readFile(filePath);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const record = JSON.parse(bytes.toString("utf8"));
+    assert.equal(record.id, "password-warning");
+    assert.equal(JSON.stringify(record).includes(SHARED_INSTANCE_TEXT), true);
+    const attrs = sharedPatternAttrs(saved.document);
+    assert.equal(attrs.provenance.mode, "copy-on-insert");
+    assert.equal(attrs.provenance.sharedSectionId, "password-warning");
+    assert.equal(attrs.provenance.sharedSourceHash, hash);
+    assert.equal(attrs.message, SHARED_INSTANCE_TEXT);
+    assert.equal(attrs.patternData.body, SHARED_INSTANCE_TEXT);
+    assert.equal(sharedPatternAttrs(document).provenance.sharedSectionId, undefined);
+    assert.equal(saved.document.content[0].content[0].text, "Keep this paragraph.");
+  });
+});
+
+test("shared section: a different shared-record hash is offered as a replacement and the document stays unchanged", async () => {
+  const saveSharedSection = centerFolderApi.saveSharedSection;
+  const inspectSharedSection = centerFolderApi.inspectSharedSection;
+  assert.equal(typeof saveSharedSection, "function");
+  assert.equal(typeof inspectSharedSection, "function");
+  await withCenterFixture(async (root) => {
+    const filesystem = createNodeCenterFilesystem(root);
+    const saved = await saveSharedSection({
+      filesystem,
+      document: sharedWarningDocument(SHARED_INSTANCE_TEXT),
+      instanceId: "pattern-warning",
+      sharedId: "password-warning",
+    });
+    const filePath = join(root, "sections", "password-warning.json");
+    const record = JSON.parse(await readFile(filePath, "utf8"));
+    await writeFile(filePath, `${JSON.stringify(replaceSharedRecordText(record, SHARED_INSTANCE_TEXT, NEWER_SHARED_INSTANCE_TEXT), null, 2)}\n`);
+    const before = structuredClone(saved.document);
+    const inspected = await inspectSharedSection({
+      filesystem,
+      document: saved.document,
+      instanceId: "pattern-warning",
+    });
+    assert.equal(inspected.offer, true);
+    assert.match(inspected.message, /Local edits to that instance will be replaced/);
+    assert.deepEqual(saved.document, before);
+    assert.deepEqual(inspected.document, before);
+    assert.equal(sharedPatternAttrs(inspected.document).message, SHARED_INSTANCE_TEXT);
+    assert.equal(sharedPatternAttrs(inspected.document).patternData.body, SHARED_INSTANCE_TEXT);
+    assert.equal(sharedPatternAttrs(inspected.document).provenance.sharedSourceHash, sharedPatternAttrs(before).provenance.sharedSourceHash);
+    const reread = JSON.parse(await readFile(filePath, "utf8"));
+    assert.equal(reread.message || reread.patternData?.body, NEWER_SHARED_INSTANCE_TEXT);
+  });
+});
+
+test("shared section: accepting replacement updates the instance text and the stored hash", async () => {
+  const saveSharedSection = centerFolderApi.saveSharedSection;
+  const acceptSharedSectionReplacement = centerFolderApi.acceptSharedSectionReplacement;
+  assert.equal(typeof saveSharedSection, "function");
+  assert.equal(typeof acceptSharedSectionReplacement, "function");
+  await withCenterFixture(async (root) => {
+    const filesystem = createNodeCenterFilesystem(root);
+    const saved = await saveSharedSection({
+      filesystem,
+      document: sharedWarningDocument(SHARED_INSTANCE_TEXT),
+      instanceId: "pattern-warning",
+      sharedId: "password-warning",
+    });
+    const filePath = join(root, "sections", "password-warning.json");
+    const record = JSON.parse(await readFile(filePath, "utf8"));
+    await writeFile(filePath, `${JSON.stringify(replaceSharedRecordText(record, SHARED_INSTANCE_TEXT, NEWER_SHARED_INSTANCE_TEXT), null, 2)}\n`);
+    const bytes = await readFile(filePath);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const before = structuredClone(saved.document);
+    const accepted = await acceptSharedSectionReplacement({
+      filesystem,
+      document: saved.document,
+      instanceId: "pattern-warning",
+    });
+    assert.equal(accepted.ok, true);
+    assert.deepEqual(saved.document, before);
+    const attrs = sharedPatternAttrs(accepted.document);
+    assert.equal(attrs.message, NEWER_SHARED_INSTANCE_TEXT);
+    assert.equal(attrs.patternData.body, NEWER_SHARED_INSTANCE_TEXT);
+    assert.equal(attrs.provenance.mode, "copy-on-insert");
+    assert.equal(attrs.provenance.insertion_origin, "writer-section-gallery");
+    assert.equal(attrs.provenance.sharedSectionId, "password-warning");
+    assert.equal(attrs.provenance.sharedSourceHash, hash);
+    assert.notEqual(attrs.provenance.sharedSourceHash, sharedPatternAttrs(before).provenance.sharedSourceHash);
+    assert.equal(accepted.document.content[0].content[0].text, "Keep this paragraph.");
+    assert.equal(attrs.patternType, "warning");
+  });
+});
+
+test("shared section: publish after a shared-record change emits the previous instance text", async () => {
+  await withPublishDirs(async (center, out) => {
+    const previous = SHARED_INSTANCE_TEXT;
+    await writeFile(join(center, "articles", "reset-password.json"), publishReviewJSON({
+      id: "reset-password",
+      title: "Reset your password",
+      document: sharedWarningDocument(previous, {
+        sharedSectionId: "password-warning",
+        sharedSourceHash: "stale-hash-not-the-file",
+      }),
+      publishable: true,
+    }));
+    await mkdir(join(center, "sections"), { recursive: true });
+    await writeFile(join(center, "sections", "password-warning.json"), `${JSON.stringify({
+      id: "password-warning",
+      patternType: "warning",
+      message: NEWER_SHARED_PAGE_TEXT,
+      patternData: { body: NEWER_SHARED_PAGE_TEXT },
+      updatePolicy: { mode: "copy-on-insert", propagation: "never-automatic" },
+    }, null, 2)}\n`);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account"),
+    ]));
+    const report = runPublishCenter(center, out);
+    const article = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    const published = await publicText(out);
+    const publisher = await readFile(resolve("scripts/publish-center.mjs"), "utf8");
+    assert.deepEqual(report.published.map((row) => row.id), ["reset-password"]);
+    assert.match(article, /Copy the current password first\./);
+    assert.equal(published.includes(NEWER_SHARED_PAGE_TEXT), false);
+    assert.equal(publisher.includes("sections/"), false);
+    assert.equal(publisher.includes("fetch("), false);
+  });
+});
+
+test("shared section: a missing shared record still publishes the instance text", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writeFile(join(center, "articles", "reset-password.json"), publishReviewJSON({
+      id: "reset-password",
+      title: "Reset your password",
+      document: sharedWarningDocument(MISSING_SHARED_LOCAL_TEXT, {
+        sharedSectionId: "missing-warning",
+        sharedSourceHash: "missing-file-hash",
+      }),
+      publishable: true,
+    }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account"),
+    ]));
+    const report = runPublishCenter(center, out);
+    const published = await publicText(out);
+    assert.deepEqual(report.published.map((row) => row.id), ["reset-password"]);
+    assert.equal(published.includes(MISSING_SHARED_LOCAL_TEXT), true);
+    assert.equal((await listRelativeFiles(center)).some((file) => file.replaceAll("\\", "/").startsWith("sections/")), false);
+  });
+});
+
+test("shared section: a definition update policy other than copy-on-insert and never-automatic is rejected", () => {
+  const current = patternDefinition("quick-answer");
+  assert.equal(validateMacroDefinition(current).some((error) => error.path === "updatePolicy"), false);
+  for (const updatePolicy of [
+    { mode: "live-link", propagation: "automatic" },
+    { mode: "copy-on-insert", propagation: "automatic" },
+    { mode: "copy-on-insert", propagation: "on-publish" },
+    { mode: "automatic", propagation: "never-automatic" },
+    { mode: "copy-on-insert" },
+    {},
+  ]) {
+    const errors = validateMacroDefinition({ ...current, updatePolicy });
+    assert.equal(
+      errors.some((error) => error.path === "updatePolicy"),
+      true,
+      `update policy ${JSON.stringify(updatePolicy)} must stay rejected`,
+    );
+  }
+});
+
+test("Center folder: omitted notes match empty browser notes, and publishable is part of the fingerprint", async () => {
+  await withCenterFixture(async (root) => {
+    const id = "reset-password";
+    await writeFile(join(root, "articles", `${id}.json`), centerReviewJSON({
+      id,
+      title: "Reset your password",
+      body: "Same body.",
+    }));
+    await writeFile(join(root, "catalog.json"), centerCatalogJSON([
+      centerRow(id, "/help/reset-password"),
+    ]));
+    const document = centerParagraph("Same body.");
+    const opened = await openCenterFolder({
+      filesystem: createNodeCenterFilesystem(root),
+      imageStore: emptyImageStore,
+      browserCopies: {
+        [id]: {
+          id,
+          title: "Reset your password",
+          document,
+          notes: { comments: [], activity: [] },
+          publishable: false,
+        },
+      },
+    });
+    assert.equal(opened.articles[0].needsConfirm, false);
+
+    await writeFile(join(root, "articles", `${id}.json`), publishReviewJSON({
+      id,
+      title: "Reset your password",
+      body: "Same body.",
+      publishable: true,
+    }));
+    const marked = await openCenterFolder({
+      filesystem: createNodeCenterFilesystem(root),
+      imageStore: emptyImageStore,
+      browserCopies: {
+        [id]: {
+          id,
+          title: "Reset your password",
+          document,
+          notes: { comments: [], activity: [] },
+          publishable: false,
+        },
+      },
+    });
+    assert.equal(marked.articles[0].needsConfirm, true);
+  });
+});
+
+test("Center folder: an unreadable catalog is not replaced, and a missing catalog with a known row hash is refused", async () => {
+  await withCenterFixture(async (root) => {
+    const id = "reset-password";
+    const reviewPath = join(root, "articles", `${id}.json`);
+    await writeFile(reviewPath, centerReviewJSON({ id, title: "Reset your password", body: "Keep this body." }));
+    await writeFile(join(root, "catalog.json"), "{");
+    const beforeReview = await readFile(reviewPath);
+    const beforeCatalog = await readFile(join(root, "catalog.json"));
+    const unreadable = await saveCenterArticle({
+      filesystem: createNodeCenterFilesystem(root),
+      id,
+      title: "Reset your password",
+      document: centerParagraph("Replacement body."),
+      expectedReviewHash: "",
+      expectedCatalogRowHash: "",
+      now: "2026-12-07T18:00:00.000Z",
+    });
+    assert.equal(unreadable.ok, false);
+    assert.equal(unreadable.wrote, false);
+    assert.match(unreadable.error, /catalog\.json/);
+    assert.deepEqual(await readFile(reviewPath), beforeReview);
+    assert.deepEqual(await readFile(join(root, "catalog.json")), beforeCatalog);
+
+    await rm(join(root, "catalog.json"));
+    const missing = await saveCenterArticle({
+      filesystem: createNodeCenterFilesystem(root),
+      id,
+      title: "Reset your password",
+      document: centerParagraph("Replacement body."),
+      expectedReviewHash: "",
+      expectedCatalogRowHash: "known-row",
+      now: "2026-12-07T18:00:00.000Z",
+    });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.wrote, false);
+    assert.match(missing.error, /no catalog\.json/);
+    assert.equal(await readFile(reviewPath, "utf8"), beforeReview.toString("utf8"));
+  });
+});
+
+test("Add to center: a review file with no catalog row can be finished", async () => {
+  await withCenterFixture(async (root) => {
+    const id = "reset-password";
+    await writeFile(join(root, "articles", `${id}.json`), centerReviewJSON({
+      id,
+      title: "Old title",
+      body: "Interrupted body.",
+    }));
+    await writeFile(join(root, "catalog.json"), centerCatalogJSON([
+      centerRow("other-article", "/help/other", "Billing"),
+    ]));
+    const filesystem = createNodeCenterFilesystem(root);
+    const added = await addScratchDraftToCenter({
+      filesystem,
+      imageStore: emptyImageStore,
+      scratchId: "draft-scratch",
+      id,
+      path: "/help/reset-password",
+      category: "Account",
+      title: "Reset your password",
+      document: centerParagraph("Recovered body."),
+      now: "2026-12-07T18:00:00.000Z",
+    });
+    assert.equal(added.ok, true);
+    assert.equal(added.wrote, true);
+    assert.equal(added.openId, id);
+    const review = JSON.parse(await readFile(join(root, "articles", `${id}.json`), "utf8"));
+    assert.equal(centerDocumentText(review.document.value), "Recovered body.");
+    const catalog = JSON.parse(await readFile(join(root, "catalog.json"), "utf8"));
+    assert.deepEqual(catalog.articles.map((row) => row.id), ["other-article", id]);
+  });
+});
+
+test("Publish refuses to delete the center folder when the public directory overlaps it", async () => {
+  const center = await mkdtemp(join(tmpdir(), "minimus-folio-center-"));
+  try {
+    await mkdir(join(center, "articles"), { recursive: true });
+    const reviewPath = join(center, "articles", "reset-password.json");
+    const catalogPath = join(center, "catalog.json");
+    await writeFile(reviewPath, publishReviewJSON({
+      id: "reset-password",
+      title: "Reset your password",
+      body: "Keep this article.",
+      publishable: true,
+    }));
+    await writeFile(catalogPath, centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password"),
+    ]));
+    const beforeReview = await readFile(reviewPath);
+    const beforeCatalog = await readFile(catalogPath);
+    const nested = join(center, "public");
+    await mkdir(nested);
+    for (const out of [center, nested]) {
+      const result = spawnSync(process.execPath, [
+        resolve("scripts/publish-center.mjs"),
+        "--center",
+        center,
+        "--out",
+        out,
+      ], { encoding: "utf8" });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /The public directory must be a different directory from the center folder\./);
+      assert.deepEqual(await readFile(reviewPath), beforeReview);
+      assert.deepEqual(await readFile(catalogPath), beforeCatalog);
+    }
+  } finally {
+    await rm(center, { recursive: true, force: true });
+  }
+});
+
+test("Publish skips a symlinked image sidecar and a hash that does not match the bytes", async () => {
+  const secret = Buffer.from("not-a-center-image");
+  const hash = createHash("sha256").update(secret).digest("hex");
+  const outside = await mkdtemp(join(tmpdir(), "minimus-folio-secret-"));
+  await withPublishDirs(async (center, out) => {
+    const secretPath = join(outside, "secret.txt");
+    await writeFile(secretPath, secret);
+    await symlink(secretPath, join(center, "images", hash));
+    const mismatched = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+    await writeFile(join(center, "images", mismatched), secret);
+    await writeFile(join(center, "articles", "reset-password.json"), publishReviewJSON({
+      id: "reset-password",
+      title: "Reset your password",
+      document: {
+        type: "doc",
+        content: [{
+          type: "assetBlock",
+          attrs: { contentHash: hash, alt: "Secret", title: "secret.png" },
+        }, {
+          type: "assetBlock",
+          attrs: { contentHash: mismatched, alt: "Mismatch", title: "mismatch.png" },
+        }],
+      },
+      publishable: true,
+    }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password"),
+    ]));
+    runPublishCenter(center, out);
+    const published = await publicText(out);
+    assert.equal(published.includes("not-a-center-image"), false);
+    assert.equal(published.includes(`images/${hash}`), false);
+    assert.equal(published.includes(`images/${mismatched}`), false);
+    assert.equal((await listRelativeFiles(out)).some((file) => file.includes(hash) || file.includes(mismatched)), false);
+  });
+  await rm(outside, { recursive: true, force: true });
+});
+
+test("Publish keeps an article whose path collides with its category page, and renders underline", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writeFile(join(center, "articles", "account-home.json"), publishReviewJSON({
+      id: "account-home",
+      title: "Account home",
+      document: {
+        type: "doc",
+        content: [{
+          type: "paragraph",
+          content: [{
+            type: "text",
+            text: "Underlined account note",
+            marks: [{ type: "underline" }, { type: "link", attrs: { href: "file:///etc/passwd" } }],
+          }, {
+            type: "text",
+            text: " and a web link",
+            marks: [{ type: "link", attrs: { href: "https://example.com/reset" } }],
+          }],
+        }],
+      },
+      publishable: true,
+    }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("account-home", "/categories/account", "Account"),
+    ]));
+    runPublishCenter(center, out);
+    const article = await readFile(join(out, "categories/account/index.html"), "utf8");
+    assert.match(article, /<u>Underlined account note<\/u>/);
+    assert.equal(article.includes("file:"), false);
+    assert.match(article, /href="https:\/\/example.com\/reset"/);
+    const category = await readFile(join(out, "categories/account-2/index.html"), "utf8");
+    assert.match(category, /Account home/);
+    assert.doesNotMatch(category, /<u>Underlined account note<\/u>/);
+  });
+});
+
+test("shared section: an unchanged shared record is not offered and cannot replace the instance", async () => {
+  const saveSharedSection = centerFolderApi.saveSharedSection;
+  const inspectSharedSection = centerFolderApi.inspectSharedSection;
+  const acceptSharedSectionReplacement = centerFolderApi.acceptSharedSectionReplacement;
+  await withCenterFixture(async (root) => {
+    const filesystem = createNodeCenterFilesystem(root);
+    const saved = await saveSharedSection({
+      filesystem,
+      document: sharedWarningDocument(SHARED_INSTANCE_TEXT),
+      instanceId: "pattern-warning",
+      sharedId: "password-warning",
+    });
+    const local = structuredClone(saved.document);
+    local.content.find((node) => node.type === "patternBlock").attrs.message = "Local edit stays.";
+    const before = structuredClone(local);
+    const inspected = await inspectSharedSection({
+      filesystem,
+      document: local,
+      instanceId: "pattern-warning",
+    });
+    assert.equal(inspected.offer, false);
+    assert.deepEqual(local, before);
+    const accepted = await acceptSharedSectionReplacement({
+      filesystem,
+      document: local,
+      instanceId: "pattern-warning",
+    });
+    assert.equal(accepted.ok, false);
+    assert.equal(local.content.find((node) => node.type === "patternBlock").attrs.message, "Local edit stays.");
+  });
+});

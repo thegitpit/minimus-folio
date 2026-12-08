@@ -1,0 +1,4908 @@
+import { guides, guideHTML, earlierRevision, related, catalog } from "./guides.js";
+import { createDraftSummary, writeDraftSummary, removeDraftSummary, readDraftSummary, TEMPLATE_DOCUMENT_IDS } from "./draft-summary.js";
+import { compileArticleHealth, linkAuthorityForDocument } from "./article-health.js";
+import { createAssetUI } from "./ui/asset-ui.js";
+import { createReviewDrawers } from "./ui/review-drawers.js";
+import { ARTICLE_HEALTH_LINK_AUTHORITY } from "./article-health-link-authority.js";
+import {
+  backfillWriterDefinitionReceipts,
+  createWriterEditor,
+  insertWriterAsset,
+  reviewCanvasToWriterHTML,
+  selectWriterNode,
+  selectedWriterNode,
+  updateSelectedWriterNode,
+  patternAttributeValueEqual,
+  writerDocumentStats,
+  writerDocumentToReviewFragment,
+} from "./writer-engine.js";
+import {
+  compileArticlePackage,
+  contentFingerprint,
+} from "./article-package.js";
+import { FOLIO_PROTOTYPE_VERSION } from "./version.js";
+import {
+  normalizeReviewNotes,
+  projectReviewTruth,
+  reviewAttentionLabel,
+  reviewFindingsLabel,
+} from "./review-bundle.js";
+import {
+  FOLIO_REVISION_COMPARE_VERSION,
+  compileRevisionComparison,
+  revisionHealthSignals,
+} from "./revision-compare.js";
+import { relatedLinkBridgeForDocument } from "./related-link-finder.js";
+import { createRelatedLinksDrawer } from "./ui/related-links-drawer.js";
+import { createCollaborationDrawers } from "./ui/collaboration-drawers.js";
+import {
+  WRITER_SECTION_GALLERY_DEFINITIONS,
+  canonicalPatternType,
+  isMacroLibraryPattern,
+  patternStructureFingerprint,
+  WRITER_PATTERN_INSERTION_ORIGINS,
+} from "./section-editor/pattern-definitions.js";
+import {
+  createPatternEditors,
+  faqEntryRow,
+  readPatternData,
+} from "./ui/pattern-editors.js";
+import {
+  getWriterLocalImageBytes,
+  inspectWriterLocalImageFile,
+  persistableWriterDocumentJSON,
+  putWriterLocalImageBytes,
+  writerLocalAssetDragActive,
+  writerLocalAssetDragId,
+  writerLocalImageAssetFromStage,
+  writerLocalImageContentHash,
+  writerLocalImageDragHasFiles,
+} from "./local-image-drop.js";
+import { closeHistory, undoDepth } from "@tiptap/pm/history";
+import {
+  browserWorkflowFromReviewImport,
+  IMPORTED_DRAFT_MAX_BYTES,
+  parseImportedDraftFile,
+} from "./draft-portability.js";
+import {
+  isCenterArticleId,
+  placeImportedDraft,
+  readCenterLibrary,
+  upsertCenterArticle,
+} from "./center-library.js";
+import {
+  centerDocumentImageHashes,
+  createFileSystemAccessPort,
+  addScratchDraftToCenter,
+  openCenterFolder,
+  prepareCenterFolderDownload,
+  resolveCenterOpen,
+  saveCenterArticle,
+} from "./center-folder.js";
+import {
+  createCustomDraftEntry,
+  deleteCustomDraftEntry,
+  isCustomDraftId,
+  readDraftLibrary,
+  draftLimitNotice,
+  upsertCustomDraftEntry,
+} from "./draft-library.js";
+import { renderCustomDraftsSection } from "./ui/drafts-library.js";
+import {
+  createStoryblokDrawer,
+  readStoryblokMapping,
+} from "./ui/storyblok-drawer.js";
+import {
+  createExportController,
+  downloadBlob,
+} from "./ui/export-drawer.js";
+import {
+  createDemoStorage,
+  demoStorageKey,
+} from "./runtime-boundary.js";
+
+(() => {
+  "use strict";
+
+  const launchQuery = new URLSearchParams(window.location.search);
+  const appBasePath = (() => {
+    const scriptSrc = document.querySelector('script[src$="app.js"]')?.src;
+    return new URL("./", scriptSrc || document.baseURI).pathname.replace(/\/+$/u, "");
+  })();
+  const appRoute = (path) => `${appBasePath}${path.startsWith("/") ? path : `/${path}`}`;
+  const stripAppBase = (pathname) => {
+    const normalized = String(pathname || "/").replace(/\.html$/u, "").replace(/\/+$/u, "") || "/";
+    if (appBasePath && normalized === appBasePath) return "/";
+    if (appBasePath && normalized.startsWith(`${appBasePath}/`)) {
+      return normalized.slice(appBasePath.length) || "/";
+    }
+    return normalized;
+  };
+  let demoStorage = null;
+  let draftSummaryStorage = null;
+  try {
+    demoStorage = createDemoStorage(window.localStorage);
+    draftSummaryStorage = window.localStorage;
+  } catch {
+    demoStorage = null;
+  }
+  const storageKey = (documentId) => demoStorageKey(documentId, "html");
+  const workflowStorageKey = (documentId) => demoStorageKey(documentId, "workflow");
+  const writerStorageKey = (documentId) => demoStorageKey(documentId, "tiptap-v1");
+  const titleStorageKey = (documentId) => demoStorageKey(documentId, "title");
+  const revisionBaselineStorageKey = (documentId) => demoStorageKey(documentId, "revision-baseline");
+  const revisionCheckpointStorageKey = (documentId) => demoStorageKey(documentId, "revision-checkpoint");
+  const readStoredWriterDocument = (documentId, serialized) => {
+    const normalized = backfillWriterDefinitionReceipts(JSON.parse(serialized));
+    const persisted = JSON.stringify(persistableWriterDocumentJSON(normalized));
+    if (persisted !== serialized) {
+      try {
+        demoStorage?.setItem(writerStorageKey(documentId), persisted);
+      } catch {
+        // Keep the successfully read draft even when the best-effort migration rewrite fails.
+      }
+    }
+    return normalized;
+  };
+  const canvas = document.querySelector("[data-article-canvas]");
+  const newArticleTemplate = document.querySelector('[data-article-template="new"]');
+  const scratchArticleTemplate = document.querySelector('[data-article-template="scratch"]');
+  const pageFrame = document.querySelector("[data-page-frame]");
+  const previewEmpty = document.querySelector("[data-preview-empty]");
+  const previewStaleMark = document.querySelector("[data-preview-stale-mark]");
+  const writerSurface = document.querySelector("[data-writer-surface]");
+  const writerMount = document.querySelector("[data-writer-editor]");
+  const writerToolbar = document.querySelector("[data-writer-toolbar]");
+  const writerStyle = document.querySelector("[data-writer-style]");
+  const writerStats = document.querySelector("[data-writer-stats]");
+  const writerOutlineLinks = document.querySelector("[data-writer-outline-links]");
+  const mappingReceipt = document.querySelector("[data-mapping-receipt]");
+  const mappingIcon = document.querySelector("[data-mapping-icon]");
+  const mappingTitle = document.querySelector("[data-mapping-title]");
+  const mappingSummary = document.querySelector("[data-mapping-summary]");
+  const previewSupportLegend = document.querySelector("[data-preview-support-legend]");
+  const previewSupportSummary = document.querySelector("[data-preview-support-summary]");
+  const previewSupportCounts = document.querySelector("[data-preview-support-counts]");
+  const previewSupportItems = document.querySelector("[data-preview-support-items]");
+  const linkEditor = document.querySelector("[data-link-editor]");
+  const linkEditorTitle = document.querySelector("[data-link-editor-title]");
+  const linkSelection = document.querySelector("[data-link-selection]");
+  const linkDestination = document.querySelector("[data-link-destination]");
+  const linkError = document.querySelector("[data-link-error]");
+  const linkOpen = document.querySelector("[data-link-open]");
+  const linkRemove = document.querySelector('[data-link-action="remove"]');
+  const imageToolbar = document.querySelector("[data-image-toolbar]");
+  const saveState = document.querySelector("[data-save-state]");
+  const reviewButton = document.querySelector('[data-surface="review"]');
+  const changelogButton = document.querySelector('[data-action="toggle-changelog"]');
+  const changelogPopover = document.querySelector("[data-changelog-popover]");
+  const changelogList = document.querySelector("[data-changelog-list]");
+  const changelogBuildIdentity = document.querySelector("[data-changelog-build-identity]");
+  const changelogReleaseEyebrow = document.querySelector("[data-changelog-release-eyebrow]");
+  const changelogReleaseState = document.querySelector("[data-changelog-release-state]");
+  const changelogReleaseSummary = document.querySelector("[data-changelog-release-summary]");
+  const mobileHeaderDisclosure = document.querySelector("[data-mobile-header-disclosure]");
+  const mobileHeaderPanel = document.querySelector("[data-mobile-header-panel]");
+  const mobileHeaderTrigger = document.querySelector('[data-action="toggle-mobile-header"]');
+  const mobileHeaderMedia = window.matchMedia("(max-width: 820px)");
+  const jumpLinks = document.querySelector("[data-jump-links]");
+  const drawer = document.querySelector("[data-drawer]");
+  const drawerEyebrow = document.querySelector("[data-drawer-eyebrow]");
+  const drawerTitle = document.querySelector("[data-drawer-title]");
+  const drawerBody = document.querySelector("[data-drawer-body]");
+  const managedDialog = document.querySelector("[data-managed-dialog]");
+  const managedNote = document.querySelector("[data-managed-note]");
+  const articlesDialog = document.querySelector("[data-articles-dialog]");
+  const articlesResetConfirmation = document.querySelector("[data-reset-confirmation]");
+  const articlesResetSaveState = document.querySelector("[data-reset-save-state]");
+  const articlesImportInput = document.querySelector("[data-import-draft-input]");
+  const articlesImportFeedback = document.querySelector("[data-import-feedback]");
+  const customDraftsContainer = document.querySelector("[data-custom-drafts]");
+  const reviewDialog = document.querySelector("[data-review-dialog]");
+  const assetInspector = document.querySelector("[data-asset-inspector]");
+  const assetInspectorImage = document.querySelector("[data-asset-inspector-image]");
+  const assetInspectorTitle = document.querySelector("[data-asset-inspector-title]");
+  const assetInspectorMeta = document.querySelector("[data-asset-inspector-meta]");
+  const assetInspectorAlt = document.querySelector("[data-asset-inspector-alt]");
+  const assetInspectorSourceAlt = document.querySelector("[data-asset-inspector-source-alt]");
+  const assetInspectorTags = document.querySelector("[data-asset-inspector-tags]");
+  const assetInspectorBoundary = document.querySelector("[data-asset-inspector-boundary]");
+  const assetInspectorOriginal = document.querySelector("[data-asset-inspector-original]");
+  const assetInspectorUse = document.querySelector("[data-asset-inspector-use]");
+  const assetAltProposal = document.querySelector("[data-asset-alt-proposal]");
+  const toast = document.querySelector("[data-toast]");
+  const articleBreadcrumb = document.querySelector("[data-article-breadcrumb]");
+  const articleKicker = document.querySelector("[data-article-kicker]");
+  const articleTitle = document.querySelector("[data-article-title]");
+  const articleMeta = document.querySelector("[data-article-meta]");
+  const writerBreadcrumb = document.querySelector("[data-writer-breadcrumb]");
+  const writerKicker = document.querySelector("[data-writer-kicker]");
+  const writerTitle = document.querySelector("[data-writer-title]");
+  const renameTitleButton = document.querySelector('[data-action="rename-title"]');
+  const writerMeta = document.querySelector("[data-writer-meta]");
+  const articleSettings = document.querySelector("[data-article-settings]");
+  const articleSettingsButton = document.querySelector('[data-action="derived-details"]');
+  const changelogUpdates = [{
+    version: FOLIO_PROTOTYPE_VERSION, title: "Minimus Folio — browser-local editorial workspace",
+    summary: "Publish governed documentation pipelines: draft with structured sections, check Article Health and the six writing standards, compare revisions, export portable review bundles or Storyblok JSON, and publish a local help center directory.",
+    label: "Release",
+  }];
+
+  if (!canvas || !pageFrame || !writerSurface || !writerMount) return;
+  writerSurface.dataset.writerRuntimeMode = "demo";
+  writerSurface.dataset.writerLocalImageDrop = "true";
+
+  const defaultWorkflow = (documentId = "existing") => ({
+    comments: [],
+    activity: [],
+    suggestion: { status: documentId === "existing" ? "open" : "dismissed" },
+    reviewStatus: "draft",
+    readyMarkedAt: null,
+  });
+  const normalizeWorkflow = (value) => {
+    const input = value && typeof value === "object" ? value : {};
+    const suggestionStatus = ["open", "accepted", "dismissed"].includes(input.suggestion?.status)
+      ? input.suggestion.status
+      : "open";
+    const notes = normalizeReviewNotes(input);
+    return {
+      comments: notes.comments,
+      activity: notes.activity,
+      suggestion: { status: suggestionStatus },
+      reviewStatus: input.reviewStatus === "ready" ? "ready" : "draft",
+      readyMarkedAt: input.reviewStatus === "ready" && Number.isFinite(Date.parse(input.readyMarkedAt))
+        ? input.readyMarkedAt
+        : null,
+    };
+  };
+
+  const articleConfigs = {
+    new: {
+      articleId: "",
+      canonicalPath: "",
+      category: "",
+      breadcrumb: "Minimus Folio › Draft article",
+      kicker: "How-to article template",
+      title: "Untitled how-to article",
+      titlePlaceholder: "Untitled article",
+      meta: "Draft",
+      source: {
+        kind: "prototype-template-draft",
+      },
+      baseHTML: newArticleTemplate?.innerHTML.trim() || "",
+    },
+    scratch: {
+      articleId: "",
+      canonicalPath: "",
+      category: "",
+      breadcrumb: "Minimus Folio › Draft article",
+      kicker: "Draft article",
+      title: "",
+      titlePlaceholder: "Untitled article",
+      meta: "Draft",
+      source: {
+        kind: "prototype-scratch-draft",
+      },
+      baseHTML: scratchArticleTemplate?.innerHTML.trim() || "<p></p>",
+    },
+  };
+  for (const [id, title, kicker, sectionCount] of [
+    ["fix-a-problem", "Fix a problem", "Problem and fix", 4],
+    ["explain-an-idea", "Explain an idea", "Idea explainer", 4],
+    ["lay-out-the-details", "Lay out the details", "Reference details", 3],
+    ["get-someone-started", "Get someone started", "First session", 4],
+    ["announce-a-change", "Announce a change", "Change notice", 4],
+  ]) {
+    const template = document.querySelector(`[data-article-template="${id}"]`);
+    articleConfigs[id] = {
+      articleId: "",
+      canonicalPath: "",
+      category: "",
+      breadcrumb: "Minimus Folio › Draft article",
+      kicker,
+      title,
+      titlePlaceholder: "Untitled article",
+      meta: "Draft",
+      sectionCount,
+      source: {
+        kind: "prototype-template-draft",
+      },
+      baseHTML: template?.innerHTML.trim() || "",
+    };
+  }
+  for (const guide of guides) {
+    articleConfigs[guide.id] = {
+      articleId: guide.id, canonicalPath: guide.path, category: "guides",
+      breadcrumb: "Minimus Folio › Help Center", kicker: "Minimus Folio Help Center",
+      title: guide.title, titlePlaceholder: "Untitled article", meta: "Local guide",
+      source: {kind: "local-guide"},
+      baseHTML: guideHTML(guide),
+    };
+    if (guide.id === "existing") continue;
+    const card = document.createElement("article");
+    card.className = "entry-card";
+    const eyebrow = document.createElement("span");
+    eyebrow.className = "entry-card__eyebrow";
+    eyebrow.textContent = "Guide";
+    const heading = document.createElement("h3");
+    heading.textContent = guide.title;
+    const meta = document.createElement("div");
+    meta.className = "entry-card__meta";
+    const status = document.createElement("span");
+    status.dataset.draftState = guide.id;
+    status.hidden = true;
+    const kind = document.createElement("span");
+    kind.textContent = "Local guide";
+    meta.append(status, kind);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "primary-soft";
+    button.textContent = "Open guide";
+    button.onclick = () => switchDocument(guide.id, { hydrateWriter: true });
+    card.append(eyebrow, heading, meta, button);
+    document.querySelector("[data-guide-choices]").append(card);
+  }
+  const registerCustomDraftConfig = (entry) => {
+    if (!entry || !isCustomDraftId(entry.id)) return null;
+    articleConfigs[entry.id] = {
+      articleId: "",
+      canonicalPath: "",
+      category: "",
+      breadcrumb: "Minimus Folio › My drafts",
+      kicker: "Saved draft",
+      title: entry.title || "",
+      titlePlaceholder: "Untitled article",
+      meta: "Draft",
+      customDraft: true,
+      source: { kind: "local-custom-draft" },
+      baseHTML: scratchArticleTemplate?.innerHTML.trim() || "<p></p>",
+    };
+    return articleConfigs[entry.id];
+  };
+  const registerCenterArticleConfig = (entry) => {
+    if (!entry || !isCenterArticleId(entry.id)) return null;
+    articleConfigs[entry.id] = {
+      articleId: "",
+      canonicalPath: "",
+      category: "",
+      breadcrumb: "Minimus Folio › Help Center",
+      kicker: "Help Center",
+      title: entry.title || "",
+      titlePlaceholder: "Untitled article",
+      meta: "Draft",
+      centerArticle: true,
+      source: { kind: "center-article" },
+      baseHTML: scratchArticleTemplate?.innerHTML.trim() || "<p></p>",
+    };
+    return articleConfigs[entry.id];
+  };
+  readDraftLibrary(draftSummaryStorage).forEach(registerCustomDraftConfig);
+  readCenterLibrary(draftSummaryStorage).forEach(registerCenterArticleConfig);
+  const isBlankLikeDocument = (documentId) => documentId === "scratch" || isCustomDraftId(documentId) || isCenterArticleId(documentId);
+  canvas.innerHTML = articleConfigs.existing.baseHTML;
+  const documentStates = new Map();
+  const centerFolderSessions = new Map();
+  const centerPublishableMarks = new Map();
+  let centerFolderContext = null;
+  let syncSharedSectionFromSelection = () => {};
+  let currentDocumentId = "existing";
+  let currentTitle = articleConfigs.existing.title;
+  let initialTitle = currentTitle;
+  let savedTitle = currentTitle;
+  let hasSavedTitle = false;
+  let initialHTML = canvas.innerHTML;
+  let savedHTML = initialHTML;
+  let workflow = defaultWorkflow(currentDocumentId);
+  let savedWorkflowJSON = JSON.stringify(workflow);
+  let initialWorkflowJSON = savedWorkflowJSON;
+  let hasSavedDraft = false;
+  let autoSaveTimer = 0;
+  const savedTimes = new Map();
+  let toastTimer = 0;
+  let headingCounter = 1;
+  let listGroupCounter = 1;
+  let selectedImage = null;
+  let lastManagedElement = null;
+  let drawerMode = null;
+  let replacingImage = null;
+  let patternAssetTarget = null;
+  let handleLocalImageDrop = async () => {};
+  let localImageDropBusy = false;
+  let inspectedAssetId = null;
+  let commentCounter = 1;
+  let activityCounter = 1;
+  let resizeSession = null;
+  let currentSurface = "write";
+  let writerEditor = null;
+  let writerInitialContent = "";
+  let writerInitialJSON = "";
+  let writerSavedJSON = "";
+  let writerHasSavedDraft = false;
+  let writerUpdateSuppressed = false;
+  let lastMappedReviewHTML = "";
+  let lastPreviewFingerprint = "";
+  let lastPreviewStats = "";
+  let lastPreviewTitle = "";
+  let contentGeneration = 0;
+  let savedContentGeneration = 0;
+  let initialContentGeneration = 0;
+  let previewContentGeneration = 0;
+  let previewBuilt = false;
+  let workflowGeneration = 0;
+  let savedWorkflowGeneration = 0;
+  let initialWorkflowGeneration = 0;
+  let selectedImageSurface = "write";
+  let titleRenameActive = false;
+  let titleRenameStart = "";
+  let activeLinkContext = null;
+  let drawerReturnFocus = null;
+  let drawerWriterContext = null;
+  let drawerReviewAction = null;
+  const drawerReviewBack = drawer.querySelector('[data-action="back-to-review"]');
+  let revisionBaselineSelection = "baseline";
+  const revisionStorageUnavailable = new Set();
+
+  const escapeHTML = (value) =>
+    String(value)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#039;");
+
+  const relatedArticlesBridge = related;
+  const assetCatalog = catalog, fallbackAssetSnapshot = catalog;
+
+  const assets = [...assetCatalog.assets];
+  const localImageObjectUrls = new Map();
+
+  const assetById = (id) => assets.find((asset) => asset.id === id);
+
+  const objectUrlForLocalImageBytes = (contentHash, bytes, contentType) => {
+    const cached = localImageObjectUrls.get(contentHash);
+    if (cached) return cached;
+    const blob = new Blob([bytes], { type: contentType || "application/octet-stream" });
+    const objectUrl = URL.createObjectURL(blob);
+    localImageObjectUrls.set(contentHash, objectUrl);
+    return objectUrl;
+  };
+
+  const rememberLocalAsset = (asset) => {
+    const index = assets.findIndex((candidate) => candidate.id === asset.id);
+    if (index >= 0) assets[index] = { ...assets[index], ...asset };
+    else assets.push(asset);
+  };
+
+  const hydrateLocalWriterDocument = async (documentJSON) => {
+    if (!documentJSON) return documentJSON;
+    const visit = async (node) => {
+      if (node?.type === "assetBlock" && node.attrs?.localStaged && node.attrs?.contentHash) {
+        if (node.attrs.src?.startsWith("blob:")) {
+          rememberLocalAsset({
+            id: node.attrs.assetId,
+            filename: node.attrs.title || "image",
+            title: node.attrs.title || "image",
+            alt: node.attrs.alt || "",
+            src: node.attrs.src,
+            localStaged: true,
+            contentHash: node.attrs.contentHash,
+          });
+        } else {
+          try {
+            const record = await getWriterLocalImageBytes(node.attrs.contentHash);
+            if (record?.bytes) {
+              const objectUrl = objectUrlForLocalImageBytes(
+                node.attrs.contentHash,
+                record.bytes,
+                record.contentType || "image/png",
+              );
+              node.attrs.src = objectUrl;
+              rememberLocalAsset(writerLocalImageAssetFromStage({
+                contentHash: node.attrs.contentHash,
+                filename: record.filename || node.attrs.title || "image",
+                contentType: record.contentType || "image/png",
+                byteLength: record.byteLength || 0,
+                mediaKind: record.contentType === "image/gif" ? "gif" : "image",
+                objectUrl,
+              }));
+            }
+          } catch {
+            showToast("A locally staged image could not be restored from this browser.");
+          }
+        }
+      }
+      for (const child of node?.content || []) await visit(child);
+    };
+    await visit(documentJSON);
+    return documentJSON;
+  };
+
+  const showToast = (message, action = null) => {
+    window.clearTimeout(toastTimer);
+    toast.textContent = message;
+    if (action) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "quiet-button";
+      button.textContent = action.label;
+      button.addEventListener("click", action.run, { once: true });
+      toast.append(" ", button);
+    }
+    toast.hidden = false;
+    toastTimer = window.setTimeout(() => {
+      toast.hidden = true;
+    }, action ? 12000 : 3600);
+  };
+
+  const renderChangelog = () => {
+    if (changelogBuildIdentity) changelogBuildIdentity.textContent = `v${changelogUpdates[0].version}`;
+    if (changelogReleaseEyebrow) changelogReleaseEyebrow.textContent = "Minimus Folio";
+    if (changelogReleaseState) changelogReleaseState.textContent = "Local demo";
+    if (changelogReleaseSummary) changelogReleaseSummary.textContent = "Browser-local edition";
+    if (!changelogList) return;
+    changelogList.setAttribute("aria-label", `Updates included in v${changelogUpdates[0].version}`);
+    const items = changelogUpdates.map((update, index) => {
+      const item = document.createElement("li");
+      item.className = "changelog-update";
+      item.dataset.updateVersion = update.version;
+      if (index === 0) item.setAttribute("aria-current", "true");
+
+      const version = document.createElement("span");
+      version.className = "changelog-update__version";
+      version.textContent = `v${update.version}`;
+
+      const content = document.createElement("div");
+      content.className = "changelog-update__content";
+      const meta = document.createElement("div");
+      meta.className = "changelog-update__meta";
+      const title = document.createElement("strong");
+      title.textContent = update.title;
+      const label = document.createElement("span");
+      label.textContent = update.label;
+      meta.append(title, label);
+      const summary = document.createElement("p");
+      summary.textContent = update.summary;
+      content.append(meta, summary);
+      item.append(version, content);
+      return item;
+    });
+    const earlierItems = items.slice(3);
+    changelogList.replaceChildren(...items.slice(0, 3));
+    document.querySelector("[data-changelog-earlier-list]")?.replaceChildren(...earlierItems);
+    const earlierSection = document.querySelector("[data-changelog-earlier]");
+    if (earlierSection) earlierSection.hidden = earlierItems.length === 0;
+    const earlierLabel = document.querySelector("[data-changelog-earlier-label]");
+    if (earlierLabel) earlierLabel.textContent = `Earlier updates (${earlierItems.length})`;
+  };
+
+  const closeChangelog = ({ restoreFocus = false } = {}) => {
+    if (!changelogPopover || changelogPopover.hidden) return;
+    changelogPopover.hidden = true;
+    changelogButton?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) changelogButton?.focus();
+  };
+
+  const toggleChangelog = () => {
+    if (!changelogPopover) return;
+    if (!changelogPopover.hidden) {
+      closeChangelog({ restoreFocus: true });
+      return;
+    }
+    if (mobileHeaderMedia.matches && mobileHeaderPanel?.hidden) setMobileHeaderDisclosure(true);
+    renderChangelog();
+    changelogPopover.hidden = false;
+    changelogButton?.setAttribute("aria-expanded", "true");
+    closeLinkEditor({ restore: false });
+    hideImageToolbar();
+    window.setTimeout(() => changelogPopover.querySelector("button")?.focus(), 0);
+  };
+
+  const normalizeArticleTitle = (value) => String(value || "").replace(/\s+/gu, " ").trim();
+
+  const noteContentEdit = () => {
+    contentGeneration += 1;
+  };
+
+  const noteWorkflowEdit = () => {
+    workflowGeneration += 1;
+  };
+
+  const adoptDraftGenerations = ({ contentSaved = false, workflowSaved = false } = {}) => {
+    contentGeneration += 1;
+    initialContentGeneration = contentGeneration;
+    savedContentGeneration = contentSaved ? contentGeneration : 0;
+    workflowGeneration += 1;
+    initialWorkflowGeneration = workflowGeneration;
+    savedWorkflowGeneration = workflowSaved ? workflowGeneration : 0;
+  };
+
+  const applyDocumentGenerations = (state) => {
+    if (Number.isInteger(state?.contentGeneration)) {
+      contentGeneration = state.contentGeneration;
+      savedContentGeneration = state.savedContentGeneration ?? 0;
+      initialContentGeneration = state.initialContentGeneration ?? contentGeneration;
+      previewContentGeneration = state.previewContentGeneration ?? 0;
+      previewBuilt = Boolean(state.previewBuilt);
+      workflowGeneration = state.workflowGeneration ?? 0;
+      savedWorkflowGeneration = state.savedWorkflowGeneration ?? 0;
+      initialWorkflowGeneration = state.initialWorkflowGeneration ?? workflowGeneration;
+      return;
+    }
+    const savedDraftExists = Boolean(writerHasSavedDraft || hasSavedDraft || hasSavedTitle);
+    adoptDraftGenerations({ contentSaved: savedDraftExists, workflowSaved: savedDraftExists });
+    previewBuilt = Boolean(lastPreviewFingerprint);
+    previewContentGeneration = previewBuilt ? contentGeneration : 0;
+  };
+
+  const recordActivity = ({ kind = "decision", title, body = "" }) => {
+    noteWorkflowEdit();
+    workflow.activity.push({
+      id: `activity-${activityCounter++}`,
+      kind,
+      title: String(title || "Decision note").slice(0, 160),
+      body: String(body || "").slice(0, 1200),
+      createdAt: new Date().toISOString(),
+    });
+    if (workflow.activity.length > 50) workflow.activity = workflow.activity.slice(-50);
+  };
+
+  const configureTitleEditing = () => {
+    const protectedTitle = currentDocumentId === "existing";
+    const editable = !protectedTitle || titleRenameActive;
+    writerTitle.contentEditable = String(editable);
+    writerTitle.setAttribute("aria-readonly", String(!editable));
+    writerTitle.dataset.titleMode = protectedTitle ? "protected" : "editable";
+    if (!renameTitleButton) return;
+    renameTitleButton.hidden = !protectedTitle;
+    renameTitleButton.textContent = titleRenameActive ? "Done" : "Rename";
+    renameTitleButton.setAttribute("aria-pressed", String(titleRenameActive));
+    renameTitleButton.setAttribute("aria-label", titleRenameActive ? "Finish renaming article" : "Rename article title");
+  };
+
+  const finishTitleRename = ({ moveToBody = false } = {}) => {
+    if (currentDocumentId !== "existing" || !titleRenameActive) return;
+    const previousTitle = normalizeArticleTitle(titleRenameStart);
+    const nextTitle = normalizeArticleTitle(writerTitle.textContent.replaceAll("\u00a0", " "));
+    if (!nextTitle) {
+      currentTitle = previousTitle;
+      showToast("The existing article title cannot be blank.");
+    } else {
+      currentTitle = nextTitle;
+      if (nextTitle !== previousTitle) {
+        noteContentEdit();
+        recordActivity({
+          kind: "change",
+          title: "Renamed article",
+          body: `“${previousTitle}” → “${nextTitle}”`,
+        });
+        markDraft();
+        showToast("Article title renamed");
+      }
+    }
+    titleRenameActive = false;
+    titleRenameStart = "";
+    syncTitleChrome({ includeWriter: true });
+    configureTitleEditing();
+    updateIssues();
+    scheduleAutoSave();
+    updatePreviewStaleness();
+    captureDocumentState();
+    if (drawerMode === "activity") renderActivityDrawer();
+    if (moveToBody) writerEditor?.commands.focus("start");
+  };
+
+  const toggleTitleRename = () => {
+    if (currentDocumentId !== "existing") return;
+    if (titleRenameActive) {
+      finishTitleRename();
+      return;
+    }
+    titleRenameStart = currentTitle;
+    titleRenameActive = true;
+    configureTitleEditing();
+    writerTitle.focus();
+    const range = document.createRange();
+    range.selectNodeContents(writerTitle);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  };
+
+  const cancelTitleRename = () => {
+    if (currentDocumentId !== "existing" || !titleRenameActive) return;
+    currentTitle = titleRenameStart;
+    titleRenameActive = false;
+    titleRenameStart = "";
+    syncTitleChrome({ includeWriter: true });
+    configureTitleEditing();
+    writerTitle.blur();
+    showToast("Rename canceled");
+  };
+
+  const syncTitleChrome = ({ includeWriter = false, includePreview = false } = {}) => {
+    const config = articleConfigs[currentDocumentId];
+    const displayTitle = normalizeArticleTitle(currentTitle) || config.titlePlaceholder;
+    if (includeWriter) writerTitle.textContent = currentTitle;
+    writerTitle.dataset.placeholder = config.titlePlaceholder;
+    if (includePreview) {
+      articleTitle.textContent = displayTitle;
+    } else if (lastPreviewTitle) {
+      articleTitle.textContent = lastPreviewTitle;
+    }
+    const managedArticle = managedDialog.querySelector("dl dd");
+    if (managedArticle) managedArticle.textContent = displayTitle;
+  };
+
+  const writerDocumentJSON = () => {
+    if (!writerEditor) return null;
+    const documentJSON = JSON.parse(JSON.stringify(writerEditor.getJSON()));
+    const drafts = new Map(
+      [...writerMount.querySelectorAll("[data-folio-pattern][data-instance-id]")]
+        .filter((block) => block.querySelector("[data-pattern-inline-field]"))
+        .map((block) => [block.dataset.instanceId, {
+          patternType: block.dataset.patternType || block.dataset.pattern || "warning",
+          ...readInlinePatternDraft(block),
+        }]),
+    );
+    const overlay = (node) => {
+      if (node?.type === "patternBlock" && drafts.has(node.attrs?.instanceId)) {
+        const draft = drafts.get(node.attrs.instanceId);
+        node.attrs = {
+          ...node.attrs,
+          patternType: draft.patternType,
+          message: draft.message || "",
+          patternData: draft.data || {},
+        };
+      }
+      node?.content?.forEach(overlay);
+    };
+    overlay(documentJSON);
+    return documentJSON;
+  };
+
+  const writerJSON = (documentJSON = writerDocumentJSON()) => JSON.stringify(persistableWriterDocumentJSON(documentJSON));
+  const writerSnapshot = () => {
+    if (!writerEditor) return { documentJSON: null, serialized: null, fingerprint: "" };
+    const documentJSON = writerDocumentJSON();
+    const serialized = writerJSON(documentJSON);
+    return { documentJSON, serialized, fingerprint: `${serialized}\n${currentTitle}` };
+  };
+
+  const templateDocument = (documentId) => TEMPLATE_DOCUMENT_IDS.includes(documentId);
+  const revisionEntryMode = (documentId) => templateDocument(documentId) ? "template" : documentId;
+  const revisionSourceKind = (documentId) => templateDocument(documentId)
+    ? "template_initial"
+    : "imported_source";
+  const revisionReferenceLabel = (selection = revisionBaselineSelection) => selection === "checkpoint" || isBlankLikeDocument(currentDocumentId)
+    ? "Since your checkpoint"
+    : templateDocument(currentDocumentId) ? "Since the initial template" : currentDocumentId === "existing" ? "Since the earlier guide" : "Since the starting guide";
+  const revisionSourceLabel = (documentId) => templateDocument(documentId)
+    ? "Initial template"
+    : documentId === "existing" ? "Earlier guide" : "Starting guide";
+  const normalizedRevisionDocument = (documentValue) =>
+    persistableWriterDocumentJSON(documentValue);
+
+  // Imported JSON omits attributes that TipTap supplies on mount. Compare both
+  // projections through the active schema without rewriting immutable snapshots
+  // or their raw protected source. The stored fingerprint still checks integrity.
+  const revisionProjectionFingerprint = (documentValue) => {
+    const projected = writerEditor.schema.nodeFromJSON(documentValue);
+    projected.check();
+    return contentFingerprint(normalizedRevisionDocument(projected.toJSON()));
+  };
+
+  const revisionFixtureDocument = (documentId) => {
+    if (documentId === "existing" && writerInitialJSON) return earlierRevision(JSON.parse(writerInitialJSON));
+    const state = documentStates.get(documentId);
+    const candidate = state?.writerInitialContent
+      || (documentId === currentDocumentId ? writerInitialContent : null);
+    if (!candidate) return null;
+    try {
+      return normalizedRevisionDocument(
+        typeof candidate === "string" ? JSON.parse(candidate) : candidate,
+      );
+    } catch {
+      return null;
+    }
+  };
+
+  const revisionSnapshotRecord = ({ documentId, documentValue, title, checkpoint = false }) => {
+    const document = normalizedRevisionDocument(documentValue);
+    return {
+      schema_version: FOLIO_REVISION_COMPARE_VERSION,
+      source_kind: checkpoint ? "checkpoint" : revisionSourceKind(documentId),
+      captured_at: new Date().toISOString(),
+      prototype_version: FOLIO_PROTOTYPE_VERSION,
+      fixture_fingerprint: checkpoint ? null : contentFingerprint(document),
+      title,
+      document,
+    };
+  };
+
+  const revisionBaselineCache = new Map();
+  const invalidateRevisionBaselineCache = (documentId) => {
+    if (documentId) revisionBaselineCache.delete(documentId);
+    else revisionBaselineCache.clear();
+  };
+  // The stored baseline is immutable. Identity avoids serializing that document on every health pass.
+  const revisionSnapshotIdentity = (read) => {
+    const record = read?.record;
+    if (!record) return `unavailable:${read?.reason || "unknown"}:${read?.recordedVersion || ""}`;
+    return [
+      record.source_id || "",
+      record.captured_at || "",
+      record.source_kind || "",
+      record.immutable === true,
+      record.source_drift === true,
+      record.fixture_fingerprint || "",
+      record.title || "",
+      record.label || "",
+    ].join("\0");
+  };
+  const revisionBaselinePackageKey = (documentId, read) => {
+    const cached = revisionBaselineCache.get(documentId);
+    if (cached?.result === read) return cached.packageKey;
+    if (!read?.record) return `unavailable:${read?.reason || "unknown"}:${read?.recordedVersion || ""}`;
+    return contentFingerprint({
+      immutable: read.record.immutable,
+      document: read.record.document,
+    });
+  };
+
+  const ensureRevisionBaseline = (documentId, documentValue, title) => {
+    if (isBlankLikeDocument(documentId) || !documentValue) {
+      return false;
+    }
+    try {
+      if (!demoStorage) throw new Error("Demo storage is unavailable.");
+      const key = revisionBaselineStorageKey(documentId);
+      if (demoStorage.getItem(key) !== null) return true;
+      demoStorage.setItem(key, JSON.stringify(revisionSnapshotRecord({
+        documentId,
+        documentValue: documentId === "existing" ? earlierRevision(documentValue) : documentValue,
+        title,
+      })));
+      invalidateRevisionBaselineCache(documentId);
+      revisionStorageUnavailable.delete(documentId);
+      return true;
+    } catch {
+      revisionStorageUnavailable.add(documentId);
+      return false;
+    }
+  };
+
+  const readRevisionSnapshot = (documentId, selection) => {
+    if (!writerEditor) return { record: null, reason: "editor_unavailable" };
+    const checkpoint = selection === "checkpoint";
+    if (!checkpoint) {
+      const cached = revisionBaselineCache.get(documentId);
+      if (cached) return cached.result;
+    }
+    const key = checkpoint
+      ? revisionCheckpointStorageKey(documentId)
+      : revisionBaselineStorageKey(documentId);
+    let serialized = null;
+    try {
+      if (!demoStorage) throw new Error("Demo storage is unavailable.");
+      serialized = demoStorage.getItem(key);
+    } catch {
+      revisionStorageUnavailable.add(documentId);
+      return { record: null, reason: "storage_unavailable" };
+    }
+    if (!serialized) {
+      return {
+        record: null,
+        reason: revisionStorageUnavailable.has(documentId)
+          ? "storage_unavailable"
+          : "no_checkpoint",
+      };
+    }
+    let stored = null;
+    try {
+      stored = JSON.parse(serialized);
+    } catch {
+      return { record: null, reason: "corrupt_snapshot" };
+    }
+    if (stored?.schema_version !== FOLIO_REVISION_COMPARE_VERSION) {
+      return {
+        record: null,
+        reason: "unsupported_snapshot_version",
+        recordedVersion: stored?.schema_version || "unversioned",
+      };
+    }
+    if (stored.document?.type !== "doc" || !Array.isArray(stored.document.content)) {
+      return { record: null, reason: "corrupt_snapshot" };
+    }
+    if (!checkpoint && stored.fixture_fingerprint !== contentFingerprint(stored.document)) {
+      return { record: null, reason: "corrupt_snapshot" };
+    }
+    const fixtureDocument = checkpoint ? null : revisionFixtureDocument(documentId);
+    let fixtureFingerprint = null;
+    let baselineProjectionFingerprint = null;
+    try {
+      if (fixtureDocument) {
+        fixtureFingerprint = revisionProjectionFingerprint(fixtureDocument);
+        baselineProjectionFingerprint = revisionProjectionFingerprint(stored.document);
+      }
+    } catch {
+      return { record: null, reason: "corrupt_snapshot" };
+    }
+    const result = {
+      record: {
+        ...stored,
+        source_id: key,
+        label: checkpoint ? "Checkpoint" : revisionSourceLabel(documentId),
+        immutable: !checkpoint,
+        source_drift: Boolean(
+          !checkpoint
+            && fixtureFingerprint
+            && baselineProjectionFingerprint !== fixtureFingerprint
+        ),
+      },
+      reason: null,
+    };
+    if (!checkpoint) {
+      revisionBaselineCache.set(documentId, {
+        result,
+        packageKey: contentFingerprint({
+          immutable: result.record.immutable,
+          document: result.record.document,
+        }),
+      });
+    }
+    return result;
+  };
+
+  const revisionComparison = (selection = revisionBaselineSelection, context = {}) => {
+    const baselineRead = context.baselineRead
+      ?? (selection === "baseline" ? context.immutableBaseline : null)
+      ?? readRevisionSnapshot(currentDocumentId, selection);
+    const protectedSourceBaseline = selection === "baseline"
+      ? baselineRead
+      : (context.immutableBaseline ?? readRevisionSnapshot(currentDocumentId, "baseline"));
+    const currentDocument = Object.hasOwn(context, "documentJSON")
+      ? context.documentJSON
+      : writerDocumentJSON();
+    const config = articleConfigs[currentDocumentId];
+    const result = compileRevisionComparison({
+      baseline: baselineRead.record,
+      protectedSourceBaseline: protectedSourceBaseline.record,
+      current: currentDocument ? {
+        source_kind: "current_draft",
+        title: currentTitle,
+        document: normalizedRevisionDocument(currentDocument),
+      } : null,
+      generatedFrom: {
+        local_document_id: currentDocumentId,
+        entry_mode: revisionEntryMode(currentDocumentId),
+        prototype_version: FOLIO_PROTOTYPE_VERSION,
+      },
+      baselineMetadata: config,
+      currentMetadata: config,
+      unavailableReason: baselineRead.reason,
+    });
+    return { result, baselineRead };
+  };
+
+  const saveRevisionCheckpoint = () => {
+    if (!writerEditor) return false;
+    const key = revisionCheckpointStorageKey(currentDocumentId);
+    let existing = null;
+    try {
+      if (!demoStorage) throw new Error("Demo storage is unavailable.");
+      existing = demoStorage.getItem(key);
+      if (existing && !window.confirm("Replace your current revision checkpoint?")) return false;
+      demoStorage.setItem(key, JSON.stringify(revisionSnapshotRecord({
+        documentId: currentDocumentId,
+        documentValue: writerDocumentJSON(),
+        title: currentTitle,
+        checkpoint: true,
+      })));
+      invalidateRevisionBaselineCache(currentDocumentId);
+      revisionStorageUnavailable.delete(currentDocumentId);
+      revisionBaselineSelection = "checkpoint";
+      showToast(existing ? "Checkpoint replaced" : "Checkpoint saved");
+      return true;
+    } catch {
+      revisionStorageUnavailable.add(currentDocumentId);
+      showToast("Browser-local storage is unavailable in this context.");
+      return false;
+    }
+  };
+
+  const lockPreviewSubtree = (root) => {
+    if (!root) return;
+    root.querySelectorAll("[contenteditable]").forEach((element) => {
+      element.removeAttribute("contenteditable");
+    });
+    root.querySelectorAll(".drag-handle, .section-move-buttons, .section-drop-zone, [data-edit-pattern], [data-resize-handle], .image-resize-handle").forEach((element) => {
+      element.remove();
+    });
+    root.querySelectorAll("[draggable]").forEach((element) => {
+      element.removeAttribute("draggable");
+    });
+    if (root === canvas || canvas.contains(root)) {
+      canvas.setAttribute("aria-label", "Article preview");
+    }
+  };
+
+  const previewBuildState = (fingerprint = undefined) => {
+    if (fingerprint !== undefined) {
+      if (!lastPreviewFingerprint) return "never_built";
+      return lastPreviewFingerprint === fingerprint ? "current" : "stale";
+    }
+    if (!previewBuilt) return "never_built";
+    return previewContentGeneration === contentGeneration ? "current" : "stale";
+  };
+
+  const previewSupportNames = {
+    "quick-answer": "Quick answer",
+    "faq-group": "FAQ group",
+    "navigation-procedure": "Navigation procedure",
+    "expandable-answer": "Expandable answer",
+    warning: "Warning",
+    note: "Note",
+  };
+
+  const previewSupportIdentity = (node) => {
+    if (node.matches("[data-image-block]")) {
+      const title = node.querySelector("[data-preview-caption='asset']")?.textContent?.split("·")[0]?.trim();
+      return title ? `Wrapped image: ${title}` : "Wrapped image";
+    }
+    if (node.dataset.patternType) {
+      return previewSupportNames[node.dataset.patternType]
+        || node.dataset.patternType.replaceAll("-", " ");
+    }
+    if (node.dataset.previewLimitation === "table") return "Pasted table";
+    if (node.dataset.previewLimitation) return `${node.dataset.previewLimitation} content`;
+    return "Preview limitation";
+  };
+
+  const updatePreviewSupportLegend = () => {
+    if (!previewSupportLegend || !canvas) return;
+    const counts = { supported: 0, "browser-local": 0, limitation: 0 };
+    const unshown = [];
+    canvas.querySelectorAll("[data-preview-support]").forEach((node) => {
+      const support = node.dataset.previewSupport;
+      if (!(support in counts)) return;
+      counts[support] += 1;
+      if (support !== "supported") unshown.push({ support, label: previewSupportIdentity(node) });
+    });
+    const seen = new Map();
+    unshown.forEach((item) => {
+      const next = (seen.get(item.label) || 0) + 1;
+      seen.set(item.label, next);
+      item.label = next === 1 ? item.label : `${item.label} ${next}`;
+    });
+    const hidden = previewBuildState() === "never_built" || unshown.length === 0;
+    previewSupportLegend.hidden = hidden;
+    if (hidden) return;
+    if (previewSupportSummary) {
+      const noun = unshown.length === 1 ? "thing" : "things";
+      previewSupportSummary.textContent = `${unshown.length} ${noun} this preview cannot show`;
+    }
+    if (previewSupportCounts) {
+      const explanations = {
+        supported: "shown with an approved Help Center form",
+        "browser-local": "rendered from Minimus Folio's own proposed composition, not an approved Help Center form",
+        limitation: "kept in the draft, but Preview cannot show an approved Help Center form",
+      };
+      previewSupportCounts.replaceChildren(...Object.entries(counts).map(([support, count]) => {
+        const item = document.createElement("li");
+        item.dataset.previewSupportCount = support;
+        item.dataset.count = String(count);
+        item.textContent = `${support} · ${count} · ${explanations[support]}`;
+        return item;
+      }));
+    }
+    if (previewSupportItems) {
+      previewSupportItems.replaceChildren(...unshown.map((entry) => {
+        const item = document.createElement("li");
+        item.dataset.previewSupportItem = entry.support;
+        item.textContent = `${entry.label} · ${entry.support}`;
+        return item;
+      }));
+    }
+  };
+
+  const updatePreviewStaleness = () => {
+    const state = previewBuildState();
+    const previewButton = document.querySelector('[data-surface="preview"]');
+    if (previewButton) {
+      previewButton.dataset.previewState = state;
+      const actionLabel = "Preview";
+      previewButton.querySelector("[data-preview-action-label]").textContent = actionLabel;
+      previewButton.setAttribute("aria-label", state === "stale" ? "Preview (stale)" : actionLabel);
+    }
+    if (pageFrame) pageFrame.dataset.previewState = state;
+    if (previewStaleMark) previewStaleMark.hidden = state !== "stale";
+    if (previewEmpty) previewEmpty.hidden = currentSurface !== "preview" || state !== "never_built";
+    if (mappingIcon) {
+      const attention = state === "stale";
+      mappingIcon.textContent = attention ? "!" : "✓";
+      mappingIcon.dataset.mark = attention ? "attention" : "success";
+    }
+    if (mappingReceipt && currentSurface === "preview") {
+      if (state === "never_built") {
+        mappingReceipt.hidden = true;
+      } else if (state === "stale") {
+        mappingReceipt.hidden = false;
+        mappingReceipt.dataset.previewState = "stale";
+        if (mappingTitle) mappingTitle.textContent = "Preview is stale";
+        if (mappingSummary) mappingSummary.textContent = "Refresh preview to update this rendering.";
+      } else {
+        mappingReceipt.hidden = false;
+        mappingReceipt.dataset.previewState = "current";
+        if (mappingTitle) mappingTitle.textContent = "Preview updated";
+        if (mappingSummary) mappingSummary.textContent = lastPreviewStats || "Article preview is current.";
+      }
+    } else if (mappingReceipt && currentSurface !== "preview") {
+      mappingReceipt.hidden = true;
+    }
+    updatePreviewSupportLegend();
+  };
+
+  const writerCommentContext = () => {
+    if (!writerEditor || currentSurface !== "write") return null;
+    const { from, to, empty } = writerEditor.state.selection;
+    if (empty || from === to) return null;
+    const quote = writerEditor.state.doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
+    if (!quote) return null;
+    let location = "Opening answer";
+    writerEditor.state.doc.nodesBetween(0, from, (node) => {
+      if (node.type.name !== "heading") return;
+      const text = node.textContent.trim();
+      if (text) location = text.slice(0, 160);
+    });
+    return { quote: quote.slice(0, 240), location };
+  };
+
+  const updateWriterToolbar = () => {
+    if (!writerEditor || !writerToolbar) return;
+    const style = writerEditor.isActive("heading", { level: 2 })
+      ? "heading-2"
+      : writerEditor.isActive("heading", { level: 3 })
+        ? "heading-3"
+        : "paragraph";
+    if (writerStyle) writerStyle.value = style;
+    const activeCommands = {
+      bold: writerEditor.isActive("bold"),
+      italic: writerEditor.isActive("italic"),
+      underline: writerEditor.isActive("underline"),
+      link: writerEditor.isActive("link"),
+      "bullet-list": writerEditor.isActive("bulletList"),
+      "ordered-list": writerEditor.isActive("orderedList"),
+    };
+    writerToolbar.querySelectorAll("[data-writer-command]").forEach((button) => {
+      const command = button.dataset.writerCommand;
+      if (!(command in activeCommands)) return;
+      const active = Boolean(activeCommands[command]);
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+    const commentButton = writerToolbar.querySelector('[data-writer-command="comment"]');
+    if (commentButton) {
+      const available = Boolean(writerCommentContext());
+      commentButton.disabled = !available;
+      commentButton.title = available
+        ? "Comment on the selected words"
+        : "Select words in the article before adding a comment.";
+    }
+  };
+
+  const currentWriterHeadingIndex = () => {
+    const selectionFrom = writerEditor.state.selection.from;
+    let headingIndex = 0;
+    let currentIndex = -1;
+    writerEditor.state.doc.descendants((node, pos) => {
+      if (node.type.name !== "heading" || (node.attrs.level !== 2 && node.attrs.level !== 3)) return;
+      if (pos <= selectionFrom) currentIndex = headingIndex;
+      headingIndex += 1;
+    });
+    return currentIndex;
+  };
+
+  const markWriterOutlineSelection = () => {
+    if (!writerOutlineLinks || !writerEditor) return;
+    const buttons = writerOutlineLinks.querySelectorAll("[data-writer-heading-index]");
+    if (!buttons.length) return;
+    const currentIndex = currentWriterHeadingIndex();
+    buttons.forEach((button, index) => {
+      const current = index === currentIndex;
+      button.dataset.state = current ? "current" : "idle";
+      if (current) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    });
+  };
+
+  const updateWriterStats = () => {
+    if (!writerStats || !writerEditor) return;
+    const stats = writerDocumentStats(writerEditor);
+    const insertables = stats.assets + stats.patterns + stats.managed;
+    writerStats.textContent = `${stats.words.toLocaleString()} words · ${stats.headings} headings · ${insertables} typed insertables`;
+    const emptyPrompt = document.querySelector("[data-writer-empty-prompt]");
+    if (emptyPrompt) {
+      const bodyEmpty = stats.words === 0 && stats.headings === 0 && stats.assets === 0
+        && stats.patterns === 0 && stats.managed === 0 && stats.tables === 0;
+      emptyPrompt.hidden = !bodyEmpty;
+      emptyPrompt.dataset.state = bodyEmpty ? "empty" : "filled";
+    }
+    if (!writerOutlineLinks) return;
+    writerOutlineLinks.replaceChildren();
+    const headings = [...writerMount.querySelectorAll(".ProseMirror h2, .ProseMirror h3")];
+    if (!headings.length) {
+      const empty = document.createElement("p");
+      empty.className = "writer-outline__empty";
+      empty.dataset.state = "empty";
+      empty.textContent = "No sections yet.";
+      writerOutlineLinks.append(empty);
+      return;
+    }
+    const currentIndex = currentWriterHeadingIndex();
+    headings.forEach((heading, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.writerHeadingIndex = String(index);
+      button.dataset.level = heading.tagName === "H3" ? "3" : "2";
+      button.dataset.state = index === currentIndex ? "current" : "idle";
+      if (index === currentIndex) button.setAttribute("aria-current", "true");
+      button.textContent = heading.textContent.trim() || "Untitled section";
+      writerOutlineLinks.append(button);
+    });
+  };
+
+  const mountWriter = (content) => {
+    cancelHealthCheck();
+    const normalizedContent = typeof content === "object" && content !== null
+      ? backfillWriterDefinitionReceipts(content)
+      : content;
+    if (writerEditor && typeof normalizedContent === "object" && normalizedContent !== null) {
+      writerEditor.schema.nodeFromJSON(normalizedContent).check();
+    }
+    writerEditor?.destroy();
+    writerMount.replaceChildren();
+    writerUpdateSuppressed = true;
+    try {
+      writerEditor = createWriterEditor({
+        element: writerMount,
+        content: normalizedContent || "<p></p>",
+        assetById,
+        onUpdate: () => {
+          if (writerUpdateSuppressed) return;
+          noteContentEdit();
+          markDraft();
+          updateWriterToolbar();
+          updateWriterStats();
+          updateIssues();
+          scheduleAutoSave();
+          updateHistoryButtons();
+          updatePreviewStaleness();
+        },
+        onSelectionUpdate: () => {
+          updateWriterToolbar();
+          markWriterOutlineSelection();
+          updateHistoryButtons();
+          syncSharedSectionFromSelection();
+        },
+        onProtectedAttempt: () => showToast("This managed element is protected. Keep writing around it or copy a note about the change."),
+        onPatternStructureAttempt: () => showToast("This section pattern is editor-owned. You can edit its text and images."),
+        onNormalizedPaste: () => showToast("Formatting removed on paste"),
+        onLocalImageDrop: (event, editor) => handleLocalImageDrop(event, editor),
+        allowPatternStructureEditing: false,
+      });
+    } finally {
+      writerUpdateSuppressed = false;
+    }
+    writerMount.minimusFolioWriter = {
+      json: () => writerDocumentJSON(),
+      undoDepth: () => undoDepth(writerEditor.state),
+      insertContent: (value) => writerEditor.chain().focus().insertContent(value).run(),
+    };
+    updateWriterToolbar();
+    updateWriterStats();
+    return writerEditor;
+  };
+
+  const currentHTML = () => canvas.innerHTML;
+  const workflowJSON = () => JSON.stringify(workflow);
+
+  const markDraft = () => {
+    if (workflow.reviewStatus !== "ready" && !workflow.readyMarkedAt) return;
+    workflow.reviewStatus = "draft";
+    workflow.readyMarkedAt = null;
+    noteWorkflowEdit();
+    updateReviewUI();
+  };
+
+  const updateSaveClock = () => {
+    const savedDraftExists = writerHasSavedDraft || hasSavedDraft || hasSavedTitle;
+    const summary = readDraftSummary(draftSummaryStorage);
+    const summaryDocumentId = summary?.document_id || { existing: "existing", template: "new", blank: "scratch" }[summary?.start_kind];
+    const savedAt = savedDraftExists ? savedTimes.get(currentDocumentId) || (summaryDocumentId === currentDocumentId ? summary?.saved_at : null) : null;
+    const known = savedAt && Number.isFinite(Date.parse(savedAt));
+    const shortTime = known ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(savedAt)) : null;
+    const fullTime = known ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" }).format(new Date(savedAt)) : null;
+    document.querySelectorAll("[data-last-saved]").forEach((node) => {
+      if (!known) {
+        node.hidden = true;
+        node.textContent = "";
+        node.removeAttribute("title");
+        node.removeAttribute("datetime");
+        return;
+      }
+      const value = node.closest("[data-review-dialog]") ? fullTime : shortTime;
+      node.hidden = false;
+      node.textContent = `Last saved: ${value}`;
+      node.title = `Last saved in this browser: ${fullTime} (${savedAt})`;
+      node.dateTime = savedAt;
+    });
+  };
+
+  const updateSaveState = () => {
+    updateSaveClock();
+    const isWriter = Boolean(writerEditor);
+    const workflowMatches = isWriter
+      ? workflowGeneration === savedWorkflowGeneration
+      : workflowJSON() === savedWorkflowJSON;
+    const currentMatchesSaved = isWriter
+      ? contentGeneration === savedContentGeneration
+      : currentHTML() === savedHTML && currentTitle === savedTitle;
+    const currentMatchesInitial = isWriter
+      ? contentGeneration === initialContentGeneration
+      : currentHTML() === initialHTML && currentTitle === initialTitle;
+    const workflowMatchesInitial = isWriter
+      ? workflowGeneration === initialWorkflowGeneration
+      : workflowJSON() === initialWorkflowJSON;
+    const savedDraftExists = (isWriter ? writerHasSavedDraft : hasSavedDraft) || hasSavedTitle;
+    if (savedDraftExists && currentMatchesSaved && workflowMatches) {
+      saveState.textContent = "Saved in this browser";
+      saveState.dataset.mobileLabel = "Saved";
+      saveState.dataset.state = "saved";
+    } else if (!savedDraftExists && currentMatchesInitial && workflowMatchesInitial) {
+      saveState.textContent = "Not saved";
+      saveState.dataset.mobileLabel = "Not saved";
+      saveState.dataset.state = "clean";
+    } else {
+      saveState.textContent = "Unsaved changes";
+      saveState.dataset.mobileLabel = "Unsaved";
+      saveState.dataset.state = "dirty";
+    }
+    syncDraftCardStatus(currentDocumentId, saveState.textContent);
+  };
+
+  const setSavingState = () => {
+    saveState.textContent = "Unsaved · saving…";
+    saveState.dataset.mobileLabel = "Unsaved";
+    saveState.dataset.state = "saving";
+    syncDraftCardStatus(currentDocumentId, saveState.textContent);
+  };
+
+  const scheduleAutoSave = () => {
+    window.clearTimeout(autoSaveTimer);
+    setSavingState();
+    autoSaveTimer = window.setTimeout(() => saveLocal({ announce: false }), 520);
+  };
+
+  const flushAutoSave = () => {
+    if (!autoSaveTimer) return;
+    window.clearTimeout(autoSaveTimer);
+    autoSaveTimer = 0;
+    saveLocal({ announce: false });
+  };
+
+  const pushHistory = ({ preserveReview = false } = {}) => {
+    if (!preserveReview) markDraft();
+    updateSaveState();
+    scheduleAutoSave();
+    updateHistoryButtons();
+  };
+
+  const updateHistoryButtons = () => {
+    const undo = document.querySelector('[data-action="undo"]');
+    const redo = document.querySelector('[data-action="redo"]');
+    const canEdit = currentSurface === "write" && Boolean(writerEditor);
+    if (undo) undo.disabled = !canEdit || !writerEditor.can().undo();
+    if (redo) redo.disabled = !canEdit || !writerEditor.can().redo();
+  };
+
+  const clearListAttributes = (element) => {
+    element.removeAttribute("data-list-kind");
+    element.removeAttribute("data-list-group");
+    element.removeAttribute("data-list-level");
+    element.removeAttribute("data-list-label");
+  };
+
+  const nextListGroup = () => {
+    let candidate = "";
+    do {
+      candidate = `writer-list-${listGroupCounter++}`;
+    } while (canvas.querySelector(`[data-list-group="${CSS.escape(candidate)}"]`));
+    return candidate;
+  };
+
+  const normalizeListItems = () => {
+    canvas.querySelectorAll("[data-list-kind]").forEach((element) => {
+      if (!element.matches("p") || !["ordered", "unordered"].includes(element.dataset.listKind)) {
+        clearListAttributes(element);
+      }
+    });
+
+    const groupStates = new Map();
+    canvas.querySelectorAll("p[data-list-kind]").forEach((item) => {
+      if (!item.dataset.listGroup) item.dataset.listGroup = nextListGroup();
+      const kind = item.dataset.listKind;
+      const groupKey = `${kind}:${item.dataset.listGroup}`;
+      const state = groupStates.get(groupKey) || { counters: [0, 0, 0], previousLevel: 0 };
+      let level = Math.max(1, Math.min(3, Number.parseInt(item.dataset.listLevel || "1", 10) || 1));
+      level = state.previousLevel ? Math.min(level, state.previousLevel + 1) : 1;
+      item.dataset.listLevel = String(level);
+
+      state.counters[level - 1] += 1;
+      for (let index = level; index < state.counters.length; index += 1) state.counters[index] = 0;
+      item.dataset.listLabel = kind === "ordered"
+        ? `${state.counters.slice(0, level).join(".")}.`
+        : ["•", "◦", "▪"][level - 1];
+      state.previousLevel = level;
+      groupStates.set(groupKey, state);
+    });
+  };
+
+  const restoreState = (state) => {
+    selectedImage = null;
+    hideImageToolbar();
+    canvas.innerHTML = state.html;
+    workflow = normalizeWorkflow(state.workflow);
+    if (typeof state.title === "string") {
+      currentTitle = state.title;
+      syncTitleChrome({ includeWriter: true });
+    }
+    normalizeListItems();
+    hydrateAssets();
+    assignStableAnchors();
+    lockPreviewSubtree(canvas);
+    updateJumpLinks();
+    updateIssues();
+    updateReviewUI();
+    if (drawerMode === "comments") renderCommentsDrawer();
+    if (drawerMode === "activity") renderActivityDrawer();
+    updateSaveState();
+  };
+
+  const undo = () => {
+    if (currentSurface !== "write" || !writerEditor) return;
+    if (writerEditor.commands.undo()) showToast("Undid the last writing change.");
+    updateHistoryButtons();
+    updatePreviewStaleness();
+  };
+
+  const redo = () => {
+    if (currentSurface !== "write" || !writerEditor) return;
+    if (writerEditor.commands.redo()) showToast("Redid the last writing change.");
+    updateHistoryButtons();
+    updatePreviewStaleness();
+  };
+
+  const saveLocal = ({ announce = false } = {}) => {
+    window.clearTimeout(autoSaveTimer);
+    autoSaveTimer = 0;
+    const snapshot = writerEditor ? writerSnapshot() : null;
+    const workflowSerialized = workflowJSON();
+    const contentGenerationAtSave = contentGeneration;
+    const workflowGenerationAtSave = workflowGeneration;
+    try {
+      if (!demoStorage) throw new Error("Demo storage is unavailable.");
+      if (snapshot) {
+        demoStorage.setItem(writerStorageKey(currentDocumentId), snapshot.serialized);
+        writerSavedJSON = snapshot.serialized;
+        writerHasSavedDraft = true;
+      } else {
+        const html = currentHTML();
+        demoStorage.setItem(storageKey(currentDocumentId), html);
+        savedHTML = html;
+        hasSavedDraft = true;
+      }
+      demoStorage.setItem(titleStorageKey(currentDocumentId), currentTitle);
+      savedTitle = currentTitle;
+      hasSavedTitle = true;
+      demoStorage.setItem(workflowStorageKey(currentDocumentId), workflowSerialized);
+      savedWorkflowJSON = workflowSerialized;
+      const savedAt = new Date().toISOString();
+      savedTimes.set(currentDocumentId, savedAt);
+      let droppedOnSave = [];
+      if (isCustomDraftId(currentDocumentId)) {
+        droppedOnSave = storeCustomDraft({
+          id: currentDocumentId,
+          title: currentTitle,
+          updatedAt: savedAt,
+        });
+        if (articleConfigs[currentDocumentId]) articleConfigs[currentDocumentId].title = currentTitle;
+      } else if (isCenterArticleId(currentDocumentId)) {
+        upsertCenterArticle(draftSummaryStorage, {
+          id: currentDocumentId,
+          title: currentTitle,
+          updatedAt: savedAt,
+        });
+        if (articleConfigs[currentDocumentId]) articleConfigs[currentDocumentId].title = currentTitle;
+      }
+      if (contentGeneration === contentGenerationAtSave) savedContentGeneration = contentGenerationAtSave;
+      if (workflowGeneration === workflowGenerationAtSave) savedWorkflowGeneration = workflowGenerationAtSave;
+      updateSaveState();
+      captureDocumentState();
+      try {
+        // Reuse only a completed check for this document; never flush pending health work.
+        const health = !healthReportDirty && snapshot && healthPackageMemo?.key?.startsWith(`${currentDocumentId}\n${snapshot.fingerprint}\n`)
+          ? articleHealthReport(snapshot) : null;
+        const config = articleConfigs[currentDocumentId];
+        writeDraftSummary(draftSummaryStorage, createDraftSummary({
+          savedAt, title: currentTitle,
+          startKind: templateDocument(currentDocumentId) ? "template" : isBlankLikeDocument(currentDocumentId) ? "blank" : "existing",
+          ...(templateDocument(currentDocumentId) || guides.some(g => g.id === currentDocumentId) ? { documentId: currentDocumentId } : {}),
+          sourceArticleId: config.articleId, sourceArticlePath: config.canonicalPath,
+          health, previewState: previewBuildState(snapshot?.fingerprint), reviewState: workflow.reviewStatus,
+          document: snapshot ? snapshot.documentJSON : writerDocumentJSON(),
+          patternReceipts: !health || health.status === "unavailable" ? [] : healthPackageMemo?.value?.local_change_receipt?.pattern_instances || [],
+        }));
+      } catch { removeDraftSummary(draftSummaryStorage); }
+      if (announce) showToast(`Saved in this browser${draftLimitNotice(droppedOnSave)}`);
+    } catch {
+      saveState.textContent = "Unsaved · save unavailable";
+      saveState.dataset.mobileLabel = "Save error";
+      saveState.dataset.state = "error";
+      syncDraftCardStatus(currentDocumentId, saveState.textContent);
+      showToast("Browser-local save is unavailable in this context.");
+    }
+    updateIssues();
+  };
+
+  const resetLocal = () => {
+    if (!window.confirm("Discard edits and the checkpoint for this draft?")) return;
+    const resetFromArticlesDialog = articlesDialog.open;
+    removeDraftSummary(draftSummaryStorage);
+    savedTimes.delete(currentDocumentId);
+    window.clearTimeout(autoSaveTimer);
+    autoSaveTimer = 0;
+    try {
+      demoStorage?.removeItem(storageKey(currentDocumentId));
+      demoStorage?.removeItem(workflowStorageKey(currentDocumentId));
+      demoStorage?.removeItem(writerStorageKey(currentDocumentId));
+      demoStorage?.removeItem(titleStorageKey(currentDocumentId));
+      demoStorage?.removeItem(revisionCheckpointStorageKey(currentDocumentId));
+
+    } catch {
+      // The reset still restores the in-memory fixture.
+    }
+    revisionBaselineSelection = isBlankLikeDocument(currentDocumentId) ? "checkpoint" : "baseline";
+    invalidateRevisionBaselineCache(currentDocumentId);
+    hasSavedDraft = false;
+    writerHasSavedDraft = false;
+    hasSavedTitle = false;
+    currentTitle = initialTitle;
+    savedTitle = initialTitle;
+    savedHTML = initialHTML;
+    writerSavedJSON = writerInitialJSON;
+    workflow = defaultWorkflow(currentDocumentId);
+    savedWorkflowJSON = initialWorkflowJSON;
+    restoreState({ html: initialHTML, workflow, title: initialTitle });
+    if (writerInitialJSON) mountWriter(JSON.parse(writerInitialJSON));
+
+    lastMappedReviewHTML = "";
+    lastPreviewFingerprint = "";
+    lastPreviewStats = "";
+    lastPreviewTitle = "";
+    previewBuilt = false;
+    previewContentGeneration = 0;
+    adoptDraftGenerations({ contentSaved: false, workflowSaved: false });
+    updateWriterStats();
+    updateIssues();
+    updateSaveState();
+    updatePreviewStaleness();
+    updateHistoryButtons();
+    if (resetFromArticlesDialog && articlesResetConfirmation) {
+      if (articlesResetSaveState) articlesResetSaveState.textContent = `Current save state: ${saveState.textContent}.`;
+      articlesResetConfirmation.hidden = false;
+    }
+    showToast("Draft reset");
+  };
+
+  const hydrateAssets = () => {
+    canvas.querySelectorAll("[data-image-block]").forEach((figure) => {
+      const asset = assetById(figure.dataset.assetId);
+      const image = figure.querySelector("[data-asset-image]");
+      const caption = figure.querySelector("figcaption");
+      if (!asset || !image || !caption) return;
+      image.src = asset.src;
+      if (!figure.hasAttribute("data-local-staged-image")) image.alt = asset.alt;
+      const assetCaption = image.alt
+        ? `${asset.title} · asset-owned alt text`
+        : `${asset.title} · missing asset alt text`;
+      const appendCaption = (kind, text) => {
+        const line = document.createElement("span");
+        line.dataset.previewCaption = kind;
+        line.textContent = text;
+        caption.append(line);
+      };
+      caption.replaceChildren();
+      appendCaption("asset", assetCaption);
+      figure.dataset.missingAlt = image.alt ? "false" : "true";
+      if (!figure.dataset.imageWidth) figure.dataset.imageWidth = "50";
+      if (!figure.dataset.crop) figure.dataset.crop = "original";
+      if (!figure.dataset.focal) figure.dataset.focal = "center";
+      const hasUnrenderedLayout = figure.classList.contains("is-wrap-left")
+        || figure.classList.contains("is-wrap-right");
+      figure.dataset.previewSupport = hasUnrenderedLayout ? "limitation" : "supported";
+      if (hasUnrenderedLayout) {
+        figure.dataset.previewLayoutNote = "";
+        appendCaption(
+          "approximation",
+          "Preview approximation · At publication, nearby text will wrap beside this image. Preview keeps the image placement but cannot show the final text flow.",
+        );
+      } else {
+        delete figure.dataset.previewLayoutNote;
+      }
+      if (!figure.querySelector("[data-resize-handle]")) {
+        const handle = document.createElement("button");
+        handle.type = "button";
+        handle.className = "image-resize-handle";
+        handle.dataset.resizeHandle = "";
+        handle.setAttribute("aria-label", "Resize image. Use left and right arrow keys or drag.");
+        handle.title = "Drag to resize · arrow keys snap between sizes";
+        figure.append(handle);
+      }
+    });
+  };
+
+  const slug = (value) =>
+    value
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || `section-${headingCounter++}`;
+
+  const assignStableAnchors = () => {
+    canvas.querySelectorAll("h2, h3").forEach((heading) => {
+      if (!heading.dataset.stableAnchor) {
+        const candidate = slug(heading.textContent || "section");
+        let anchor = candidate;
+        while (canvas.querySelector(`[data-stable-anchor="${CSS.escape(anchor)}"]`)) {
+          anchor = `${candidate}-${headingCounter++}`;
+        }
+        heading.dataset.stableAnchor = anchor;
+      }
+      heading.id = heading.dataset.stableAnchor;
+      if (!heading.dataset.jumpInclude) heading.dataset.jumpInclude = "true";
+    });
+  };
+
+  const headings = () => [...canvas.querySelectorAll("h2[data-stable-anchor], h3[data-stable-anchor]")];
+
+  const updateJumpLinks = () => {
+    assignStableAnchors();
+    jumpLinks.replaceChildren();
+    headings().forEach((heading) => {
+      if (heading.dataset.jumpInclude === "false") return;
+      const link = document.createElement("a");
+      link.href = `#${heading.dataset.stableAnchor}`;
+      link.dataset.level = heading.tagName === "H3" ? "3" : "2";
+      link.textContent = heading.dataset.jumpLabel?.trim() || heading.textContent.trim() || "Untitled section";
+      jumpLinks.append(link);
+    });
+  };
+
+  let healthPackageMemo = null;
+  let healthReportMemo = null;
+  let healthCheckTimer = 0;
+  let healthReportDirty = true;
+  let healthCompileKey = null;
+  let healthCompileCount = 0;
+  let healthMemoHits = 0;
+  drawer.dataset.healthCompiles = "0";
+  drawer.dataset.healthMemoHits = "0";
+  const resetHealthCompileCount = (key) => {
+    if (healthCompileKey === key) return;
+    healthCompileKey = key;
+    healthCompileCount = 0;
+    drawer.dataset.healthCompiles = "0";
+  };
+  const revisionSignalsFrom = (healthSignals, articlePackage) => ({
+    baseline_available: healthSignals.baseline_available === true,
+    unavailable_reason: healthSignals.unavailable_reason,
+    protected_source_drift: healthSignals.protected_source_drift === true,
+    protected_source_present: Boolean(articlePackage?.local_change_receipt?.source_blocks_preserved?.length),
+  });
+  const articleHealthReport = (prepared = null) => {
+    if (!writerEditor) return compileArticleHealth({ unavailableReason: "editor_unavailable" });
+    try {
+      const { documentJSON, fingerprint } = prepared?.documentJSON ? prepared : writerSnapshot();
+      const immutableBaseline = readRevisionSnapshot(currentDocumentId, "baseline");
+      const immutableBaselineKey = revisionBaselinePackageKey(currentDocumentId, immutableBaseline);
+      const healthCountKey = `${currentDocumentId}\n${fingerprint}`;
+      const packageKey = `${healthCountKey}\n${immutableBaselineKey}`;
+      resetHealthCompileCount(healthCountKey);
+      if (healthPackageMemo?.key !== packageKey) {
+        healthCompileCount++;
+        healthPackageMemo = {
+          key: packageKey,
+          value: compileCurrentArticlePackage(documentJSON, immutableBaseline),
+          revision: null,
+          baselineKey: null,
+        };
+      } else healthMemoHits++;
+      const baseline = revisionBaselineSelection === "baseline"
+        ? immutableBaseline
+        : readRevisionSnapshot(currentDocumentId, revisionBaselineSelection);
+      const baselineKey = revisionBaselineSelection === "baseline"
+        ? revisionSnapshotIdentity(baseline)
+        : JSON.stringify(baseline);
+      if (healthPackageMemo.baselineKey !== baselineKey || !healthPackageMemo.revision) {
+        const currentDocument = normalizedRevisionDocument(documentJSON);
+        healthPackageMemo.baselineKey = baselineKey;
+        healthPackageMemo.revision = revisionHealthSignals({
+          baseline: baseline.record,
+          protectedSourceBaseline: immutableBaseline.record,
+          current: currentDocument ? {
+            title: currentTitle,
+            document: currentDocument,
+          } : null,
+          generatedFrom: {
+            local_document_id: currentDocumentId,
+            entry_mode: revisionEntryMode(currentDocumentId),
+            prototype_version: FOLIO_PROTOTYPE_VERSION,
+          },
+          unavailableReason: baseline.reason,
+        });
+      }
+      const revision = healthPackageMemo.revision;
+      const signals = {
+        previewState: { state: previewBuildState(fingerprint), built_fingerprint: lastPreviewFingerprint, current_fingerprint: fingerprint },
+        draftState: { save_state: saveState.dataset.state, has_unsaved_changes: ["dirty", "saving", "error"].includes(saveState.dataset.state), storage_available: Boolean(demoStorage) && saveState.dataset.state !== "error", review_status: workflow.reviewStatus, prototype_version: FOLIO_PROTOTYPE_VERSION },
+        revisionSignals: revisionSignalsFrom(revision, healthPackageMemo.value),
+      };
+      const linkAuthority = linkAuthorityForDocument({
+        centerArticle: isCenterArticleId(currentDocumentId),
+        catalog: centerFolderContext?.catalog,
+        sampleAuthority: ARTICLE_HEALTH_LINK_AUTHORITY,
+      });
+      const authorityKey = `${linkAuthority.kind}\n${(linkAuthority.navigable_routes || []).join("\n")}\n${(linkAuthority.routes || []).join("\n")}`;
+      const key = `${packageKey}\n${JSON.stringify(signals)}\n${authorityKey}`;
+      if (healthReportMemo?.key !== key) healthReportMemo = { key, value: compileArticleHealth({
+        articlePackage: healthPackageMemo.value, ...signals, linkAuthority,
+        assetIndex: Object.fromEntries(assets.map((asset) => [asset.id, asset])),
+      }) };
+      drawer.dataset.healthCompiles = String(healthCompileCount);
+      drawer.dataset.healthMemoHits = String(healthMemoHits);
+      return healthReportMemo.value;
+    } catch (error) {
+      console.warn("Article Health:", error instanceof TypeError ? "TypeError" : "Error");
+      const unavailable = compileArticleHealth({ unavailableReason: "compile_failed" });
+      healthReportMemo = { key: null, value: unavailable };
+      return unavailable;
+    }
+  };
+
+  const issueDetails = () => articleHealthReport().findings
+    .filter((finding) => finding.severity === "blocker")
+    .map(({ title, detail }) => ({ title, detail }));
+
+  const cancelHealthCheck = () => {
+    window.clearTimeout(healthCheckTimer);
+    healthCheckTimer = 0;
+  };
+
+  const flushIssues = () => {
+    cancelHealthCheck();
+    if (!healthReportDirty && healthReportMemo?.value) return articleHealthReport();
+    const report = articleHealthReport();
+    healthReportDirty = false;
+    updateReviewUI(report);
+    if (drawerMode === "issues") renderArticleHealth(report);
+    return report;
+  };
+
+  const updateIssues = () => {
+    healthReportDirty = true;
+    cancelHealthCheck();
+    healthCheckTimer = window.setTimeout(flushIssues, 300);
+  };
+
+  const placeFloatingToolbar = (toolbar, rect) => {
+    toolbar.hidden = false;
+    const width = toolbar.offsetWidth;
+    const height = toolbar.offsetHeight;
+    const left = Math.min(window.innerWidth - width - 10, Math.max(10, rect.left + rect.width / 2 - width / 2));
+    const top = rect.top - height - 10 > 8 ? rect.top - height - 10 : rect.bottom + 10;
+    toolbar.style.left = `${left}px`;
+    toolbar.style.top = `${Math.max(8, top)}px`;
+  };
+
+  const normalizeLinkDestination = (rawValue) => {
+    let href = String(rawValue || "").trim();
+    if (!href) return { error: "Add a destination or choose Remove." };
+    if (/\s/u.test(href)) return { error: "Link destinations cannot contain spaces." };
+    if (href.startsWith("//")) return { error: "Use a complete https:// destination." };
+    if (href.startsWith("#")) return href.length > 1 ? { href } : { error: "Add the section name after #." };
+    if (href.startsWith("/")) return { href };
+    if (/^(?:mailto|tel):/iu.test(href)) {
+      return href.split(":", 2)[1] ? { href } : { error: "Complete the email address or phone number." };
+    }
+    if (/^https?:\/\//iu.test(href)) {
+      try {
+        const parsed = new URL(href);
+        return parsed.hostname ? { href: parsed.href } : { error: "Enter a complete web address." };
+      } catch {
+        return { error: "Enter a complete web address." };
+      }
+    }
+    if (/^[a-z][a-z0-9+.-]*:/iu.test(href)) return { error: "Use https, an internal path, email, or phone destination." };
+    if (/^[^/]+\.[^/]+(?:\/.*)?$/u.test(href)) {
+      try {
+        const parsed = new URL(`https://${href}`);
+        return { href: parsed.href };
+      } catch {
+        return { error: "Enter a complete web address." };
+      }
+    }
+    href = `/${href.replace(/^\.\//u, "")}`;
+    return { href };
+  };
+
+  const placeLinkEditor = (rect) => {
+    if (!linkEditor || !rect) return;
+    const width = linkEditor.offsetWidth;
+    const height = linkEditor.offsetHeight;
+    const left = Math.min(window.innerWidth - width - 10, Math.max(10, rect.left + rect.width / 2 - width / 2));
+    const below = rect.bottom + 9;
+    const top = below + height <= window.innerHeight - 10
+      ? below
+      : Math.max(10, rect.top - height - 9);
+    linkEditor.style.left = `${left}px`;
+    linkEditor.style.top = `${top}px`;
+  };
+
+  const restoreLinkContext = (context) => {
+    if (!context) return;
+    if (context.surface === "write" && writerEditor) {
+      writerEditor.chain().focus().setTextSelection({ from: context.from, to: context.to }).run();
+    }
+  };
+
+  const closeLinkEditor = ({ restore = true } = {}) => {
+    if (!linkEditor) return;
+    const context = activeLinkContext;
+    linkEditor.hidden = true;
+    linkEditor.removeAttribute("data-mode");
+    linkError.hidden = true;
+    linkError.textContent = "";
+    linkDestination.removeAttribute("aria-invalid");
+    activeLinkContext = null;
+    if (restore) restoreLinkContext(context);
+  };
+
+  const showLinkError = (message) => {
+    linkError.textContent = message;
+    linkError.hidden = false;
+    linkDestination.setAttribute("aria-invalid", "true");
+    linkDestination.focus();
+  };
+
+  const showLinkEditor = (context, rect) => {
+    if (!linkEditor || !context) return;
+    activeLinkContext = context;
+    const label = context.selectedText.replace(/\s+/gu, " ").trim();
+    linkEditorTitle.textContent = context.existing ? "Edit link" : "Add link";
+    linkSelection.textContent = label ? `“${label.slice(0, 90)}${label.length > 90 ? "…" : ""}”` : "Current link";
+    linkDestination.value = context.href || "";
+    linkError.hidden = true;
+    linkError.textContent = "";
+    linkDestination.removeAttribute("aria-invalid");
+    linkRemove.hidden = !context.existing;
+    const normalized = normalizeLinkDestination(context.href || "");
+    linkOpen.hidden = !context.existing || !normalized.href;
+    if (normalized.href) linkOpen.href = normalized.href;
+    else linkOpen.removeAttribute("href");
+    linkEditor.dataset.mode = context.existing ? "edit" : "add";
+    linkEditor.hidden = false;
+    hideImageToolbar();
+    window.requestAnimationFrame(() => {
+      placeLinkEditor(rect);
+      linkDestination.focus();
+      linkDestination.select();
+    });
+  };
+
+  const openWriterLinkEditor = () => {
+    if (!writerEditor) return;
+    const existing = writerEditor.isActive("link");
+    if (existing) writerEditor.chain().focus().extendMarkRange("link").run();
+    const { from, to, empty } = writerEditor.state.selection;
+    if (empty && !existing) {
+      showToast("Select text to add a link.");
+      return;
+    }
+    const href = existing ? String(writerEditor.getAttributes("link").href || "") : "";
+    const selectedText = writerEditor.state.doc.textBetween(from, to, " ");
+    const start = writerEditor.view.coordsAtPos(from);
+    const end = writerEditor.view.coordsAtPos(to);
+    const rect = {
+      left: Math.min(start.left, end.left),
+      right: Math.max(start.right, end.right),
+      top: Math.min(start.top, end.top),
+      bottom: Math.max(start.bottom, end.bottom),
+      width: Math.max(1, Math.max(start.right, end.right) - Math.min(start.left, end.left)),
+      height: Math.max(start.bottom, end.bottom) - Math.min(start.top, end.top),
+    };
+    showLinkEditor({ surface: "write", from, to, href, existing, selectedText }, rect);
+  };
+
+  const applyLinkChange = ({ remove = false } = {}) => {
+    const context = activeLinkContext;
+    if (!context) return;
+    const normalized = remove ? { href: "" } : normalizeLinkDestination(linkDestination.value);
+    if (!remove && !normalized.href) {
+      showLinkError(normalized.error || "Enter a valid destination.");
+      return;
+    }
+    if (context.surface === "write" && writerEditor) {
+      const chain = writerEditor.chain().focus().setTextSelection({ from: context.from, to: context.to });
+      if (remove) chain.unsetLink().run();
+      else chain.setLink({ href: normalized.href }).run();
+      closeLinkEditor({ restore: false });
+      updateWriterToolbar();
+      showToast(remove ? "Link removed" : context.existing ? "Link updated" : "Link added");
+    }
+  };
+
+  const hideImageToolbar = () => {
+    imageToolbar.hidden = true;
+    canvas.querySelectorAll("[data-image-block].is-selected").forEach((figure) => figure.classList.remove("is-selected"));
+    writerMount.querySelectorAll("[data-image-block].is-selected").forEach((figure) => figure.classList.remove("is-selected"));
+    selectedImage = null;
+  };
+
+  const selectImage = (figure) => {
+    closeLinkEditor({ restore: false });
+    canvas.querySelectorAll("[data-image-block].is-selected").forEach((item) => item.classList.remove("is-selected"));
+    writerMount.querySelectorAll("[data-image-block].is-selected").forEach((item) => item.classList.remove("is-selected"));
+    selectedImageSurface = writerMount.contains(figure) ? "write" : "preview";
+    if (selectedImageSurface !== "write") return;
+    if (!selectWriterNode(writerEditor, figure, "assetBlock")) return;
+    selectedImage = figure;
+    figure.classList.add("is-selected");
+    imageToolbar.querySelector('[data-image-action="alt"]').hidden = selectedWriterNode(writerEditor)?.attrs?.localStaged !== true;
+    const rect = figure.getBoundingClientRect();
+    placeFloatingToolbar(imageToolbar, rect);
+    imageToolbar.querySelectorAll("button").forEach((button) => button.classList.remove("is-active"));
+    const width = figure.dataset.imageWidth || "50";
+    const wrap = figure.classList.contains("is-wrap-left") || figure.dataset.wrap === "left"
+      ? "left"
+      : figure.classList.contains("is-wrap-right") || figure.dataset.wrap === "right"
+        ? "right"
+        : "none";
+    const placement = wrap === "left" ? "wrap-left" : wrap === "right" ? "wrap-right" : width === "100" ? "wide" : "standard";
+    const layoutButton = imageToolbar.querySelector('[data-image-action="layout"]');
+    const placementLabels = {
+      standard: "Inline",
+      wide: "Full width",
+      "wrap-left": "Image left",
+      "wrap-right": "Image right",
+    };
+    if (layoutButton) {
+      layoutButton.textContent = placement === "standard" ? "Layout" : `Layout · ${placementLabels[placement]}`;
+      layoutButton.setAttribute("aria-label", `Image layout. Current placement: ${placementLabels[placement]}.`);
+      layoutButton.classList.toggle("is-active", placement !== "standard" || width !== "50");
+    }
+  };
+
+  const imageWidths = [25, 50, 75, 100];
+  const nearestImageWidth = (value) => imageWidths.reduce((nearest, candidate) =>
+    Math.abs(candidate - value) < Math.abs(nearest - value) ? candidate : nearest, imageWidths[0]);
+
+  const setImageWidth = (figure, requestedWidth) => {
+    if (!figure || !writerMount.contains(figure)) return;
+    const width = nearestImageWidth(Number(requestedWidth));
+    const instanceId = figure.dataset.instanceId;
+    if (!selectWriterNode(writerEditor, figure, "assetBlock")) return;
+    const selected = selectedWriterNode(writerEditor);
+    const wrap = width === 100 ? "none" : selected?.attrs.wrap || "none";
+    updateSelectedWriterNode(writerEditor, "assetBlock", { width: String(width), wrap });
+    window.requestAnimationFrame(() => {
+      const updated = writerMount.querySelector(`[data-instance-id="${CSS.escape(instanceId)}"]`);
+      if (updated) selectImage(updated);
+    });
+  };
+
+  const currentImagePlacement = (figure) => {
+    const width = String(figure?.dataset.imageWidth || "50");
+    if (figure?.classList.contains("is-wrap-left") || figure?.dataset.wrap === "left") return "wrap-left";
+    if (figure?.classList.contains("is-wrap-right") || figure?.dataset.wrap === "right") return "wrap-right";
+    return width === "100" ? "wide" : "standard";
+  };
+
+  const applyImageLayout = (figure, placement, requestedWidth) => {
+    if (!figure || !writerMount.contains(figure)) return;
+    const wrap = placement === "wrap-left" ? "left" : placement === "wrap-right" ? "right" : "none";
+    const width = placement === "wide"
+      ? "100"
+      : String((wrap !== "none" && Number(requestedWidth) > 50) ? 50 : nearestImageWidth(Number(requestedWidth)));
+    const instanceId = figure.dataset.instanceId;
+    selectWriterNode(writerEditor, figure, "assetBlock");
+    updateSelectedWriterNode(writerEditor, "assetBlock", { width, wrap });
+    closeDrawer();
+    window.requestAnimationFrame(() => {
+      const updated = writerMount.querySelector(`[data-instance-id="${CSS.escape(instanceId)}"]`);
+      if (updated) selectImage(updated);
+    });
+    showToast("Image layout updated");
+  };
+
+  const updateDrawerTriggerState = () => {
+    const imageOpen = drawerMode === "assets";
+    const patternOpen = ["patterns", "macro-pattern-editor"].includes(drawerMode);
+    const relatedLinksOpen = drawerMode === "related-link-finder";
+    const imageButton = writerToolbar?.querySelector('[data-action="insert-image"]');
+    const patternButton = writerToolbar?.querySelector('[data-action="insert-pattern"]');
+    const relatedLinksButton = writerToolbar?.querySelector('[data-action="find-related-links"]');
+    imageButton?.setAttribute("aria-expanded", String(imageOpen));
+    patternButton?.setAttribute("aria-expanded", String(patternOpen));
+    relatedLinksButton?.setAttribute("aria-expanded", String(relatedLinksOpen));
+    imageButton?.classList.toggle("is-open", imageOpen);
+    patternButton?.classList.toggle("is-open", patternOpen);
+    relatedLinksButton?.classList.toggle("is-open", relatedLinksOpen);
+  };
+
+  const openDrawer = (eyebrow, title, mode, { initialFocus = null } = {}) => {
+    if (mode !== drawerMode) {
+      drawerReviewAction = null;
+      drawerReviewBack.hidden = true;
+    }
+    drawerReturnFocus = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+    drawerWriterContext = currentSurface === "write" && writerEditor
+      ? { document: writerEditor.state.doc, selection: writerEditor.state.selection }
+      : null;
+    drawerEyebrow.textContent = eyebrow;
+    drawerTitle.textContent = title;
+    drawerMode = mode;
+    drawer.hidden = false;
+    updateDrawerTriggerState();
+    closeLinkEditor({ restore: false });
+    hideImageToolbar();
+    window.setTimeout(() => {
+      if (!drawer.hidden && drawerMode === mode) {
+        if (initialFocus) drawer.scrollTop = 0;
+        drawer.querySelector(initialFocus || "button:not([hidden]), input, textarea")?.focus({ preventScroll: Boolean(initialFocus) });
+      }
+    }, 0);
+  };
+
+  const closeDrawer = () => {
+    const wasOpen = !drawer.hidden;
+    const returnFocus = drawerReturnFocus;
+    const writerContext = drawerWriterContext;
+    drawer.hidden = true;
+    drawerBody.replaceChildren();
+    drawerMode = null;
+    updateDrawerTriggerState();
+    replacingImage = null;
+    patternAssetTarget = null;
+    resetPatternEditorState?.();
+    clearEditorialStandardTargets?.();
+    clearInspectedPackage?.();
+    drawerReturnFocus = null;
+    drawerWriterContext = null;
+    drawerReviewAction = null;
+    drawerReviewBack.hidden = true;
+    updateHistoryButtons();
+    if (wasOpen) returnFocus?.focus?.();
+    if (wasOpen && writerContext && writerEditor?.state.doc === writerContext.document) {
+      writerEditor.view.dispatch(writerEditor.state.tr.setSelection(writerContext.selection));
+      if (writerMount.contains(returnFocus)) writerEditor.view.focus();
+    }
+  };
+
+  const centerCatalogForRelatedLinks = () => {
+    const rows = Array.isArray(centerFolderContext?.catalog?.articles)
+      ? centerFolderContext.catalog.articles
+      : [];
+    return {
+      articles: rows.map((row) => {
+        if (!row || typeof row !== "object") return row;
+        const id = typeof row.id === "string" ? row.id : "";
+        const title = String(
+          row.title
+          || (id && pendingCenterArticles.get(id)?.title)
+          || (id && articleConfigs[id]?.title)
+          || "",
+        ).trim();
+        return title && title !== row.title ? { ...row, title } : row;
+      }),
+    };
+  };
+
+  const compileCurrentArticlePackage = (documentJSON = undefined, immutableBaseline = undefined) => {
+    const config = articleConfigs[currentDocumentId];
+    const baseline = immutableBaseline ?? readRevisionSnapshot(currentDocumentId, "baseline");
+    return compileArticlePackage({
+      documentId: currentDocumentId,
+      entryMode: templateDocument(currentDocumentId) ? "template" : currentDocumentId,
+      title: currentTitle,
+      breadcrumb: config.breadcrumb,
+      kicker: config.kicker,
+      meta: config.meta,
+      editorJSON: documentJSON === undefined ? writerDocumentJSON() : documentJSON,
+      source: config.source,
+      protectedSourceBaseline: baseline.record,
+    });
+  };
+
+
+  const {
+    showRelatedLinkFinder,
+    insertRelatedLink,
+  } = createRelatedLinksDrawer({
+    drawerBody,
+    openDrawer,
+    getDrawerMode: () => drawerMode,
+    getWriterEditor: () => writerEditor,
+    getDocument: () => writerDocumentJSON(),
+    getCurrentArticle: () => {
+      const config = articleConfigs[currentDocumentId];
+      return {
+        id: config.articleId || currentDocumentId,
+        path: config.canonicalPath,
+        title: currentTitle,
+        category: config.category,
+      };
+    },
+    getCurrentDocumentId: () => currentDocumentId,
+    getGuides: () => (isCenterArticleId(currentDocumentId) ? [] : guides),
+    getBridge: () => relatedLinkBridgeForDocument({
+      centerArticle: isCenterArticleId(currentDocumentId),
+      catalog: centerCatalogForRelatedLinks(),
+      sampleBridge: relatedArticlesBridge,
+    }),
+    appRoute,
+    showToast,
+  });
+
+  const {
+    clearInspectedPackage,
+    showExportPackage,
+    downloadArticlePackage,
+    prepareImageHandoff,
+    downloadLocalReceipt,
+    prepareReviewFileControl,
+  } = createExportController({
+    drawerBody,
+    reviewDialog,
+    openDrawer,
+    showIssuesDrawer: () => showIssuesDrawer(),
+    flushIssues: () => flushIssues(),
+    articleHealthReport: () => articleHealthReport(),
+    assetHealthReport: () => assetHealthReport(),
+    revisionComparison: () => revisionComparison(),
+    compileCurrentArticlePackage: () => compileCurrentArticlePackage(),
+    getDocument: () => writerDocumentJSON(),
+    getTitle: () => currentTitle,
+    getDocumentId: () => currentDocumentId,
+    getArticleConfig: () => articleConfigs[currentDocumentId],
+    getAssets: () => assets,
+    getAssetCatalog: () => assetCatalog,
+    getOpenCommentCount: () => openCommentCount(),
+    getWorkflow: () => workflow,
+    getPreviewBuildState: () => previewBuildState(),
+    isHealthReportDirty: () => healthReportDirty,
+    clipboardWrite: (text) => clipboardWrite(text),
+    showToast,
+    sourceRevision: __SOURCE_REVISION__,
+    catalogDigest: __CATALOG_DIGEST__,
+    toolbarPngBase64: __TOOLBAR_PNG__,
+  });
+
+  const { showStoryblokExport } = createStoryblokDrawer({
+    drawerBody,
+    openDrawer,
+    getDocument: () => writerDocumentJSON(),
+    getTitle: () => currentTitle,
+    getDocumentId: () => currentDocumentId,
+    getAssets: () => assets,
+    downloadBlob,
+    importStoryblokJSON: (rawText) => importDraftFromText(rawText, "pasted-storyblok.json"),
+    triggerFileImport: () => articlesImportInput?.click(),
+    showToast,
+  });
+
+  const openCommentCount = () => workflow.comments.filter((comment) => comment.status === "open").length;
+
+  if (reviewDialog?.querySelector("[data-review-ready-note]")) {
+    const publishableRow = document.createElement("p");
+    publishableRow.className = "review-dialog__ready-note";
+    publishableRow.dataset.reviewPublishable = "";
+    publishableRow.hidden = true;
+    const publishableLabel = document.createElement("label");
+    const publishableInput = document.createElement("input");
+    publishableInput.type = "checkbox";
+    publishableInput.dataset.reviewPublishableInput = "";
+    publishableLabel.append(publishableInput, document.createTextNode(" Publishable for the public site"));
+    publishableRow.append(
+      publishableLabel,
+      document.createTextNode(" Saves with the center article and does not mark this draft ready for review."),
+    );
+    const markCenterPublishable = (checked) => {
+      if (!isCenterArticleId(currentDocumentId)) return;
+      notePublishable(currentDocumentId, checked === true);
+      updateReviewUI();
+    };
+    publishableInput.addEventListener("change", () => {
+      markCenterPublishable(publishableInput.checked);
+    });
+    reviewDialog.querySelector("[data-review-ready-note]").before(publishableRow);
+  }
+
+  const updateReviewUI = (health = healthReportMemo?.value) => {
+    const counted = (count, noun, plural = `${noun}s`) => `${count} ${count === 1 ? noun : plural}`;
+    const comments = openCommentCount();
+    const truth = projectReviewTruth({ articleHealth: health, openComments: comments });
+    const decisions = workflow.activity.filter((entry) => entry.kind === "decision").length;
+    reviewButton.textContent = "Review";
+    reviewButton.dataset.status = workflow.reviewStatus;
+    reviewButton.dataset.attention = String(truth.attention_count);
+    const reviewName = health ? reviewAttentionLabel(truth) : "Review article · checks pending";
+    reviewButton.title = reviewName;
+    reviewButton.setAttribute("aria-label", reviewName);
+    if (reviewDialog) {
+      reviewDialog.querySelector("[data-review-issues]").textContent = !health ? "Checking" : reviewFindingsLabel(truth);
+      const secondary = reviewDialog.querySelector("[data-review-health-secondary]");
+      secondary.textContent = !health ? "Article health is checking this draft." : !truth.health_available ? "Article health unavailable; handoff blocked." : "Blockers, warnings, and suggestions";
+      reviewDialog.querySelector("[data-review-comments]").textContent = workflow.suggestion.status === "open"
+        ? `${counted(comments, "open comment")} · Example suggestion`
+        : counted(comments, "open comment");
+      reviewDialog.querySelector("[data-review-activity]").textContent = counted(workflow.activity.length, "activity entry", "activity entries");
+      const readyTime = workflow.reviewStatus === "ready" && workflow.readyMarkedAt
+        ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(workflow.readyMarkedAt))
+        : null;
+      const readyLine = workflow.reviewStatus === "ready"
+        ? `Marked ready at ${readyTime || "time unavailable"} — this clears when you edit again`
+        : `Records in this browser that you think the draft is ready for review, with ${counted(comments, "open comment")} and ${counted(decisions, "decision note")}. It sends, assigns and publishes nothing, and clears on the next edit.`;
+      reviewDialog.querySelector("[data-review-ready-note]").textContent = readyLine;
+      const readyMark = document.querySelector("[data-review-ready-mark]");
+      if (readyMark) {
+        readyMark.hidden = workflow.reviewStatus !== "ready";
+        readyMark.dataset.state = workflow.reviewStatus === "ready" ? "ready" : "draft";
+        readyMark.textContent = workflow.reviewStatus === "ready" ? readyLine : "";
+      }
+      reviewDialog.querySelector("[data-review-save-state]").textContent = saveState.textContent;
+      updateSaveClock();
+      reviewDialog.querySelector("[data-review-revision-reference]").textContent = revisionReferenceLabel();
+      const markReady = reviewDialog.querySelector('[data-action="mark-ready"]');
+      const alreadyReady = workflow.reviewStatus === "ready";
+      markReady.textContent = alreadyReady ? "Marked ready" : "Ready for review";
+      markReady.disabled = alreadyReady;
+      markReady.dataset.status = alreadyReady ? "ready" : "draft";
+      const publishableRow = reviewDialog.querySelector("[data-review-publishable]");
+      if (publishableRow) {
+        const centerArticle = isCenterArticleId(currentDocumentId);
+        publishableRow.hidden = !centerArticle;
+        const input = publishableRow.querySelector("[data-review-publishable-input]");
+        if (input) input.checked = centerArticle && notedPublishable(currentDocumentId) === true;
+      }
+    }
+  };
+
+  const {
+    cancelCommentComposer,
+    renderCommentsDrawer,
+    openCommentsDrawer,
+    addComment,
+    setCommentStatus,
+    applySuggestion,
+    renderActivityDrawer,
+    openActivityDrawer,
+    addActivityDecision,
+    copyActivityContext,
+  } = createCollaborationDrawers({
+    drawerBody,
+    openDrawer,
+    getDrawerMode: () => drawerMode,
+    getWorkflow: () => workflow,
+    getOpenCommentCount: () => openCommentCount(),
+    getWriterEditor: () => writerEditor,
+    getWriterCommentContext: () => writerCommentContext(),
+    nextCommentId: () => `comment-${commentCounter++}`,
+    noteWorkflowEdit: () => noteWorkflowEdit(),
+    recordActivity: (entry) => recordActivity(entry),
+    pushHistory: (opts) => pushHistory(opts),
+    updateReviewUI: () => updateReviewUI(),
+    flushIssues: () => flushIssues(),
+    getArticleDisplayTitle: () => normalizeArticleTitle(currentTitle) || articleConfigs[currentDocumentId].titlePlaceholder,
+    clipboardWrite: (text) => clipboardWrite(text),
+    showToast,
+  });
+
+  const restoreReviewReturn = (action) => {
+    if (!action) return;
+    drawerReviewAction = action;
+    drawerReviewBack.hidden = false;
+    drawerReturnFocus = reviewButton;
+  };
+
+  const {
+    clearEditorialStandardTargets,
+    getKeyTakeawaysTarget,
+    clearKeyTakeawaysTarget,
+    writerContentInsertPosition,
+    renderArticleHealth,
+    showIssuesDrawer,
+    returnToWritingStandards,
+    applyQuestionHeading,
+    offerQuestionHeading,
+    offerKeyTakeaways,
+    renderRevisionCompare,
+    showRevisionCompare,
+  } = createReviewDrawers({
+    drawerBody,
+    reviewDialog,
+    reviewButton,
+    writerTitle,
+    openDrawer,
+    closeDrawer,
+    getWriterEditor: () => writerEditor,
+    getCurrentSurface: () => currentSurface,
+    setSurface: (surface, opts) => setSurface(surface, opts),
+    getCurrentDocumentId: () => currentDocumentId,
+    isTitleRenameActive: () => titleRenameActive,
+    toggleTitleRename: () => toggleTitleRename(),
+    getDrawerReviewAction: () => drawerReviewAction,
+    restoreReviewReturn,
+    getDrawerReturnFocus: () => drawerReturnFocus,
+    setDrawerReturnFocus: (node) => { drawerReturnFocus = node; },
+    articleHealthReport: () => articleHealthReport(),
+    invalidateHealthReport: () => {
+      healthPackageMemo = null;
+      healthReportDirty = true;
+    },
+    flushIssues: () => flushIssues(),
+    updateIssues: () => updateIssues(),
+    showPatternEditor: (...args) => showPatternEditor(...args),
+    readRevisionSnapshot: (docId, selection) => readRevisionSnapshot(docId, selection),
+    revisionComparison: (selection) => revisionComparison(selection),
+    revisionReferenceLabel: (selection) => revisionReferenceLabel(selection),
+    getRevisionBaselineSelection: () => revisionBaselineSelection,
+    setRevisionBaselineSelection: (value) => { revisionBaselineSelection = value; },
+    showToast,
+  });
+
+  const openReviewDialog = () => {
+    flushAutoSave();
+    updateIssues();
+    updateReviewUI();
+    reviewDialog.showModal();
+    void prepareReviewFileControl();
+    reviewButton.setAttribute("aria-expanded", "true");
+  };
+
+  const openReviewDestination = (action, open) => {
+    const fromReview = reviewDialog.open;
+    if (fromReview) {
+      reviewDialog.close();
+      reviewButton.setAttribute("aria-expanded", "false");
+    }
+    open();
+    if (fromReview) {
+      drawerReviewAction = action;
+      drawerReviewBack.hidden = false;
+      drawerReturnFocus = reviewButton;
+    }
+  };
+
+  const markReadyLocally = () => {
+    const health = flushIssues();
+    if (health.status === "unavailable" || health.summary.review_readiness.gate !== "clear") {
+      openReviewDestination("mark-ready", showIssuesDrawer);
+      showToast(health.status === "unavailable" ? "Draft not marked ready: Article health could not run." : `Draft not marked ready: ${health.summary.blocker} blocker${health.summary.blocker === 1 ? "" : "s"} must be fixed.`);
+      return;
+    }
+    if (workflow.reviewStatus === "ready") {
+      reviewDialog.close();
+      showToast("This draft is already ready for review");
+      return;
+    }
+    noteWorkflowEdit();
+    workflow.reviewStatus = "ready";
+    workflow.readyMarkedAt = new Date().toISOString();
+    recordActivity({
+      kind: "status",
+      title: "Marked ready for review",
+      body: `${openCommentCount()} open comments · ${workflow.activity.filter((entry) => entry.kind === "decision").length} decision notes`,
+    });
+    pushHistory({ preserveReview: true });
+    reviewDialog.close();
+    updateReviewUI();
+    showToast("Ready for review");
+  };
+
+  const readDraftDocumentForDuplicate = (sourceId) => {
+    if (sourceId === currentDocumentId) {
+      return {
+        title: currentTitle,
+        document: persistableWriterDocumentJSON(writerDocumentJSON()),
+      };
+    }
+    const cached = documentStates.get(sourceId);
+    if (cached?.writerContent) {
+      return {
+        title: cached.title || articleConfigs[sourceId]?.title || "",
+        document: persistableWriterDocumentJSON(cached.writerContent),
+      };
+    }
+    let storedDoc = null;
+    let storedTitle = articleConfigs[sourceId]?.title || "";
+    try {
+      const rawDoc = demoStorage?.getItem(writerStorageKey(sourceId));
+      if (rawDoc) storedDoc = readStoredWriterDocument(sourceId, rawDoc);
+      const rawTitle = demoStorage?.getItem(titleStorageKey(sourceId));
+      if (rawTitle !== null && rawTitle !== undefined) storedTitle = rawTitle;
+    } catch {
+      storedDoc = null;
+    }
+    return {
+      title: storedTitle,
+      document: storedDoc ? persistableWriterDocumentJSON(storedDoc) : null,
+    };
+  };
+
+  const storeCustomDraft = (entry) => {
+    const { dropped = [] } = upsertCustomDraftEntry(draftSummaryStorage, entry, demoStorage, {
+      keepIds: [currentDocumentId],
+    });
+    for (const item of dropped) {
+      delete articleConfigs[item.id];
+      documentStates.delete(item.id);
+      savedTimes.delete(item.id);
+    }
+    if (dropped.length) refreshCustomDraftsUI();
+    return dropped;
+  };
+
+  const createNewCustomDraft = async ({ title = "", documentJSON = null, announce = true } = {}) => {
+    const entry = createCustomDraftEntry(readDraftLibrary(draftSummaryStorage), { title });
+    registerCustomDraftConfig(entry);
+    const dropped = storeCustomDraft(entry);
+    await switchDocument(entry.id, { hydrateWriter: true, forceFreshState: true });
+    if (title) {
+      currentTitle = entry.title;
+      writerTitle.textContent = currentTitle;
+      articleTitle.textContent = currentTitle;
+      updateArticleChrome(entry.id, currentTitle);
+    }
+    if (documentJSON) {
+      const hydrated = await hydrateLocalWriterDocument(documentJSON);
+      mountWriter(hydrated);
+      noteContentEdit();
+    }
+    invalidateRevisionBaselineCache(entry.id);
+    markDraft();
+    updateWriterToolbar();
+    updateWriterStats();
+    updatePreviewStaleness();
+    updateIssues();
+    saveLocal({ announce: false });
+    captureDocumentState();
+    if (articlesDialog?.open) articlesDialog.close();
+    if (announce) {
+      const created = entry.title ? `Created draft "${entry.title}".` : "Created a new blank draft.";
+      showToast(`${created}${draftLimitNotice(dropped)}`);
+    }
+    return { id: entry.id, dropped };
+  };
+
+  const duplicateDraft = async (sourceId = currentDocumentId) => {
+    const source = readDraftDocumentForDuplicate(sourceId);
+    const baseTitle = String(source.title || "").trim() || "Untitled article";
+    const copyTitle = `${baseTitle} (copy)`.slice(0, 240);
+    const { dropped } = await createNewCustomDraft({
+      title: copyTitle,
+      documentJSON: source.document,
+      announce: false,
+    });
+    showToast(`Duplicated "${baseTitle}" into a new draft.${draftLimitNotice(dropped)}`);
+  };
+
+  const deleteCustomDraft = async (id) => {
+    if (!isCustomDraftId(id)) return;
+    const label = articleConfigs[id]?.title || "Untitled article";
+    if (!window.confirm(`Delete saved draft "${label}" from this browser?`)) return;
+    deleteCustomDraftEntry(draftSummaryStorage, demoStorage, id);
+    delete articleConfigs[id];
+    documentStates.delete(id);
+    savedTimes.delete(id);
+    if (currentDocumentId === id) {
+      await switchDocument("existing", { hydrateWriter: true, closeArticles: false });
+    }
+    refreshCustomDraftsUI();
+    showToast(`Deleted "${label}".`);
+  };
+
+  const refreshCustomDraftsUI = () => {
+    const drafts = readDraftLibrary(draftSummaryStorage);
+    drafts.forEach((entry) => {
+      if (!articleConfigs[entry.id]) registerCustomDraftConfig(entry);
+    });
+    renderCustomDraftsSection({
+      container: customDraftsContainer,
+      drafts,
+      currentDocumentId,
+      onOpen: (id) => switchDocument(id, { hydrateWriter: true }),
+      onDuplicate: (id) => { void duplicateDraft(id); },
+      onDelete: (id) => { void deleteCustomDraft(id); },
+      onAddToCenter: (id) => { void addScratchDraftToCenterFromLibrary(id); },
+    });
+  };
+
+  const openArticlesDialog = () => {
+    flushAutoSave();
+    updateSaveState();
+    captureDocumentState();
+    refreshCustomDraftsUI();
+    if (articlesResetConfirmation) articlesResetConfirmation.hidden = true;
+    if (articlesImportFeedback) {
+      articlesImportFeedback.hidden = true;
+      articlesImportFeedback.textContent = "";
+    }
+    articlesDialog.showModal();
+  };
+
+  const hasStoredDraftFor = (documentId) => {
+    if (documentId === currentDocumentId && (hasSavedDraft || writerHasSavedDraft || hasSavedTitle)) return true;
+    const cached = documentStates.get(documentId);
+    if (cached && (cached.hasSavedDraft || cached.writerHasSavedDraft || cached.hasSavedTitle)) return true;
+    if (!demoStorage) return false;
+    try {
+      return Boolean(
+        demoStorage.getItem(writerStorageKey(documentId))
+        || demoStorage.getItem(storageKey(documentId))
+        || demoStorage.getItem(titleStorageKey(documentId)) !== null,
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const showImportError = (message) => {
+    if (articlesImportFeedback) {
+      articlesImportFeedback.textContent = message;
+      articlesImportFeedback.hidden = false;
+    }
+    showToast(message);
+  };
+
+  const importDraftFromText = async (rawText, filename = "draft.json") => {
+    const parsed = parseImportedDraftFile(rawText, {
+      filename,
+      storyblokMapping: readStoryblokMapping(),
+    });
+    if (!parsed.ok) {
+      showImportError(parsed.error);
+      return { ok: false, error: parsed.error };
+    }
+    if (writerEditor) {
+      try {
+        writerEditor.schema.nodeFromJSON(backfillWriterDefinitionReceipts(parsed.document)).check();
+      } catch (error) {
+        const message = `This draft uses content not supported by Writer (${error?.message || "invalid document schema"}).`;
+        showImportError(message);
+        return { ok: false, error: message };
+      }
+    }
+    const placementInput = {
+      parsed,
+      filename,
+      storage: draftSummaryStorage,
+      demoStorage,
+      hasStoredDraft: (id) => hasStoredDraftFor(id),
+      labelFor: (id) => articleConfigs[id]?.title || "Blank article",
+      keepIds: [currentDocumentId],
+    };
+    let placed = placeImportedDraft({ ...placementInput, confirmed: false });
+    if (!placed.ok) {
+      showImportError(placed.error);
+      return { ok: false, error: placed.error };
+    }
+    if (placed.needsConfirm && !window.confirm(placed.confirmMessage)) {
+      return { ok: false, cancelled: true };
+    }
+    if (!placed.committed) {
+      placed = placeImportedDraft({ ...placementInput, confirmed: true });
+      if (!placed.ok) {
+        showImportError(placed.error);
+        return { ok: false, error: placed.error };
+      }
+    }
+    if (placed.placement === "center") registerCenterArticleConfig(placed.entry);
+    if (placed.placement === "scratch" && placed.entry) {
+      registerCustomDraftConfig(placed.entry);
+      for (const item of placed.dropped || []) {
+        delete articleConfigs[item.id];
+        documentStates.delete(item.id);
+        savedTimes.delete(item.id);
+      }
+      if (placed.dropped?.length) refreshCustomDraftsUI();
+    }
+    const targetDocumentId = placed.documentId;
+    parsed.droppedDraftNotice = draftLimitNotice(placed.dropped || []);
+    await switchDocument(targetDocumentId, {
+      hydrateWriter: true,
+      forceFreshState: placed.placement !== "starter",
+    });
+    if (parsed.title) {
+      currentTitle = parsed.title;
+      writerTitle.textContent = currentTitle;
+      articleTitle.textContent = currentTitle;
+      updateArticleChrome(targetDocumentId, currentTitle);
+    }
+    const hydratedImportedDoc = await hydrateLocalWriterDocument(parsed.document);
+    mountWriter(hydratedImportedDoc);
+    if (parsed.reviewNotes) {
+      workflow = normalizeWorkflow(browserWorkflowFromReviewImport(parsed, workflow));
+      commentCounter = workflow.comments.reduce((highest, comment) => {
+        const match = String(comment.id || "").match(/^comment-(\d+)$/u);
+        return match ? Math.max(highest, Number(match[1]) + 1) : highest;
+      }, 1);
+      activityCounter = workflow.activity.reduce((highest, entry) => {
+        const match = String(entry.id || "").match(/^activity-(\d+)$/u);
+        return match ? Math.max(highest, Number(match[1]) + 1) : highest;
+      }, 1);
+      noteWorkflowEdit();
+    }
+    noteContentEdit();
+    invalidateRevisionBaselineCache(targetDocumentId);
+    markDraft();
+    if (isCenterArticleId(targetDocumentId) && Object.hasOwn(parsed, "publishable")) {
+      notePublishable(targetDocumentId, parsed.publishable);
+    }
+    updateReviewUI();
+    updateWriterToolbar();
+    updateWriterStats();
+    updatePreviewStaleness();
+    updateIssues();
+    pushHistory();
+    saveLocal({ announce: false });
+    captureDocumentState();
+    closeDrawer();
+    if (articlesDialog?.open) articlesDialog.close();
+    const importedNotice = parsed.sourceFormat === "storyblok-story"
+      ? `Imported Storyblok story "${parsed.title || filename}" into My drafts.`
+      : parsed.sourceFormat === "storyblok-richtext"
+        ? `Imported Storyblok Richtext "${filename}" into My drafts.`
+        : parsed.sourceFormat === "markdown"
+          ? `Imported Markdown "${parsed.title || filename}" into My drafts.`
+          : `Imported "${parsed.title || filename}" into this browser.`;
+    showToast(`${importedNotice}${parsed.droppedDraftNotice || ""}`);
+    return { ok: true, documentId: targetDocumentId };
+  };
+
+  const importDraftFromFile = async (file) => {
+    if (!file) return;
+    if (file.size > IMPORTED_DRAFT_MAX_BYTES) {
+      showImportError("This file is larger than 2 MB and cannot be imported.");
+      return;
+    }
+    let rawText = "";
+    try {
+      rawText = await file.text();
+    } catch {
+      showImportError("Could not read that file in this browser.");
+      return;
+    }
+    await importDraftFromText(rawText, file.name);
+  };
+
+  articlesImportInput?.addEventListener("change", () => {
+    const file = articlesImportInput.files?.[0];
+    articlesImportInput.value = "";
+    if (file) void importDraftFromFile(file);
+  });
+
+  const centerArticlesSection = document.createElement("section");
+  centerArticlesSection.className = "my-drafts";
+  centerArticlesSection.dataset.centerArticlesSection = "";
+  centerArticlesSection.hidden = true;
+  const centerArticlesHeading = document.createElement("h3");
+  centerArticlesHeading.textContent = "Help center";
+  const centerArticlesList = document.createElement("div");
+  centerArticlesList.dataset.centerArticles = "";
+  centerArticlesSection.append(centerArticlesHeading, centerArticlesList);
+  document.querySelector("[data-custom-drafts-section]")?.after(centerArticlesSection);
+  const pendingCenterArticles = new Map();
+  const centerImageStore = { get: (hash) => getWriterLocalImageBytes(hash) };
+  const centerFolderInput = document.createElement("input");
+  centerFolderInput.type = "file";
+  centerFolderInput.hidden = true;
+  centerFolderInput.multiple = true;
+  centerFolderInput.webkitdirectory = true;
+  const centerReviewCheckInput = document.createElement("input");
+  centerReviewCheckInput.type = "file";
+  centerReviewCheckInput.hidden = true;
+  centerReviewCheckInput.accept = ".json,application/json";
+  const centerCatalogCheckInput = document.createElement("input");
+  centerCatalogCheckInput.type = "file";
+  centerCatalogCheckInput.hidden = true;
+  centerCatalogCheckInput.accept = ".json,application/json";
+
+  const centerSkipText = (item) => {
+    const reason = {
+      "id-mismatch": "id does not match its review file",
+      "missing-review-file": "no review file",
+      "duplicate-path": "same path as another row",
+      "review-not-in-catalog": "review file is not in the catalog",
+      "unreadable-review": "review file could not be read",
+    }[item.reason] || item.reason;
+    return `${item.id} (${reason})`;
+  };
+
+  const browserCenterCopy = (id) => {
+    if (!isCenterArticleId(id)) return null;
+    if (id === currentDocumentId && writerEditor) {
+      const document = writerDocumentJSON();
+      if (!document) return null;
+      return {
+        id,
+        title: currentTitle,
+        document: persistableWriterDocumentJSON(document),
+        notes: { comments: workflow.comments, activity: workflow.activity },
+        publishable: notedPublishable(id),
+      };
+    }
+    try {
+      const serialized = demoStorage?.getItem(writerStorageKey(id));
+      if (!serialized) return null;
+      const workflowText = demoStorage?.getItem(workflowStorageKey(id));
+      return {
+        id,
+        title: demoStorage?.getItem(titleStorageKey(id)) || "",
+        document: JSON.parse(serialized),
+        notes: workflowText ? JSON.parse(workflowText) : null,
+        publishable: notedPublishable(id),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const notePublishable = (id, publishable) => {
+    if (publishable === true || publishable === false) centerPublishableMarks.set(id, publishable);
+    else centerPublishableMarks.delete(id);
+    const previous = centerFolderSessions.get(id);
+    if (!previous) return;
+    centerFolderSessions.set(id, { ...previous, publishable });
+  };
+  const notedPublishable = (id, session = centerFolderSessions.get(id)) => (
+    centerPublishableMarks.has(id) ? centerPublishableMarks.get(id) : session?.publishable
+  );
+
+  const rememberCenterSession = (article) => {
+    const previous = centerFolderSessions.get(article.id) || {};
+    const publishable = Object.hasOwn(article, "publishable") ? article.publishable : previous.publishable;
+    notePublishable(article.id, publishable);
+    centerFolderSessions.set(article.id, {
+      reviewHash: article.reviewHash || previous.reviewHash,
+      catalogRowHash: article.catalogRowHash || previous.catalogRowHash,
+      catalogRow: article.catalogRow || previous.catalogRow,
+      publishable,
+    });
+  };
+
+  const applyCenterArticle = async (article) => {
+    if (!article?.id || !isCenterArticleId(article.id)) {
+      showToast("That center article was not loaded.");
+      return false;
+    }
+    if (article.document && writerEditor) {
+      try {
+        writerEditor.schema.nodeFromJSON(backfillWriterDefinitionReceipts(article.document)).check();
+      } catch (error) {
+        showImportError(`This center article uses content not supported by Writer (${error?.message || "invalid document"}).`);
+        return false;
+      }
+    }
+    upsertCenterArticle(draftSummaryStorage, {
+      id: article.id,
+      title: article.title || "",
+      updatedAt: article.catalogRow?.updated || new Date().toISOString(),
+    });
+    registerCenterArticleConfig({ id: article.id, title: article.title || "" });
+    const config = articleConfigs[article.id];
+    if (config && article.catalogRow) {
+      config.canonicalPath = article.catalogRow.path || "";
+      config.category = article.catalogRow.category || "";
+    }
+    for (const image of article.images || []) {
+      if (!image?.bytes) continue;
+      try {
+        const existing = await getWriterLocalImageBytes(image.contentHash);
+        if (!existing?.bytes) {
+          await putWriterLocalImageBytes({
+            contentHash: image.contentHash,
+            filename: image.filename || "image",
+            contentType: image.contentType || "application/octet-stream",
+            byteLength: image.bytes.byteLength || image.bytes.length || 0,
+            bytes: image.bytes,
+          });
+        }
+      } catch {
+        showToast("A center image could not be stored in this browser.");
+      }
+    }
+    await switchDocument(article.id, { hydrateWriter: true, forceFreshState: true });
+    if (article.title) {
+      currentTitle = article.title;
+      writerTitle.textContent = currentTitle;
+      articleTitle.textContent = currentTitle;
+      updateArticleChrome(article.id, currentTitle);
+    }
+    if (article.document) mountWriter(await hydrateLocalWriterDocument(article.document));
+    if (article.notes) {
+      workflow = normalizeWorkflow(browserWorkflowFromReviewImport({ reviewNotes: article.notes }, workflow));
+      commentCounter = workflow.comments.reduce((highest, comment) => {
+        const match = String(comment.id || "").match(/^comment-(\d+)$/u);
+        return match ? Math.max(highest, Number(match[1]) + 1) : highest;
+      }, 1);
+      activityCounter = workflow.activity.reduce((highest, entry) => {
+        const match = String(entry.id || "").match(/^activity-(\d+)$/u);
+        return match ? Math.max(highest, Number(match[1]) + 1) : highest;
+      }, 1);
+      noteWorkflowEdit();
+      updateReviewUI();
+    }
+    noteContentEdit();
+    invalidateRevisionBaselineCache(article.id);
+    markDraft();
+    updateWriterToolbar();
+    updateWriterStats();
+    updatePreviewStaleness();
+    updateIssues();
+    pushHistory();
+    saveLocal({ announce: false });
+    captureDocumentState();
+    closeDrawer();
+    rememberCenterSession(article);
+    updateReviewUI();
+    if (articlesDialog?.open) articlesDialog.close();
+    return true;
+  };
+
+  const renderCenterChoices = (articles) => {
+    centerArticlesList.replaceChildren();
+    pendingCenterArticles.clear();
+    centerArticlesSection.hidden = articles.length === 0;
+    for (const article of articles) {
+      pendingCenterArticles.set(article.id, article);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "quiet-button";
+      button.textContent = article.needsConfirm
+        ? `${article.title || article.id} (folder differs)`
+        : (article.title || article.id);
+      button.addEventListener("click", () => { void acceptPendingCenterArticle(article.id); });
+      centerArticlesList.append(button);
+    }
+  };
+
+  const acceptPendingCenterArticle = async (id) => {
+    const article = pendingCenterArticles.get(id);
+    if (!article) return;
+    const browserCopy = browserCenterCopy(id);
+    const choice = article.needsConfirm
+      ? (window.confirm(article.confirmMessage) ? "load-folder" : "keep-browser")
+      : undefined;
+    if (choice === "keep-browser") {
+      const resolved = resolveCenterOpen({ article, browserCopy, choice });
+      const applied = await applyCenterArticle({
+        ...resolved,
+        reviewHash: article.reviewHash,
+        catalogRowHash: article.catalogRowHash,
+        catalogRow: article.catalogRow,
+        images: article.images,
+        publishable: notedPublishable(id),
+      });
+      if (!applied) return;
+      showToast("Kept the browser copy.");
+      return;
+    }
+    if (article.document && writerEditor) {
+      try {
+        writerEditor.schema.nodeFromJSON(backfillWriterDefinitionReceipts(article.document)).check();
+      } catch (error) {
+        showImportError(`This center article uses content not supported by Writer (${error?.message || "invalid document"}).`);
+        return;
+      }
+    }
+    const resolved = resolveCenterOpen({
+      article,
+      browserCopy,
+      choice,
+      storage: draftSummaryStorage,
+    });
+    if (resolved.applied !== "folder") {
+      showToast("Kept the browser copy.");
+      return;
+    }
+    const applied = await applyCenterArticle({ ...article, ...resolved });
+    if (!applied) return;
+    const skipped = articlesImportFeedback && !articlesImportFeedback.hidden ? ` ${articlesImportFeedback.textContent}` : "";
+    showToast(`Opened ${resolved.title || id} from the ${centerFolderContext?.folderName || "center"} folder.${skipped}`);
+  };
+
+  const browserCopiesForCenter = () => {
+    const copies = {};
+    const ids = new Set(readCenterLibrary(draftSummaryStorage).map((entry) => entry.id));
+    if (isCenterArticleId(currentDocumentId)) ids.add(currentDocumentId);
+    for (const id of ids) {
+      const copy = browserCenterCopy(id);
+      if (copy) copies[id] = copy;
+    }
+    return copies;
+  };
+
+  const presentCenterFolder = async ({ filesystem, files, folderName, writable }) => {
+    const opened = await openCenterFolder({
+      filesystem,
+      files,
+      browserCopies: browserCopiesForCenter(),
+      imageStore: centerImageStore,
+    });
+    if (!opened.ok) {
+      showImportError(opened.error || "The center folder could not be opened.");
+      return;
+    }
+    centerFolderContext = {
+      filesystem: writable ? filesystem : null,
+      folderName: folderName || "center",
+      catalog: opened.catalog,
+    };
+    renderCenterChoices(opened.articles);
+    const skipMessage = opened.skipped.length
+      ? `Skipped ${opened.skipped.map(centerSkipText).join("; ")}.`
+      : "";
+    if (skipMessage && articlesImportFeedback) {
+      articlesImportFeedback.hidden = false;
+      articlesImportFeedback.textContent = skipMessage;
+    }
+    if (opened.articles.length === 1) await acceptPendingCenterArticle(opened.articles[0].id);
+    else if (opened.articles.length > 1) showToast("Choose a center article.");
+    else showToast(skipMessage || "The center folder has no article to open.");
+  };
+
+  const openCenterFolderFromEditor = async () => {
+    if (typeof window.showDirectoryPicker === "function") {
+      try {
+        const handle = await window.showDirectoryPicker({ mode: "readwrite", id: "minimus-folio-center" });
+        await presentCenterFolder({
+          filesystem: createFileSystemAccessPort(handle),
+          folderName: handle.name || "center",
+          writable: true,
+        });
+      } catch (error) {
+        if (error?.name === "AbortError") return;
+        showToast("The center folder could not be opened.");
+      }
+      return;
+    }
+    centerFolderInput.click();
+  };
+
+  centerFolderInput.addEventListener("change", async () => {
+    const picked = [...(centerFolderInput.files || [])];
+    centerFolderInput.value = "";
+    if (!picked.length) return;
+    const files = [];
+    for (const file of picked) {
+      const parts = String(file.webkitRelativePath || file.name).split("/").filter(Boolean);
+      const path = file.webkitRelativePath && parts.length > 1 ? parts.slice(1).join("/") : parts.join("/");
+      if (!path) continue;
+      files.push({ path, bytes: new Uint8Array(await file.arrayBuffer()) });
+    }
+    await presentCenterFolder({
+      files,
+      folderName: picked[0]?.webkitRelativePath?.split("/")[0] || "center",
+      writable: false,
+    });
+  });
+
+  const currentCenterSaveInput = async () => {
+    const session = centerFolderSessions.get(currentDocumentId);
+    if (!session || !isCenterArticleId(currentDocumentId) || !writerEditor) return null;
+    const document = persistableWriterDocumentJSON(writerDocumentJSON());
+    const images = [];
+    for (const hash of centerDocumentImageHashes(document)) {
+      let record = null;
+      try {
+        record = await getWriterLocalImageBytes(hash);
+      } catch {
+        record = null;
+      }
+      if (!record?.bytes) return { missingImage: true };
+      images.push({
+        contentHash: hash,
+        bytes: record.bytes,
+        contentType: record.contentType,
+        filename: record.filename,
+      });
+    }
+    return {
+      session,
+      input: {
+        id: currentDocumentId,
+        title: currentTitle,
+        document,
+        notes: { comments: workflow.comments, activity: workflow.activity },
+        images,
+        publishable: notedPublishable(currentDocumentId, session),
+        now: new Date().toISOString(),
+      },
+    };
+  };
+
+  const reviewNotesForDraft = (id) => {
+    const pick = (value) => ({
+      comments: Array.isArray(value?.comments) ? value.comments : [],
+      activity: Array.isArray(value?.activity) ? value.activity : [],
+    });
+    if (id === currentDocumentId) return pick(workflow);
+    const cached = documentStates.get(id)?.workflow;
+    if (cached) return pick(cached);
+    try {
+      const raw = demoStorage?.getItem(workflowStorageKey(id));
+      if (!raw) return pick(null);
+      return pick(normalizeWorkflow(JSON.parse(raw)));
+    } catch {
+      return pick(null);
+    }
+  };
+
+  const addScratchDraftToCenterFromLibrary = async (scratchId) => {
+    if (!isCustomDraftId(scratchId)) return;
+    if (!centerFolderContext?.filesystem) {
+      showImportError("Open the center folder before adding a draft to it.");
+      return;
+    }
+    flushAutoSave();
+    captureDocumentState();
+    const source = readDraftDocumentForDuplicate(scratchId);
+    if (!source.document) {
+      showImportError("This draft has no article to add.");
+      return;
+    }
+    const images = [];
+    for (const hash of centerDocumentImageHashes(source.document)) {
+      let record = null;
+      try {
+        record = await getWriterLocalImageBytes(hash);
+      } catch {
+        record = null;
+      }
+      if (!record?.bytes) {
+        showImportError("An image in this draft is missing from this browser, so the folder was not changed.");
+        return;
+      }
+      images.push({
+        contentHash: hash,
+        bytes: record.bytes,
+        contentType: record.contentType,
+        filename: record.filename,
+      });
+    }
+    const id = window.prompt("Center id. Use lowercase letters, numbers, and hyphens.");
+    if (id === null) return;
+    const path = window.prompt("Path for this article. Start with / and keep it unique in the center.");
+    if (path === null) return;
+    const category = window.prompt("Category for this article.");
+    if (category === null) return;
+    const notes = reviewNotesForDraft(scratchId);
+    const hasNotes = notes.comments.length > 0 || notes.activity.length > 0;
+    let result;
+    try {
+      result = await addScratchDraftToCenter({
+        filesystem: centerFolderContext.filesystem,
+        imageStore: centerImageStore,
+        scratchId,
+        id,
+        path,
+        category,
+        title: source.title,
+        document: source.document,
+        notes: hasNotes ? notes : undefined,
+        images,
+        now: new Date().toISOString(),
+      });
+    } catch {
+      showImportError("This draft was not added to the center.");
+      return;
+    }
+    if (!result?.ok || !result.wrote || !result.openId) {
+      showImportError(result?.error || "This draft was not added to the center.");
+      return;
+    }
+    if (result.catalogRow) {
+      const articles = Array.isArray(centerFolderContext.catalog?.articles)
+        ? centerFolderContext.catalog.articles.filter((row) => row && row.id !== result.catalogRow.id)
+        : [];
+      articles.push(result.catalogRow);
+      centerFolderContext = {
+        ...centerFolderContext,
+        catalog: {
+          ...(centerFolderContext.catalog || { version: 1 }),
+          articles,
+        },
+      };
+    }
+    const applied = await applyCenterArticle({
+      id: result.openId,
+      title: source.title,
+      document: source.document,
+      notes: hasNotes ? notes : undefined,
+      images,
+      catalogRow: result.catalogRow,
+      reviewHash: result.reviewHash,
+      catalogRowHash: result.catalogRowHash,
+    });
+    refreshCustomDraftsUI();
+    if (!applied) return;
+    showToast(`Added "${source.title || result.openId}" to the center. The earlier draft is still in My drafts.`);
+  };
+
+  const saveCenterArticleFromEditor = async () => {
+    try {
+      const prepared = await currentCenterSaveInput();
+      if (!prepared) {
+        showToast("Open this article from the center folder before saving it.");
+        return;
+      }
+      if (prepared.missingImage) {
+        showToast("A center image is missing from this browser, so the folder was not changed.");
+        return;
+      }
+      const { session, input } = prepared;
+      if (centerFolderContext?.filesystem) {
+        const saveInput = {
+          ...input,
+          filesystem: centerFolderContext.filesystem,
+          imageStore: centerImageStore,
+          expectedReviewHash: session.reviewHash,
+          expectedCatalogRowHash: session.catalogRowHash,
+          catalogRow: session.catalogRow,
+        };
+        let result = await saveCenterArticle(saveInput);
+        if (result.choices) {
+          const keep = window.confirm("The center folder changed after it was opened. OK keeps this browser copy and writes it over the folder. Cancel loads the folder copy and drops unsaved edits.");
+          result = await saveCenterArticle({ ...saveInput, choice: keep ? "keep-browser" : "load-folder" });
+        }
+        if (result.applied === "folder" && !result.wrote) {
+          await applyCenterArticle(result);
+          showToast("Loaded the folder copy. Unsaved browser edits were dropped.");
+          return;
+        }
+        if (!result.ok || !result.wrote) {
+          showToast(result.error || "The center article was not saved.");
+          return;
+        }
+        rememberCenterSession({
+          id: currentDocumentId,
+          reviewHash: result.reviewHash,
+          catalogRowHash: result.catalogRowHash,
+          catalogRow: result.catalogRow,
+          publishable: session.publishable,
+        });
+        showToast(`Saved ${currentTitle || currentDocumentId} to the ${centerFolderContext.folderName} folder.`);
+        return;
+      }
+
+      const picked = centerReviewCheckInput.files?.[0];
+      const pickedReviewBytes = picked ? new Uint8Array(await picked.arrayBuffer()) : null;
+      if (picked) centerReviewCheckInput.value = "";
+      const pickedCatalog = centerCatalogCheckInput.files?.[0];
+      const pickedCatalogBytes = pickedCatalog ? new Uint8Array(await pickedCatalog.arrayBuffer()) : null;
+      if (pickedCatalog) centerCatalogCheckInput.value = "";
+      const downloadInput = {
+        ...input,
+        folderName: centerFolderContext?.folderName || "center",
+        expectedReviewHash: session.reviewHash,
+        pickedReviewBytes,
+        pickedCatalogBytes,
+      };
+      let download = await prepareCenterFolderDownload(downloadInput);
+      if (download.conflict) {
+        const keep = window.confirm("The picked review file differs from the copy last read. OK keeps this browser copy and downloads it. Cancel loads the picked file and drops unsaved edits.");
+        if (!keep) {
+          download = await prepareCenterFolderDownload({ ...downloadInput, choice: "load-folder" });
+          if (!download.ok || (download.id && download.id !== currentDocumentId)) {
+            showToast(download.error || "The picked review file was left unloaded.");
+            return;
+          }
+          await applyCenterArticle({ ...download, id: currentDocumentId });
+          showToast("Loaded the picked review file. Unsaved browser edits were dropped.");
+          return;
+        }
+        download = await prepareCenterFolderDownload({ ...downloadInput, choice: "keep-browser" });
+      }
+      if (!download.ok || !download.files) {
+        showToast(download.error || "The center article could not be prepared.");
+        return;
+      }
+      if (!window.confirm(download.prompt)) return;
+      for (const file of download.files) {
+        const type = file.path.endsWith(".json") ? "application/json" : "application/octet-stream";
+        downloadBlob(new Blob([file.bytes], { type }), file.path.split("/").pop());
+      }
+      showToast(download.prompt);
+    } catch {
+      showToast("The center article could not be saved.");
+    }
+  };
+
+  const articlesFooter = articlesDialog?.querySelector(".entry-dialog__footer");
+  if (articlesFooter) {
+    const openCenterButton = document.createElement("button");
+    openCenterButton.type = "button";
+    openCenterButton.className = "quiet-button";
+    openCenterButton.dataset.action = "open-center-folder";
+    openCenterButton.textContent = "Open center folder";
+    openCenterButton.addEventListener("click", () => { void openCenterFolderFromEditor(); });
+    const saveCenterButton = document.createElement("button");
+    saveCenterButton.type = "button";
+    saveCenterButton.className = "quiet-button";
+    saveCenterButton.dataset.action = "save-center-article";
+    saveCenterButton.textContent = "Save center article";
+    saveCenterButton.addEventListener("click", () => { void saveCenterArticleFromEditor(); });
+    const checkReviewButton = document.createElement("button");
+    checkReviewButton.type = "button";
+    checkReviewButton.className = "quiet-button";
+    checkReviewButton.textContent = "Check review file";
+    checkReviewButton.hidden = typeof window.showDirectoryPicker === "function";
+    checkReviewButton.addEventListener("click", () => centerReviewCheckInput.click());
+    const checkCatalogButton = document.createElement("button");
+    checkCatalogButton.type = "button";
+    checkCatalogButton.className = "quiet-button";
+    checkCatalogButton.textContent = "Check catalog file";
+    checkCatalogButton.hidden = typeof window.showDirectoryPicker === "function";
+    checkCatalogButton.addEventListener("click", () => centerCatalogCheckInput.click());
+    articlesFooter.append(centerFolderInput, centerReviewCheckInput, centerCatalogCheckInput, openCenterButton, saveCenterButton, checkReviewButton, checkCatalogButton);
+  }
+
+  const {
+    showAssetInspector,
+    assetHealthReport,
+    showAssetPicker,
+    showLocalImageAltEditor,
+    showImageLayoutEditor,
+    showImageAdjuster,
+  } = createAssetUI({
+    drawerBody,
+    canvas,
+    writerMount,
+    assetInspector,
+    assetInspectorImage,
+    assetInspectorTitle,
+    assetInspectorUse,
+    assetInspectorMeta,
+    assetInspectorAlt,
+    assetInspectorSourceAlt,
+    assetAltProposal,
+    assetInspectorTags,
+    assetInspectorBoundary,
+    assetInspectorOriginal,
+    openDrawer,
+    closeDrawer,
+    getWriterEditor: () => writerEditor,
+    getDocument: () => writerDocumentJSON(),
+    getAssets: () => assets,
+    assetById,
+    getAssetCatalog: () => assetCatalog,
+    getFallbackAssetSnapshot: () => fallbackAssetSnapshot,
+    getReplacingImage: () => replacingImage,
+    setReplacingImage: (value) => { replacingImage = value; },
+    setPatternAssetTarget: (value) => { patternAssetTarget = value; },
+    setInspectedAssetId: (value) => { inspectedAssetId = value; },
+    currentImagePlacement: (figure) => currentImagePlacement(figure),
+    applyImageLayout: (figure, placement, width) => applyImageLayout(figure, placement, width),
+    selectImage: (figure) => selectImage(figure),
+    updateIssues: () => updateIssues(),
+    showToast,
+  });
+
+  const inlinePatternText = (element) => element?.textContent?.replace(/\s+/g, " ").trim() || "";
+
+  const readInlinePatternDraft = (block) => {
+    const stored = readPatternData(block);
+    const type = block?.dataset.patternType || block?.dataset.pattern || "warning";
+    if (canonicalPatternType(type) === "warning") {
+      return {
+        message: inlinePatternText(block.querySelector('[data-pattern-inline-field="message"]')),
+        data: stored,
+      };
+    }
+    const steps = [...block.querySelectorAll("[data-pattern-step]")].map((step) => ({
+      instruction: inlinePatternText(step.querySelector('[data-pattern-inline-field="step-instruction"]')),
+      assetId: step.dataset.assetId || "",
+    }));
+    const summaryCards = [...block.querySelectorAll("[data-pattern-summary-card]")].map((card) => ({
+      heading: inlinePatternText(card.querySelector('[data-pattern-inline-field="summary-heading"]')),
+      body: inlinePatternText(card.querySelector('[data-pattern-inline-field="summary-body"]')),
+      assetId: card.dataset.assetId || "",
+    }));
+    return {
+      message: "",
+      data: {
+        ...stored,
+        summaryCards: summaryCards.length ? summaryCards : stored.summaryCards || [],
+        summary: Number(block.dataset.patternDefinitionVersion) === 6
+          ? "Show detailed steps"
+          : inlinePatternText(block.querySelector('[data-pattern-inline-field="expand-label"]')),
+        steps: steps.length ? steps : stored.steps || [],
+      },
+    };
+  };
+
+  const updateInlinePattern = (block, transform = (draft) => draft, focusSelector = null) => {
+    if (!block || !writerEditor || !writerMount.contains(block)) return false;
+    const instanceId = block.dataset.instanceId;
+    const patternType = block.dataset.patternType || block.dataset.pattern || "warning";
+    const currentDraft = readInlinePatternDraft(block);
+    const nextDraft = transform(currentDraft);
+    const governedHowToStructure = patternType === "summary-with-steps"
+      && Number(block.dataset.patternDefinitionVersion) === 6
+      && Array.isArray(nextDraft.data?.summaryCards)
+      && nextDraft.data.summaryCards.length === 1
+      && Array.isArray(nextDraft.data?.steps)
+      && nextDraft.data.steps.length >= 2
+      && nextDraft.data.steps.length <= 10;
+    if (!governedHowToStructure &&
+      patternStructureFingerprint(patternType, nextDraft.data || {}) !==
+        patternStructureFingerprint(patternType, currentDraft.data || {})) {
+      showToast("This section pattern is editor-owned. You can edit its text and images.");
+      return false;
+    }
+    // An inline commit must not queue editor.focus(): the user may already be
+    // typing in the next field when that deferred focus runs.
+    let match = null;
+    writerEditor.state.doc.descendants((node, position) => {
+      if (!match && node.type.name === "patternBlock" && node.attrs.instanceId === instanceId) {
+        match = { node, position };
+        return false;
+      }
+    });
+    if (!match) return false;
+    const nextAttributes = {
+      ...match.node.attrs,
+      patternType,
+      message: nextDraft.message || "",
+      patternData: nextDraft.data || {},
+    };
+    const changed = Object.keys(nextAttributes).some((key) => !patternAttributeValueEqual(nextAttributes[key], match.node.attrs[key]));
+    if (changed) {
+      writerEditor.view.dispatch(writerEditor.state.tr.setNodeMarkup(match.position, undefined, nextAttributes));
+    }
+    window.requestAnimationFrame(() => {
+      const updated = writerMount.querySelector(`[data-instance-id="${CSS.escape(instanceId)}"]`);
+      if (!updated) return;
+      const focusTarget = focusSelector ? updated.querySelector(focusSelector) : null;
+      focusTarget?.focus?.();
+      updated.scrollIntoView?.({ block: "nearest" });
+    });
+    return changed;
+  };
+
+  const updateInlinePatternData = (block, transform = (data) => data, focusSelector = null) =>
+    updateInlinePattern(block, (draft) => ({ ...draft, data: transform(draft.data || {}) }), focusSelector);
+
+  const chooseAsset = (assetId) => {
+    const asset = assetById(assetId);
+    if (!asset) return;
+    if (patternAssetTarget && currentSurface === "write" && writerEditor) {
+      const target = patternAssetTarget;
+      const targetBlock = writerMount.querySelector(`[data-instance-id="${CSS.escape(target.instanceId)}"]`);
+      const focusSelector = `[data-pattern-inline-media="${target.kind}"][data-pattern-index="${target.index}"]`;
+      updateInlinePatternData(targetBlock, (data) => {
+        if (target.kind === "summary-card") return { ...data, assetId: asset.id };
+        const key = target.kind === "step" ? "steps" : "summaryCards";
+        const entries = [...(data[key] || [])];
+        if (!entries[target.index]) return data;
+        entries[target.index] = { ...entries[target.index], assetId: asset.id };
+        return { ...data, [key]: entries };
+      }, focusSelector);
+      closeDrawer();
+      updateIssues();
+      showToast(asset.alt ? "Image added" : "This asset is missing canonical alt text, so review is blocked.");
+      return;
+    }
+    if (currentSurface === "write" && writerEditor) {
+      let instanceId = replacingImage?.dataset.instanceId || null;
+      if (replacingImage && writerMount.contains(replacingImage)) {
+        selectWriterNode(writerEditor, replacingImage, "assetBlock");
+        const previous = selectedWriterNode(writerEditor)?.attrs || {};
+        updateSelectedWriterNode(writerEditor, "assetBlock", {
+          assetId: asset.id,
+          src: asset.src,
+          alt: asset.alt,
+          title: asset.title,
+          width: previous.width || "50",
+          crop: previous.crop || "original",
+          focal: previous.focal || "center",
+          wrap: previous.wrap || "none",
+          localStaged: Boolean(asset.localStaged),
+          contentHash: asset.contentHash || null,
+        });
+      } else {
+        instanceId = insertWriterAsset(writerEditor, asset);
+      }
+      closeDrawer();
+      updateIssues();
+      window.requestAnimationFrame(() => {
+        const figure = instanceId
+          ? writerMount.querySelector(`[data-instance-id="${CSS.escape(instanceId)}"]`)
+          : null;
+        if (figure) selectImage(figure);
+      });
+      if (!asset.alt) showToast("This asset is missing canonical alt text, so review is blocked.");
+      else showToast("Image inserted");
+      return;
+    }
+  };
+
+  const clearWriterFileDropTargets = () => {
+    writerMount?.querySelectorAll(".is-file-drop-target").forEach((element) => {
+      element.classList.remove("is-file-drop-target");
+    });
+  };
+
+  const resolveWriterImageDropTarget = (event) => {
+    const eventTarget = event.target;
+    if (!(eventTarget instanceof Element)) return { mode: "insert" };
+    const patternMedia = eventTarget.closest("[data-pattern-inline-media]");
+    if (patternMedia) {
+      const block = patternMedia.closest("[data-folio-pattern]");
+      if (block?.dataset.instanceId) {
+        return {
+          mode: "pattern",
+          instanceId: block.dataset.instanceId,
+          kind: patternMedia.dataset.patternInlineMedia,
+          index: Number(patternMedia.dataset.patternIndex),
+        };
+      }
+    }
+    const figure = eventTarget.closest("[data-folio-asset], [data-image-block]");
+    if (figure && writerMount.contains(figure)) return { mode: "replace", figure };
+    return { mode: "insert" };
+  };
+
+  const applyWriterAssetPlacement = (asset, target, extraNote = "") => {
+    if (!writerEditor) return;
+    if (target.mode === "pattern") {
+      patternAssetTarget = {
+        instanceId: target.instanceId,
+        kind: target.kind,
+        index: target.index,
+      };
+      replacingImage = null;
+      chooseAsset(asset.id);
+      return;
+    }
+    if (target.mode === "replace" && target.figure) {
+      selectWriterNode(writerEditor, target.figure, "assetBlock");
+      const previous = selectedWriterNode(writerEditor)?.attrs || {};
+      updateSelectedWriterNode(writerEditor, "assetBlock", {
+        assetId: asset.id,
+        src: asset.src,
+        alt: asset.alt,
+        title: asset.title,
+        width: previous.width || "50",
+        crop: previous.crop || "original",
+        focal: previous.focal || "center",
+        wrap: previous.wrap || "none",
+        localStaged: Boolean(asset.localStaged),
+        contentHash: asset.contentHash || null,
+      });
+      showToast(`Replaced image with ${asset.filename || asset.title}.${extraNote}`);
+      return previous.instanceId;
+    }
+    const instanceId = insertWriterAsset(writerEditor, asset);
+    showToast(`Added ${asset.filename || asset.title}.${extraNote}`);
+    return instanceId;
+  };
+
+  handleLocalImageDrop = async (event, editor) => {
+    if (!editor || currentSurface !== "write" || localImageDropBusy) return;
+    const dataTransfer = event.dataTransfer;
+    const file = dataTransfer?.files?.[0];
+    const snapshotAssetId = writerLocalAssetDragId(dataTransfer);
+    if (!file && !snapshotAssetId) return;
+    localImageDropBusy = true;
+    try {
+      const target = resolveWriterImageDropTarget(event);
+      clearWriterFileDropTargets();
+
+      if (snapshotAssetId && !file) {
+        const asset = assetById(snapshotAssetId);
+        if (!asset) {
+          showToast("That snapshot asset is not available for local placement.");
+          return;
+        }
+        const pos = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
+        if (target.mode === "insert" && pos) editor.chain().focus().setTextSelection(pos.pos).run();
+        applyWriterAssetPlacement(asset, target);
+        return;
+      }
+
+      const inspection = inspectWriterLocalImageFile(file);
+      if (!inspection.ok) {
+        showToast(inspection.reason);
+        return;
+      }
+
+      const bytes = await file.arrayBuffer();
+      const contentHash = await writerLocalImageContentHash(bytes);
+      await putWriterLocalImageBytes({
+        contentHash,
+        filename: inspection.filename,
+        contentType: inspection.contentType,
+        byteLength: inspection.byteLength,
+        bytes,
+      });
+      const objectUrl = objectUrlForLocalImageBytes(contentHash, bytes, inspection.contentType);
+      const asset = writerLocalImageAssetFromStage({
+        contentHash,
+        filename: inspection.filename,
+        contentType: inspection.contentType,
+        byteLength: inspection.byteLength,
+        mediaKind: inspection.mediaKind,
+        objectUrl,
+      });
+      rememberLocalAsset(asset);
+      const extraNote = " It stays in this browser, so add alt text before review"
+        + (inspection.gifOverThreshold ? ". Large GIFs are not uploaded." : "");
+      const pos = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
+      if (target.mode === "insert" && pos) editor.chain().focus().setTextSelection(pos.pos).run();
+      const instanceId = applyWriterAssetPlacement(asset, target, extraNote);
+      // Bind the action to this placement, not whichever image is selected later.
+      showToast(`${target.mode === "replace" ? "Replaced image with" : "Added"} ${asset.filename}.${extraNote}`, {
+        label: "Add alt text",
+        run: () => {
+          const figure = instanceId && writerMount.querySelector(`[data-instance-id="${CSS.escape(instanceId)}"]`);
+          if (figure) showLocalImageAltEditor(figure);
+        },
+      });
+    } catch {
+      showToast("The image could not be kept in this browser, so it was not placed.");
+    } finally {
+      localImageDropBusy = false;
+    }
+  };
+
+  const applyPatternInstance = (instanceId, attrs) => {
+    if (!writerEditor || !instanceId || !attrs) return false;
+    let position = null;
+    writerEditor.state.doc.descendants((node, pos) => {
+      if (position !== null) return false;
+      if (node.type.name === "patternBlock" && node.attrs.instanceId === instanceId) {
+        position = pos;
+        return false;
+      }
+    });
+    if (position === null) return false;
+    try {
+      writerEditor.view.dispatch(writerEditor.state.tr.setNodeMarkup(position, undefined, attrs));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const {
+    resetPatternEditorState,
+    renumberFaqEntries,
+    showPatternGallery,
+    showPatternEditor,
+    insertPatternSection,
+    explicitlyUpdatePattern,
+    applyPattern,
+    syncSharedSectionFromSelection: syncSharedSectionInDrawer,
+  } = createPatternEditors({
+    drawerBody,
+    writerMount,
+    openDrawer,
+    closeDrawer,
+    getDrawerMode: () => drawerMode,
+    getCurrentSurface: () => currentSurface,
+    getWriterEditor: () => writerEditor,
+    clearEditorialStandardTargets: () => clearEditorialStandardTargets(),
+    getKeyTakeawaysTarget: () => getKeyTakeawaysTarget(),
+    clearKeyTakeawaysTarget: () => clearKeyTakeawaysTarget(),
+    writerContentInsertPosition: (index) => writerContentInsertPosition(index),
+    updateIssues: () => updateIssues(),
+    flushIssues: () => flushIssues(),
+    renderArticleHealth: (report) => renderArticleHealth(report),
+    scheduleAutoSave: () => scheduleAutoSave(),
+    showToast,
+    getCenterFilesystem: () => centerFolderContext?.filesystem || null,
+    getArticleDocument: () => writerDocumentJSON(),
+    applyPatternInstance,
+  });
+  syncSharedSectionFromSelection = syncSharedSectionInDrawer;
+
+  const openManagedDialog = (managedElement) => {
+    lastManagedElement = managedElement;
+    managedNote.value = "";
+    const details = managedDialog.querySelectorAll("dd");
+    const sectionTitle = managedElement?.closest(".article-section")?.querySelector("h2")?.textContent?.trim() || "Article opening";
+    if (details[0]) details[0].textContent = articleTitle.textContent;
+    if (details[1]) details[1].textContent = sectionTitle;
+    managedDialog.showModal();
+    managedNote.focus();
+  };
+
+  const clipboardWrite = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const helper = document.createElement("textarea");
+      helper.value = text;
+      helper.style.position = "fixed";
+      helper.style.opacity = "0";
+      document.body.append(helper);
+      helper.select();
+      const result = document.execCommand("copy");
+      helper.remove();
+      return result;
+    }
+  };
+
+  const copyContext = async () => {
+    const note = managedNote.value.trim() || "Describe the requested managed-content change.";
+    const sectionTitle = lastManagedElement?.closest(".article-section")?.querySelector("h2")?.textContent?.trim() || "Article opening";
+    const context = [
+      "Minimus Folio managed-content request",
+      `Article: ${articleTitle.textContent}`,
+      `Section: ${sectionTitle}`,
+      "Element: Managed block (protected)",
+      `Request: ${note}`,
+    ].join("\n");
+    const copied = await clipboardWrite(context);
+    if (copied) {
+      recordActivity({
+        kind: "decision",
+        title: "Prepared managed-content request",
+        body: `${sectionTitle}: ${note}`,
+      });
+      pushHistory({ preserveReview: true });
+    }
+    managedDialog.close();
+    if (copied) flushAutoSave();
+    showToast(
+      copied
+        ? "Context copied. Nothing was sent."
+        : "Could not copy in this browser. Nothing was sent.",
+    );
+  };
+
+  const loadSavedDraft = (documentId = currentDocumentId) => {
+    if (!demoStorage) return;
+    try {
+      const stored = demoStorage.getItem(storageKey(documentId));
+      const storedWorkflow = demoStorage.getItem(workflowStorageKey(documentId));
+      const storedTitle = demoStorage.getItem(titleStorageKey(documentId));
+      if (stored) {
+        canvas.innerHTML = stored;
+        hasSavedDraft = true;
+      }
+      if (storedWorkflow) {
+        workflow = normalizeWorkflow(JSON.parse(storedWorkflow));
+        hasSavedDraft = true;
+      }
+      if (storedTitle !== null) {
+        currentTitle = storedTitle;
+        savedTitle = storedTitle;
+        hasSavedTitle = true;
+      }
+      commentCounter = workflow.comments.reduce((highest, comment) => {
+        const match = comment.id.match(/^comment-(\d+)$/);
+        return match ? Math.max(highest, Number(match[1]) + 1) : highest;
+      }, 1);
+      activityCounter = workflow.activity.reduce((highest, entry) => {
+        const match = entry.id.match(/^activity-(\d+)$/);
+        return match ? Math.max(highest, Number(match[1]) + 1) : highest;
+      }, 1);
+    } catch {
+      showToast("Browser-local storage is unavailable; the built-in sample is still usable.");
+    }
+  };
+
+  const syncDraftCardStatus = (documentId, label) => {
+    const text = label || "";
+    const show = text !== "" && text !== "Not saved";
+    document.querySelectorAll(`[data-draft-state="${documentId}"]`).forEach((element) => {
+      element.hidden = !show;
+      element.textContent = show ? text : "";
+    });
+  };
+
+  const captureDocumentState = () => {
+    const state = {
+      html: currentHTML(),
+      initialHTML,
+      savedHTML,
+      workflow: normalizeWorkflow(workflow),
+      savedWorkflowJSON,
+      initialWorkflowJSON,
+      hasSavedDraft,
+      commentCounter,
+      activityCounter,
+      saveLabel: saveState.textContent,
+      title: currentTitle,
+      initialTitle,
+      savedTitle,
+      hasSavedTitle,
+      writerContent: writerEditor?.getJSON() || null,
+      writerInitialContent,
+      writerInitialJSON,
+      writerSavedJSON,
+      writerHasSavedDraft,
+      lastMappedReviewHTML,
+      lastPreviewFingerprint,
+      lastPreviewStats,
+      lastPreviewTitle,
+      contentGeneration,
+      savedContentGeneration,
+      initialContentGeneration,
+      previewContentGeneration,
+      previewBuilt,
+      workflowGeneration,
+      savedWorkflowGeneration,
+      initialWorkflowGeneration,
+    };
+    documentStates.set(currentDocumentId, state);
+    syncDraftCardStatus(currentDocumentId, state.saveLabel);
+    return state;
+  };
+
+  const createDocumentState = (documentId) => {
+    const config = articleConfigs[documentId];
+    const baseWorkflow = defaultWorkflow(documentId);
+    canvas.innerHTML = config.baseHTML;
+    workflow = baseWorkflow;
+    normalizeListItems();
+    hydrateAssets();
+    assignStableAnchors();
+    const normalizedInitialHTML = currentHTML();
+    const normalizedInitialWriterContent = config.initialWriterContent || reviewCanvasToWriterHTML(canvas, assetById);
+    let activeHTML = normalizedInitialHTML;
+    let activeWorkflow = baseWorkflow;
+    let stored = null;
+    let storedWorkflow = null;
+    let storedWriter = null;
+    let storedTitle = null;
+    try {
+      stored = demoStorage?.getItem(storageKey(documentId)) || null;
+      storedWorkflow = demoStorage?.getItem(workflowStorageKey(documentId)) || null;
+      const writerValue = demoStorage?.getItem(writerStorageKey(documentId));
+      if (writerValue) storedWriter = readStoredWriterDocument(documentId, writerValue);
+      storedTitle = demoStorage?.getItem(titleStorageKey(documentId)) ?? null;
+    } catch {
+      // The browser-local fixture remains available when storage is unavailable.
+    }
+    if (stored) activeHTML = stored;
+    if (storedWorkflow) {
+      try {
+        activeWorkflow = normalizeWorkflow(JSON.parse(storedWorkflow));
+      } catch {
+        activeWorkflow = baseWorkflow;
+      }
+    }
+    canvas.innerHTML = activeHTML;
+    normalizeListItems();
+    hydrateAssets();
+    assignStableAnchors();
+    const activeWriterContent = storedWriter
+      || (stored ? reviewCanvasToWriterHTML(canvas, assetById) : normalizedInitialWriterContent);
+    const activeTitle = storedTitle !== null ? storedTitle : config.title;
+    const hasAnySavedDraft = Boolean(stored || storedWorkflow || storedWriter || storedTitle !== null);
+    const nextCommentCounter = activeWorkflow.comments.reduce((highest, comment) => {
+      const match = comment.id.match(/^comment-(\d+)$/);
+      return match ? Math.max(highest, Number(match[1]) + 1) : highest;
+    }, 1);
+    const nextActivityCounter = activeWorkflow.activity.reduce((highest, entry) => {
+      const match = entry.id.match(/^activity-(\d+)$/);
+      return match ? Math.max(highest, Number(match[1]) + 1) : highest;
+    }, 1);
+    const state = {
+      html: activeHTML,
+      initialHTML: normalizedInitialHTML,
+      savedHTML: stored ? activeHTML : normalizedInitialHTML,
+      workflow: activeWorkflow,
+      savedWorkflowJSON: JSON.stringify(stored || storedWorkflow ? activeWorkflow : baseWorkflow),
+      initialWorkflowJSON: JSON.stringify(baseWorkflow),
+      hasSavedDraft: Boolean(stored || storedWorkflow),
+      commentCounter: nextCommentCounter,
+      activityCounter: nextActivityCounter,
+      saveLabel: hasAnySavedDraft ? "Saved in this browser" : "Not saved",
+      title: activeTitle,
+      initialTitle: config.title,
+      savedTitle: storedTitle !== null ? storedTitle : config.title,
+      hasSavedTitle: storedTitle !== null,
+      writerContent: activeWriterContent,
+      writerInitialContent: normalizedInitialWriterContent,
+      writerInitialJSON: "",
+      writerSavedJSON: "",
+      writerHasSavedDraft: Boolean(storedWriter || stored),
+      lastMappedReviewHTML: "",
+      lastPreviewFingerprint: "",
+      lastPreviewStats: "",
+      lastPreviewTitle: "",
+    };
+    documentStates.set(documentId, state);
+    syncDraftCardStatus(documentId, state.saveLabel);
+    return state;
+  };
+
+  const renderArticleMeta = (element, value) => {
+    if (!element) return;
+    const [readingTime, updated] = String(value).split(/\s+·\s+/, 2);
+    if (!updated) {
+      element.textContent = value;
+      return;
+    }
+    const reading = document.createElement("span");
+    reading.className = "reading-time";
+    const clock = document.createElement("span");
+    clock.className = "reading-time__clock";
+    clock.setAttribute("aria-hidden", "true");
+    reading.append(clock, readingTime);
+    const update = document.createElement("span");
+    update.textContent = updated;
+    element.replaceChildren(reading, update);
+  };
+
+
+  const updateArticleChrome = (documentId, title = currentTitle) => {
+    const config = articleConfigs[documentId];
+    articleBreadcrumb.textContent = config.breadcrumb;
+    articleKicker.textContent = config.kicker;
+    renderArticleMeta(articleMeta, config.meta);
+    writerBreadcrumb.textContent = config.breadcrumb;
+    writerKicker.textContent = config.kicker;
+    renderArticleMeta(writerMeta, config.meta);
+    currentTitle = typeof title === "string" ? title : config.title;
+    syncTitleChrome({ includeWriter: true });
+    configureTitleEditing();
+  };
+
+  const restoreWriterState = (state) => {
+    writerInitialContent = state.writerInitialContent || reviewCanvasToWriterHTML(canvas, assetById);
+    mountWriter(state.writerInitialJSON ? JSON.parse(state.writerInitialJSON) : writerInitialContent);
+    writerInitialJSON = state.writerInitialJSON || writerJSON();
+    const activeContent = state.writerContent || writerInitialContent;
+    const activeKey = typeof activeContent === "string" ? activeContent : JSON.stringify(activeContent);
+    if (activeKey !== writerInitialJSON) mountWriter(activeContent);
+    writerHasSavedDraft = Boolean(state.writerHasSavedDraft);
+    writerSavedJSON = state.writerSavedJSON
+      || (writerHasSavedDraft ? writerJSON() : writerInitialJSON);
+    lastMappedReviewHTML = state.lastMappedReviewHTML || "";
+    lastPreviewFingerprint = state.lastPreviewFingerprint || "";
+    lastPreviewStats = state.lastPreviewStats || "";
+    lastPreviewTitle = state.lastPreviewTitle || "";
+    if (lastMappedReviewHTML) {
+      canvas.innerHTML = lastMappedReviewHTML;
+      lockPreviewSubtree(canvas);
+    }
+    updateWriterStats();
+    updatePreviewStaleness();
+  };
+
+  const syncSurfaceControl = () => {
+    document.querySelectorAll('.surface-switch [data-surface]').forEach((button) => {
+      const active = button.dataset.surface === currentSurface;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+  };
+
+  const showSurface = (surface, { preserveDrawer = false } = {}) => {
+    currentSurface = surface === "preview" ? "preview" : "write";
+    writerSurface.hidden = currentSurface !== "write";
+    pageFrame.hidden = currentSurface !== "preview";
+    syncSurfaceControl();
+    document.querySelectorAll("[data-preview-only]").forEach((element) => {
+      element.hidden = currentSurface !== "preview";
+    });
+    hideImageToolbar();
+    closeLinkEditor({ restore: false });
+    if (!preserveDrawer) { closeDrawer(); updateIssues(); }
+    updateSaveState();
+    updateReviewUI();
+    updateWriterToolbar();
+    updateHistoryButtons();
+    updatePreviewStaleness();
+  };
+
+  const refreshPreview = () => {
+    if (!writerEditor) return false;
+    const builtGeneration = contentGeneration;
+    const documentJSON = writerDocumentJSON();
+    const { fragment, stats } = writerDocumentToReviewFragment(documentJSON, writerEditor.schema, assetById);
+    canvas.replaceChildren(fragment);
+    normalizeListItems();
+    hydrateAssets();
+    assignStableAnchors();
+    lockPreviewSubtree(canvas);
+    updateJumpLinks();
+    lastMappedReviewHTML = currentHTML();
+    lastPreviewFingerprint = `${writerJSON(documentJSON)}\n${currentTitle}`;
+    previewContentGeneration = builtGeneration;
+    previewBuilt = true;
+    lastPreviewStats = `${stats.headings} headings · ${stats.assets} images · ${stats.patterns} section patterns · ${stats.managed} managed · ${stats.tables} tables${stats.fallbacks ? ` · ${stats.fallbacks} needs attention` : ""}`;
+    syncTitleChrome({ includePreview: true });
+    lastPreviewTitle = articleTitle.textContent || currentTitle;
+    showSurface("preview");
+    captureDocumentState();
+    updateIssues();
+    return true;
+  };
+
+  const setSurface = (surface, options = {}) => {
+    if (surface === "review") {
+      openReviewDialog();
+      return true;
+    }
+    if (surface === "preview") {
+      if (previewBuildState() === "never_built") return refreshPreview();
+      showSurface("preview");
+      return true;
+    }
+    showSurface("write", options);
+    return true;
+  };
+
+  const editPreviewSection = (anchor) => {
+    if (!anchor) return false;
+    showSurface("write");
+    const heading = writerMount.querySelector(`h2[data-stable-anchor="${CSS.escape(anchor)}"], h3[data-stable-anchor="${CSS.escape(anchor)}"]`);
+    if (!heading) {
+      showToast("That stale Preview section no longer exists in Write.");
+      return true;
+    }
+    let headingPosition = null;
+    writerEditor.state.doc.descendants((node, position) => {
+      if (headingPosition !== null || node.type.name !== "heading" || node.attrs?.stableAnchor !== anchor) return;
+      headingPosition = position + 1;
+    });
+    window.requestAnimationFrame(() => {
+      heading.scrollIntoView({ block: "center", behavior: "smooth" });
+      if (headingPosition !== null) writerEditor.chain().focus().setTextSelection(headingPosition).run();
+    });
+    return true;
+  };
+
+  const switchDocument = (documentId, { hydrateWriter = true, forceFreshState = false, closeArticles = true } = {}) => {
+    if (!articleConfigs[documentId]) return;
+    flushAutoSave();
+    cancelHealthCheck();
+    captureDocumentState();
+    if (forceFreshState) {
+      documentStates.delete(documentId);
+    }
+    titleRenameActive = false;
+    titleRenameStart = "";
+    const state = documentStates.get(documentId) || createDocumentState(documentId);
+    const restoreDocument = () => {
+      invalidateRevisionBaselineCache(documentId);
+      if (currentDocumentId !== documentId) revisionBaselineSelection = isBlankLikeDocument(documentId) ? "checkpoint" : "baseline";
+      currentDocumentId = documentId;
+      const draftQuery = documentId === "new" ? "template"
+        : documentId === "scratch" ? "blank"
+          : isCustomDraftId(documentId) || isCenterArticleId(documentId) ? documentId
+            : templateDocument(documentId) ? documentId
+              : "blank";
+      const route = guides.find(g => g.id === documentId)?.path || `/?draft=${draftQuery}`;
+      window.history.replaceState(null, "", appRoute(route));
+      initialHTML = state.initialHTML;
+      savedHTML = state.savedHTML;
+      workflow = normalizeWorkflow(state.workflow);
+      savedWorkflowJSON = state.savedWorkflowJSON;
+      initialWorkflowJSON = state.initialWorkflowJSON;
+      hasSavedDraft = state.hasSavedDraft;
+      commentCounter = state.commentCounter;
+      activityCounter = state.activityCounter || 1;
+      currentTitle = state.title;
+      initialTitle = state.initialTitle;
+      savedTitle = state.savedTitle;
+      hasSavedTitle = state.hasSavedTitle;
+      restoreState({ html: state.html, workflow, title: state.title });
+      restoreWriterState(state);
+      if (writerInitialJSON) {
+        ensureRevisionBaseline(documentId, JSON.parse(writerInitialJSON), articleConfigs[documentId].title);
+      }
+      updateArticleChrome(documentId, state.title);
+      applyDocumentGenerations(state);
+      updateHistoryButtons();
+      updateSaveState();
+      updateReviewUI();
+      setSurface("write");
+      if (closeArticles && articlesDialog.open) articlesDialog.close();
+      captureDocumentState();
+      if (isBlankLikeDocument(documentId) && !state.title) writerTitle.focus();
+    };
+    if (hydrateWriter && state.writerHasSavedDraft && state.writerContent) {
+      return hydrateLocalWriterDocument(state.writerContent).then((hydrated) => {
+        state.writerContent = hydrated;
+        restoreDocument();
+      });
+    }
+    restoreDocument();
+  };
+
+  writerTitle.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (currentDocumentId === "existing" && titleRenameActive) {
+        finishTitleRename({ moveToBody: true });
+        return;
+      }
+      writerEditor?.commands.focus("start");
+    }
+    if (event.key === "Escape" && titleRenameActive) {
+      event.preventDefault();
+      cancelTitleRename();
+      return;
+    }
+    if (event.key === "Escape") writerTitle.blur();
+  });
+
+  renameTitleButton?.addEventListener("mousedown", (event) => {
+    event.preventDefault();
+  });
+
+  writerTitle.addEventListener("input", () => {
+    noteContentEdit();
+    currentTitle = writerTitle.textContent.replaceAll("\u00a0", " ");
+    syncTitleChrome();
+    markDraft();
+    updateIssues();
+    scheduleAutoSave();
+    updatePreviewStaleness();
+  });
+
+  writerTitle.addEventListener("blur", () => {
+    if (currentDocumentId === "existing" && titleRenameActive) {
+      finishTitleRename();
+      return;
+    }
+    const normalizedTitle = normalizeArticleTitle(currentTitle);
+    if (normalizedTitle !== currentTitle) noteContentEdit();
+    currentTitle = normalizedTitle;
+    syncTitleChrome({ includeWriter: true });
+    updatePreviewStaleness();
+    updateIssues();
+    scheduleAutoSave();
+    captureDocumentState();
+  });
+
+  const modalDialogs = [managedDialog, articlesDialog, reviewDialog, assetInspector].filter(Boolean);
+  const modalOpen = () => modalDialogs.some((dialog) => dialog.open);
+  const setMobileHeaderDisclosure = (open, { restoreFocus = false } = {}) => {
+    if (!mobileHeaderPanel || !mobileHeaderTrigger) return;
+    mobileHeaderPanel.hidden = !open;
+    mobileHeaderTrigger.setAttribute("aria-expanded", String(open));
+    if (!open) closeChangelog();
+    if (restoreFocus) mobileHeaderTrigger.focus();
+  };
+  const syncMobileHeaderDisclosure = () => {
+    const preserveFocusedControl = Boolean(mobileHeaderDisclosure?.contains(document.activeElement));
+    setMobileHeaderDisclosure(!mobileHeaderMedia.matches || preserveFocusedControl);
+  };
+  syncMobileHeaderDisclosure();
+  mobileHeaderMedia.addEventListener("change", syncMobileHeaderDisclosure);
+  for (const dialog of modalDialogs) {
+    const outside = (event) => {
+      const rect = dialog.getBoundingClientRect();
+      return event.target === dialog && (event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom);
+    };
+    let backdropPointer = false;
+    dialog.addEventListener("pointerdown", (event) => { backdropPointer = outside(event); });
+    dialog.addEventListener("pointercancel", () => { backdropPointer = false; });
+    dialog.addEventListener("click", (event) => {
+      const dismiss = backdropPointer && outside(event);
+      backdropPointer = false;
+      if (!dismiss) return;
+      // Keep a backdrop click from also dismissing the drawer behind a modal.
+      event.stopPropagation();
+      dialog.close();
+    });
+  }
+  // Capture before a trigger can open the drawer, and ignore drags begun inside it.
+  let outsideDrawerPointer = false;
+  document.addEventListener("pointerdown", (event) => {
+    outsideDrawerPointer = !drawer.hidden && !drawer.contains(event.target)
+      && !modalOpen() && linkEditor.hidden
+      && !event.target.closest("[data-changelog-shell]");
+  }, true);
+  document.addEventListener("pointercancel", () => { outsideDrawerPointer = false; });
+  document.addEventListener("click", (event) => {
+    const dismiss = outsideDrawerPointer;
+    outsideDrawerPointer = false;
+    if (dismiss && !drawer.hidden && !drawer.contains(event.target) && !modalOpen()
+      && linkEditor.hidden && !event.target.closest("[data-changelog-shell]")) closeDrawer();
+  }, true);
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && changelogPopover && !changelogPopover.hidden) {
+      event.preventDefault();
+      closeChangelog({ restoreFocus: true });
+      return;
+    }
+    if (event.key === "Escape" && mobileHeaderMedia.matches && mobileHeaderPanel && !mobileHeaderPanel.hidden) {
+      event.preventDefault();
+      setMobileHeaderDisclosure(false, { restoreFocus: true });
+      return;
+    }
+    if (
+      event.key === "Escape"
+      && !drawer.hidden
+      && linkEditor.hidden
+      && !managedDialog.open
+      && !articlesDialog.open
+      && !reviewDialog.open
+      && !assetInspector?.open
+    ) {
+      event.preventDefault();
+      closeDrawer();
+      return;
+    }
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
+    if (event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    event.preventDefault();
+    if (event.shiftKey) redo();
+    else undo();
+  });
+
+  document.addEventListener("click", (event) => {
+    if (mobileHeaderMedia.matches && mobileHeaderPanel && !mobileHeaderPanel.hidden && !mobileHeaderDisclosure.contains(event.target)) {
+      setMobileHeaderDisclosure(false);
+    }
+    if (!event.target.closest("[data-changelog-shell]") && changelogPopover && !changelogPopover.hidden) {
+      closeChangelog();
+    }
+    const action = event.target.closest("[data-action]")?.dataset.action;
+    if (!action) {
+      if (!event.target.closest("[data-image-block], [data-image-toolbar]")) hideImageToolbar();
+      return;
+    }
+
+    if (action === "articles") {
+      if (mobileHeaderMedia.matches) setMobileHeaderDisclosure(false);
+      openArticlesDialog();
+    }
+    if (action === "toggle-mobile-header") setMobileHeaderDisclosure(mobileHeaderPanel.hidden);
+    if (action === "toggle-changelog") toggleChangelog();
+    if (action === "close-changelog") closeChangelog({ restoreFocus: true });
+    if (action === "edit-existing-article") switchDocument("existing");
+    if (action === "create-from-template") {
+      const documentId = event.target.closest("[data-action]")?.dataset.documentId;
+      switchDocument(templateDocument(documentId) ? documentId : "new");
+    }
+    if (action === "create-from-scratch") switchDocument("scratch");
+    if (action === "new-custom-draft") void createNewCustomDraft();
+    if (action === "duplicate-current-draft") void duplicateDraft(currentDocumentId);
+    if (action === "undo") undo();
+    if (action === "redo") redo();
+    if (action === "reset") resetLocal();
+    if (action === "import-draft") articlesImportInput?.click();
+    if (action === "rename-title") toggleTitleRename();
+    if (action === "insert-image") showAssetPicker();
+    if (action === "insert-pattern") showPatternGallery();
+    if (action === "find-related-links") showRelatedLinkFinder();
+    if (action === "close-drawer") closeDrawer();
+    const reviewDestinations = {
+      issues: showIssuesDrawer,
+      comments: openCommentsDrawer,
+      activity: openActivityDrawer,
+      "revision-compare": () => showRevisionCompare(event.target.closest("button")),
+      "export-package": showExportPackage,
+      "storyblok-export": showStoryblokExport,
+    };
+    if (Object.hasOwn(reviewDestinations, action)) openReviewDestination(action, reviewDestinations[action]);
+    if (action === "back-to-review") {
+      const originAction = drawerReviewAction;
+      closeDrawer();
+      openReviewDialog();
+      reviewDialog.querySelector(`[data-action="${originAction}"]`)?.focus();
+    }
+    if (action === "refresh-preview") refreshPreview();
+    if (action === "edit-section") editPreviewSection(event.target.closest("[data-edit-section]")?.dataset.editSection);
+    if (action === "review") {
+      openReviewDialog();
+    }
+    if (action === "dismiss-mapping") mappingReceipt.hidden = true;
+    if (action === "mark-ready") markReadyLocally();
+    if (action === "derived-details") {
+      articleSettings.hidden = !articleSettings.hidden;
+      articleSettingsButton.setAttribute("aria-expanded", String(!articleSettings.hidden));
+    }
+    if (action === "managed-help") openManagedDialog(event.target.closest("[data-managed-content]"));
+    if (action === "copy-context") copyContext();
+  });
+
+  document.querySelectorAll("[data-preview]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll("[data-preview]").forEach((item) => item.classList.remove("is-active"));
+      button.classList.add("is-active");
+      pageFrame.classList.toggle("is-narrow", button.dataset.preview === "narrow");
+      hideImageToolbar();
+    });
+  });
+
+  document.querySelectorAll("[data-surface]").forEach((button) => {
+    button.addEventListener("click", () => setSurface(button.dataset.surface));
+  });
+
+  reviewDialog.addEventListener("close", () => {
+    reviewButton.setAttribute("aria-expanded", String(reviewDialog.open));
+    updateHistoryButtons();
+    // Native dialog focus restoration can run after openDrawer's timer. Transfer
+    // focus at the close lifecycle boundary as well, without changing the draft.
+    if (!reviewDialog.open && !drawer.hidden) drawer.querySelector("button:not([hidden]), input, textarea")?.focus();
+  });
+
+  articleSettings.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    articleSettings.hidden = true;
+    articleSettingsButton.setAttribute("aria-expanded", "false");
+    articleSettingsButton.focus();
+  });
+
+  linkEditor.addEventListener("click", (event) => {
+    const action = event.target.closest("[data-link-action]")?.dataset.linkAction;
+    if (action === "cancel") closeLinkEditor();
+    if (action === "apply") applyLinkChange();
+    if (action === "remove") applyLinkChange({ remove: true });
+  });
+
+  linkDestination.addEventListener("input", () => {
+    linkError.hidden = true;
+    linkError.textContent = "";
+    linkDestination.removeAttribute("aria-invalid");
+  });
+
+  linkEditor.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeLinkEditor();
+    }
+    if (event.key === "Enter" && event.target === linkDestination) {
+      event.preventDefault();
+      applyLinkChange();
+    }
+  });
+
+  const toolbarScrollButtons = [...document.querySelectorAll("[data-toolbar-scroll]")];
+  const writerToolsRail = writerToolbar.closest(".writer-rail--tools");
+  let phoneToolbarPositioned = false;
+  const syncToolbarScroll = () => {
+    const visible = writerToolbar.clientWidth > 0;
+    const overflow = mobileHeaderMedia.matches && visible
+      && writerToolbar.scrollWidth > writerToolbar.clientWidth + 1;
+    toolbarScrollButtons.forEach((button) => {
+      button.hidden = !overflow;
+      button.disabled = button.dataset.toolbarScroll === "back"
+        ? writerToolbar.scrollLeft <= 1
+        : writerToolbar.scrollLeft + writerToolbar.clientWidth >= writerToolbar.scrollWidth - 1;
+    });
+    if (mobileHeaderMedia.matches && visible && !phoneToolbarPositioned) {
+      phoneToolbarPositioned = true;
+      // Keep the existing DOM/keyboard order; start the phone strip at formatting.
+      const styleGroup = writerStyle.closest("[data-toolbar-group]");
+      writerToolbar.scrollLeft += styleGroup.getBoundingClientRect().left
+        - writerToolbar.getBoundingClientRect().left - 8;
+    }
+    markClippedToolbarControls();
+    document.documentElement.style.setProperty("--writer-tools-h", `${writerToolsRail.offsetHeight}px`);
+  };
+  const markClippedToolbarControls = () => {
+    const view = writerToolbar.getBoundingClientRect();
+    const clipping = mobileHeaderMedia.matches && view.width > 40
+      && writerToolbar.scrollWidth > writerToolbar.clientWidth + 1;
+    for (const control of writerToolbar.querySelectorAll("button, select")) {
+      const rect = control.getBoundingClientRect();
+      const visibleWidth = Math.min(rect.right, view.right) - Math.max(rect.left, view.left);
+      const sliver = rect.width > 0 && visibleWidth > 0 && visibleWidth <= rect.width - visibleWidth;
+      const clipped = clipping && control !== document.activeElement && sliver;
+      control.classList.toggle("is-toolbar-clipped", clipped);
+      if (clipped) control.tabIndex = -1;
+      else if (control.tabIndex === -1) control.removeAttribute("tabindex");
+    }
+  };
+  toolbarScrollButtons.forEach((button) => {
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => {
+      const direction = button.dataset.toolbarScroll === "back" ? -1 : 1;
+      writerToolbar.scrollBy({ left: direction * writerToolbar.clientWidth * 0.75, behavior: "instant" });
+    });
+  });
+  writerToolbar.addEventListener("scroll", syncToolbarScroll, { passive: true });
+  new ResizeObserver(syncToolbarScroll).observe(writerToolsRail);
+  mobileHeaderMedia.addEventListener("change", () => {
+    phoneToolbarPositioned = false;
+    if (!mobileHeaderMedia.matches) writerToolbar.scrollLeft = 0;
+    syncToolbarScroll();
+  });
+  syncToolbarScroll();
+
+  writerToolbar.addEventListener("mousedown", (event) => {
+    if (event.target.closest("button")) event.preventDefault();
+  });
+
+  writerToolbar.addEventListener("keydown", (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const currentControl = event.target.closest("button, select");
+    if (!currentControl || !writerToolbar.contains(currentControl)) return;
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const controls = [...writerToolbar.querySelectorAll("button:not(:disabled), select:not(:disabled)")]
+      .filter((control) => control === currentControl || !control.classList.contains("is-toolbar-clipped"));
+    const currentIndex = controls.indexOf(currentControl);
+    if (currentIndex < 0 || controls.length === 0) return;
+    event.preventDefault();
+    const nextIndex = event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? controls.length - 1
+        : (currentIndex + (event.key === "ArrowRight" ? 1 : -1) + controls.length) % controls.length;
+    controls[nextIndex].focus({ preventScroll: true });
+    controls[nextIndex].scrollIntoView({ behavior: "auto", block: "nearest", inline: "nearest" });
+  });
+
+  writerToolbar.addEventListener("click", (event) => {
+    const command = event.target.closest("[data-writer-command]")?.dataset.writerCommand;
+    if (!command || !writerEditor) return;
+    if (command === "bold") writerEditor.chain().focus().toggleBold().run();
+    if (command === "italic") writerEditor.chain().focus().toggleItalic().run();
+    if (command === "underline") writerEditor.chain().focus().toggleUnderline().run();
+    if (command === "bullet-list") writerEditor.chain().focus().toggleBulletList().run();
+    if (command === "ordered-list") writerEditor.chain().focus().toggleOrderedList().run();
+    if (command === "link") openWriterLinkEditor();
+    if (command === "clear-formatting") {
+      writerEditor.chain().focus().command(({ tr }) => {
+        closeHistory(tr);
+        return true;
+      }).unsetAllMarks().setParagraph().run();
+    }
+    if (command === "comment") openCommentsDrawer({ compose: true });
+    updateWriterToolbar();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key.toLowerCase() !== "k" || (!event.metaKey && !event.ctrlKey)) return;
+    if (linkEditor.contains(event.target)) return;
+    event.preventDefault();
+    if (currentSurface === "write") openWriterLinkEditor();
+  });
+
+  writerStyle.addEventListener("change", (event) => {
+    if (!writerEditor) return;
+    const style = event.target.value;
+    if (style === "heading-2") writerEditor.chain().focus().setHeading({ level: 2 }).run();
+    else if (style === "heading-3") writerEditor.chain().focus().setHeading({ level: 3 }).run();
+    else writerEditor.chain().focus().setParagraph().run();
+    updateWriterToolbar();
+  });
+
+
+  imageToolbar.addEventListener("click", (event) => {
+    const action = event.target.closest("[data-image-action]")?.dataset.imageAction;
+    if (!action || !selectedImage) return;
+    const figure = selectedImage;
+    if (action === "replace") {
+      showAssetPicker({ replace: figure });
+      return;
+    }
+    if (action === "alt") {
+      showLocalImageAltEditor(figure);
+      return;
+    }
+    if (action === "layout") {
+      showImageLayoutEditor(figure);
+      return;
+    }
+    if (action === "adjust") {
+      showImageAdjuster(figure);
+      return;
+    }
+    if (action === "remove") {
+      if (selectedImageSurface === "write") {
+        selectWriterNode(writerEditor, figure, "assetBlock");
+        writerEditor.chain().focus().deleteSelection().run();
+        hideImageToolbar();
+        updateIssues();
+        showToast("Image removed");
+      }
+      return;
+    }
+  });
+
+  drawerBody.addEventListener("click", (event) => {
+    if (event.target.closest("[data-health-standard-action='key-takeaways']")) {
+      offerKeyTakeaways();
+      return;
+    }
+    if (event.target.closest("[data-health-standard-action='question-headings']")) {
+      offerQuestionHeading();
+      return;
+    }
+    if (event.target.closest("[data-health-standard-cancel='key-takeaways'], [data-health-standard-cancel='question-headings']")) {
+      returnToWritingStandards();
+      return;
+    }
+    if (event.target.closest("[data-add-faq-entry]")) {
+      const list = drawerBody.querySelector("[data-faq-entry-list]");
+      const row = faqEntryRow({}, list?.children.length || 0);
+      list?.append(row);
+      renumberFaqEntries();
+      row.querySelector("[data-macro-field]")?.focus();
+      return;
+    }
+    const removeFaq = event.target.closest("[data-remove-faq-entry]");
+    if (removeFaq) {
+      const rows = [...drawerBody.querySelectorAll("[data-faq-entry]")];
+      const removedRow = removeFaq.closest("[data-faq-entry]");
+      const removedIndex = rows.indexOf(removedRow);
+      if (rows.length > 1) removedRow?.remove();
+      renumberFaqEntries();
+      const remainingRows = [...drawerBody.querySelectorAll("[data-faq-entry]")];
+      const focusRow = remainingRows[Math.min(Math.max(removedIndex, 0), remainingRows.length - 1)];
+      const nextRemove = focusRow?.querySelector("[data-remove-faq-entry]");
+      (nextRemove?.disabled ? focusRow?.querySelector("[data-macro-field]") : nextRemove)?.focus();
+      return;
+    }
+    const updatePatternInstance = event.target.closest("[data-explicit-update-pattern]")?.dataset.explicitUpdatePattern;
+    if (updatePatternInstance) {
+      explicitlyUpdatePattern(updatePatternInstance);
+      return;
+    }
+    if (event.target.closest("[data-local-receipt-download]")) {
+      downloadLocalReceipt();
+      return;
+    }
+    const relatedLinkId = event.target.closest("[data-related-link-insert]")?.dataset.relatedLinkInsert;
+    if (relatedLinkId) {
+      insertRelatedLink(relatedLinkId);
+      return;
+    }
+    const revisionBaseline = event.target.closest("[data-revision-baseline]")?.dataset.revisionBaseline;
+    if (revisionBaseline) {
+      revisionBaselineSelection = revisionBaseline;
+      renderRevisionCompare();
+      drawerBody.querySelector(`[data-revision-baseline="${revisionBaselineSelection}"]`)?.focus();
+      return;
+    }
+    if (event.target.closest("[data-revision-checkpoint]")) {
+      if (saveRevisionCheckpoint()) renderRevisionCompare();
+      return;
+    }
+    const assetInspect = event.target.closest("[data-asset-inspect]")?.dataset.assetInspect;
+    if (assetInspect) {
+      showAssetInspector(assetInspect);
+      return;
+    }
+    const assetChoice = event.target.closest("[data-asset-choice]")?.dataset.assetChoice;
+    if (assetChoice) chooseAsset(assetChoice);
+    const patternChoice = event.target.closest("[data-pattern-choice]")?.dataset.patternChoice;
+    if (patternChoice) {
+      if (isMacroLibraryPattern(patternChoice)) {
+        showPatternEditor(
+          null,
+          patternChoice,
+          null,
+          WRITER_PATTERN_INSERTION_ORIGINS.writerSectionGallery,
+        );
+      } else {
+        insertPatternSection(patternChoice);
+      }
+    }
+    if (event.target.closest("[data-pattern-back]")) showPatternGallery();
+    if (event.target.closest("[data-comment-add]")) addComment();
+    if (event.target.closest("[data-activity-add]")) addActivityDecision();
+    const activityCopy = event.target.closest("[data-activity-copy]")?.dataset.activityCopy;
+    if (activityCopy) copyActivityContext(activityCopy);
+    if (event.target.closest("[data-comment-cancel]")) {
+      cancelCommentComposer();
+      renderCommentsDrawer();
+    }
+    const commentResolve = event.target.closest("[data-comment-resolve]")?.dataset.commentResolve;
+    if (commentResolve) setCommentStatus(commentResolve, "resolved");
+    const commentReopen = event.target.closest("[data-comment-reopen]")?.dataset.commentReopen;
+    if (commentReopen) setCommentStatus(commentReopen, "open");
+    const suggestionAction = event.target.closest("[data-suggestion-action]")?.dataset.suggestionAction;
+    if (suggestionAction) applySuggestion(suggestionAction);
+    if (event.target.closest("[data-drawer-cancel]")) closeDrawer();
+    if (event.target.closest("[data-apply-pattern]")) applyPattern();
+    if (event.target.closest("[data-apply-question-heading]")) applyQuestionHeading();
+    if (event.target.closest("[data-package-download]")) downloadArticlePackage();
+    const imageHandoffDownload = event.target.closest("[data-image-handoff-download]");
+    if (imageHandoffDownload) void prepareImageHandoff(imageHandoffDownload);
+  });
+
+  assetInspectorUse?.addEventListener("click", () => {
+    const assetId = inspectedAssetId;
+    assetInspector?.close();
+    if (assetId) chooseAsset(assetId);
+  });
+
+  assetAltProposal?.addEventListener("click", async () => {
+    const asset = assetById(inspectedAssetId);
+    if (!asset || asset.localStaged) return;
+    const proposal = [
+      "Image alt proposal for human review",
+      `Asset ID: ${asset.id}`,
+      `Filename: ${asset.filename || "unavailable"}`,
+      `Source alt: ${asset.alt || "missing"}`,
+      "Proposed alt: [describe this image in its article context]",
+    ].join("\n");
+    showToast(await clipboardWrite(proposal) ? "Alt proposal copied for human review." : "Could not copy the alt proposal.");
+  });
+
+  assetInspector?.addEventListener("close", () => {
+    inspectedAssetId = null;
+  });
+
+  writerOutlineLinks?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-writer-heading-index]");
+    if (!button || !writerEditor) return;
+    const heading = writerMount.querySelectorAll(".ProseMirror h2, .ProseMirror h3")[Number(button.dataset.writerHeadingIndex)];
+    if (!heading) return;
+    const position = writerEditor.view.posAtDOM(heading, 0) + 1;
+    heading.scrollIntoView({ block: "center", behavior: "smooth" });
+    writerEditor.chain().focus().setTextSelection(position).run();
+  });
+
+  const beginImageResize = (event) => {
+    const handle = event.target.closest("[data-resize-handle]");
+    if (!handle) return;
+    event.preventDefault();
+    const figure = handle.closest("[data-image-block]");
+    const container = figure?.closest(".writer-document__body");
+    if (!figure || !container) return;
+    selectImage(figure);
+    resizeSession = {
+      figure,
+      containerRect: container.getBoundingClientRect(),
+      instanceId: figure.dataset.instanceId || null,
+    };
+    handle.setPointerCapture?.(event.pointerId);
+    figure.classList.add("is-resizing");
+  };
+
+  writerMount.addEventListener("pointerdown", beginImageResize);
+
+  window.addEventListener("pointermove", (event) => {
+    if (!resizeSession) return;
+    const rawPercent = ((event.clientX - resizeSession.containerRect.left) / resizeSession.containerRect.width) * 100;
+    setImageWidth(resizeSession.figure, rawPercent);
+    repositionSelectedImageToolbar();
+  });
+
+  window.addEventListener("pointerup", () => {
+    if (!resizeSession) return;
+    const { figure, instanceId } = resizeSession;
+    figure.classList.remove("is-resizing");
+    resizeSession = null;
+    const updated = instanceId
+      ? writerMount.querySelector(`[data-instance-id="${CSS.escape(instanceId)}"]`)
+      : null;
+    if (updated) selectImage(updated);
+  });
+
+  writerMount.addEventListener("keydown", (event) => {
+    const resizeHandle = event.target.closest("[data-resize-handle]");
+    const selectedAsset = selectedWriterNode(writerEditor);
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    if (!resizeHandle && selectedAsset?.type.name !== "assetBlock") return;
+    event.preventDefault();
+    const figure = resizeHandle?.closest("[data-image-block]")
+      || writerMount.querySelector(`[data-instance-id="${CSS.escape(selectedAsset.attrs.instanceId)}"]`);
+    if (!figure) return;
+    const currentIndex = imageWidths.indexOf(Number(figure.dataset.imageWidth || 50));
+    const direction = event.key === "ArrowRight" ? 1 : -1;
+    const nextIndex = Math.min(imageWidths.length - 1, Math.max(0, currentIndex + direction));
+    setImageWidth(figure, imageWidths[nextIndex]);
+    showToast(`Image width set to ${imageWidths[nextIndex]}%.`);
+  }, true);
+
+  canvas.addEventListener("click", (event) => {
+    if (currentSurface !== "preview") return;
+    const link = event.target.closest("a");
+    if (link) {
+      const rawHref = link.getAttribute("href") || "";
+      const targetGuide = guides.find((g) => link.href === location.origin + appRoute(g.path) || rawHref === g.path);
+      if (!targetGuide) {
+        event.preventDefault();
+      } else if (appBasePath && rawHref === targetGuide.path) {
+        event.preventDefault();
+        window.open(appRoute(targetGuide.path), "_blank", "noopener,noreferrer");
+      }
+    }
+    const managedHelp = event.target.closest('[data-action="managed-help"]');
+    if (managedHelp) openManagedDialog(managedHelp.closest("[data-managed-content]"));
+  });
+
+  const markInlinePatternDirty = () => {
+    noteContentEdit();
+    markDraft();
+    scheduleAutoSave();
+    updatePreviewStaleness();
+  };
+
+  writerMount.addEventListener("mousedown", (event) => {
+    const field = event.target.closest("[data-pattern-inline-field]");
+    if (!field) return;
+    event.stopPropagation();
+    field.focus({ preventScroll: true });
+  }, true);
+
+  writerMount.addEventListener("input", (event) => {
+    if (!event.target.closest("[data-pattern-inline-field]")) return;
+    markInlinePatternDirty();
+  }, true);
+
+  writerMount.addEventListener("focusout", (event) => {
+    const field = event.target.closest("[data-pattern-inline-field]");
+    if (!field) return;
+    const block = field.closest("[data-folio-pattern]");
+    if (!block || (event.relatedTarget && block.contains(event.relatedTarget))) return;
+    updateInlinePattern(block);
+  }, true);
+
+  writerMount.addEventListener("keydown", (event) => {
+    const field = event.target.closest("[data-pattern-inline-field]");
+    if (!field) return;
+    if (event.key === "Enter" || event.key === "Escape") {
+      event.preventDefault();
+      field.blur();
+    }
+  }, true);
+
+  writerMount.addEventListener("paste", (event) => {
+    if (!event.target.closest("[data-pattern-inline-field]")) return;
+    event.preventDefault();
+    const text = (event.clipboardData?.getData("text/plain") || "").replace(/\s+/g, " ");
+    document.execCommand("insertText", false, text);
+  }, true);
+
+  writerMount.addEventListener("click", (event) => {
+    const writerLink = event.target.closest("a");
+    if (writerLink) {
+      event.preventDefault();
+      try {
+        const from = writerEditor.view.posAtDOM(writerLink, 0);
+        const to = writerEditor.view.posAtDOM(writerLink, writerLink.childNodes.length);
+        writerEditor.commands.setTextSelection({ from, to });
+      } catch {
+        // The current editor selection remains the fallback context.
+      }
+      openWriterLinkEditor();
+      return;
+    }
+    const figure = event.target.closest("[data-image-block]");
+    if (figure) {
+      selectImage(figure);
+      return;
+    }
+    const directBlock = event.target.closest("[data-folio-pattern]");
+    if (directBlock) {
+      const type = directBlock.dataset.patternType || directBlock.dataset.pattern;
+      if (event.target.closest("[data-pattern-add-step]")) {
+        event.preventDefault();
+        const stepCount = directBlock.querySelectorAll("[data-pattern-step]").length;
+        if (type === "summary-with-steps" && stepCount >= 10) return;
+        if (updateInlinePatternData(directBlock, (data) => ({
+          ...data,
+          steps: [...(data.steps || []), { instruction: "", assetId: "" }],
+        }), `[data-pattern-step]:nth-child(${stepCount + 1}) [data-pattern-inline-field="step-instruction"]`)) showToast("Step added");
+        return;
+      }
+      const removeStep = event.target.closest("[data-pattern-remove-step]");
+      if (removeStep) {
+        event.preventDefault();
+        if (type === "summary-with-steps" && directBlock.querySelectorAll("[data-pattern-step]").length <= 2) return;
+        const index = Number(removeStep.dataset.patternRemoveStep);
+        if (updateInlinePatternData(directBlock, (data) => ({
+          ...data,
+          steps: (data.steps || []).filter((_, itemIndex) => itemIndex !== index),
+        }), '[data-pattern-step] [data-pattern-inline-field="step-instruction"]')) showToast("Step removed");
+        return;
+      }
+      const media = event.target.closest("[data-pattern-inline-media]");
+      if (media) {
+        event.preventDefault();
+        const instanceId = directBlock.dataset.instanceId;
+        const kind = media.dataset.patternInlineMedia;
+        const index = Number(media.dataset.patternIndex);
+        updateInlinePattern(directBlock);
+        showAssetPicker({ patternTarget: { instanceId, kind, index } });
+        return;
+      }
+    }
+    const editPattern = event.target.closest("[data-edit-pattern]");
+    if (editPattern) {
+      const block = editPattern.closest("[data-folio-pattern]");
+      selectWriterNode(writerEditor, block, "patternBlock");
+      showPatternEditor(block);
+    }
+  });
+
+  writerSurface?.addEventListener("dragover", (event) => {
+    if (!writerLocalImageDragHasFiles(event.dataTransfer) && !writerLocalAssetDragActive(event.dataTransfer)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    clearWriterFileDropTargets();
+    const target = resolveWriterImageDropTarget(event);
+    if (target.figure) target.figure.classList.add("is-file-drop-target");
+  }, true);
+  writerSurface?.addEventListener("dragleave", (event) => {
+    if (!(event.relatedTarget instanceof Node) || !writerSurface.contains(event.relatedTarget)) {
+      clearWriterFileDropTargets();
+    }
+  });
+  writerSurface?.addEventListener("drop", (event) => {
+    if (!writerLocalImageDragHasFiles(event.dataTransfer) && !writerLocalAssetDragActive(event.dataTransfer) && !event.dataTransfer?.files?.length) {
+      return;
+    }
+    event.preventDefault();
+    void handleLocalImageDrop(event, writerEditor);
+  }, true);
+
+  managedDialog.addEventListener("close", () => {
+    lastManagedElement?.focus?.();
+  });
+
+  const repositionSelectedImageToolbar = () => {
+    if (!selectedImage || imageToolbar.hidden || !document.body.contains(selectedImage)) return;
+    const rect = selectedImage.getBoundingClientRect();
+    if (rect.bottom <= 0 || rect.top >= window.innerHeight) {
+      hideImageToolbar();
+      return;
+    }
+    placeFloatingToolbar(imageToolbar, rect);
+  };
+
+  window.addEventListener("scroll", () => {
+    repositionSelectedImageToolbar();
+  }, { passive: true });
+
+  window.addEventListener("pagehide", flushAutoSave);
+
+  window.addEventListener("resize", () => {
+    repositionSelectedImageToolbar();
+  });
+
+  renderChangelog();
+  hydrateAssets();
+  normalizeListItems();
+  assignStableAnchors();
+  initialHTML = currentHTML();
+  savedHTML = initialHTML;
+  writerInitialContent = reviewCanvasToWriterHTML(canvas, assetById);
+  mountWriter(writerInitialContent);
+  writerInitialJSON = writerJSON();
+  ensureRevisionBaseline(
+    currentDocumentId,
+    JSON.parse(writerInitialJSON),
+    articleConfigs[currentDocumentId].title,
+  );
+  loadSavedDraft();
+  normalizeListItems();
+  hydrateAssets();
+  assignStableAnchors();
+  if (hasSavedDraft) {
+    savedHTML = currentHTML();
+    savedWorkflowJSON = workflowJSON();
+  }
+  let storedWriterContent = null;
+  try {
+    const storedWriter = demoStorage?.getItem(writerStorageKey(currentDocumentId));
+    if (storedWriter) storedWriterContent = readStoredWriterDocument(currentDocumentId, storedWriter);
+  } catch {
+    // The normalized review fixture remains available.
+  }
+  mountWriter(storedWriterContent || (hasSavedDraft ? reviewCanvasToWriterHTML(canvas, assetById) : writerInitialContent));
+  writerHasSavedDraft = Boolean(storedWriterContent || hasSavedDraft);
+  writerSavedJSON = writerHasSavedDraft ? writerJSON() : writerInitialJSON;
+  let writerHydration = Promise.resolve();
+  if (storedWriterContent) {
+    writerHydration = hydrateLocalWriterDocument(storedWriterContent).then((hydrated) => {
+      mountWriter(hydrated);
+      writerSavedJSON = writerJSON();
+      updateWriterStats();
+      updateIssues();
+      updateSaveState();
+    });
+  }
+  lastMappedReviewHTML = "";
+  lastPreviewFingerprint = "";
+  lastPreviewStats = "";
+  lastPreviewTitle = "";
+  previewBuilt = false;
+  previewContentGeneration = 0;
+  adoptDraftGenerations({
+    contentSaved: Boolean(writerHasSavedDraft || hasSavedDraft || hasSavedTitle),
+    workflowSaved: Boolean(writerHasSavedDraft || hasSavedDraft || hasSavedTitle),
+  });
+  lockPreviewSubtree(canvas);
+  updateJumpLinks();
+  updateIssues();
+  updateHistoryButtons();
+  updateSaveState();
+  const writerTopbar = document.querySelector("[data-writer-topbar]");
+  const syncTopbarVisibleHeight = () => {
+    if (!writerTopbar) return;
+    const bottom = Math.max(0, Math.round(writerTopbar.getBoundingClientRect().bottom));
+    document.documentElement.style.setProperty("--topbar-visible-h", `${bottom}px`);
+  };
+  syncTopbarVisibleHeight();
+  window.addEventListener("scroll", syncTopbarVisibleHeight, { passive: true });
+  window.addEventListener("resize", syncTopbarVisibleHeight, { passive: true });
+  document.querySelector('[data-action="dismiss-banner"]')?.addEventListener("click", (event) => {
+    event.currentTarget.closest("[data-preservation-banner]")?.setAttribute("hidden", "");
+    syncTopbarVisibleHeight();
+  });
+  updateReviewUI();
+  updateArticleChrome(currentDocumentId);
+  showSurface("write");
+  captureDocumentState();
+  // Restore the requested document before a launch action reads or changes it.
+  // Initial local-image hydration must finish before switching document slots.
+  void writerHydration.then(async () => {
+    const routeGuide = guides.find(g => g.path === stripAppBase(location.pathname));
+    if (routeGuide) launchQuery.set("draft", routeGuide.id);
+    const hasDraftTarget = launchQuery.has("draft");
+    if (hasDraftTarget) {
+      const requestedDraft = launchQuery.get("draft");
+      const documentId = ({
+        existing: "existing",
+        template: "new",
+        blank: "scratch",
+      })[requestedDraft]
+        || (templateDocument(requestedDraft) ? requestedDraft
+          : isCustomDraftId(requestedDraft) && articleConfigs[requestedDraft] ? requestedDraft
+            : isCenterArticleId(requestedDraft) && articleConfigs[requestedDraft] ? requestedDraft
+              : routeGuide?.id);
+      if (!documentId) {
+        openArticlesDialog();
+        return;
+      }
+      await switchDocument(documentId, { hydrateWriter: true });
+    }
+    if (launchQuery.get("surface") === "preview") refreshPreview();
+    if (!hasDraftTarget) {
+      if (launchQuery.get("entry") === "articles") openArticlesDialog();
+      if (launchQuery.get("tool") === "starters") openArticlesDialog();
+    }
+    if (launchQuery.get("tool") === "section-editor") {
+      const section = WRITER_SECTION_GALLERY_DEFINITIONS.find(
+        (definition) => definition.type === launchQuery.get("section"),
+      );
+      if (section) {
+        showPatternEditor(null, section.type, null, WRITER_PATTERN_INSERTION_ORIGINS.writerSectionGallery);
+      } else {
+        showPatternGallery();
+      }
+    }
+    if (launchQuery.get("tool") === "review") openReviewDialog();
+    if (launchQuery.get("tool") === "assets") showAssetPicker();
+    if (launchQuery.get("tool") === "issues") showIssuesDrawer();
+    if (launchQuery.get("tool") === "package") showExportPackage();
+    if (launchQuery.get("tool") === "activity") openActivityDrawer();
+    if (launchQuery.get("tool") === "revision-compare") showRevisionCompare();
+    if (launchQuery.get("tool") === "related-links") showRelatedLinkFinder();
+  });
+})();

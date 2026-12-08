@@ -1,0 +1,25 @@
+{
+  "schema_version": "minimus-folio-preservation-allowlist.v1",
+  "files": [
+    "LICENSE",
+    "NOTICES.txt",
+    "README.txt",
+    "app.js",
+    "assets/atkinson-hyperlegible-next-OFL.txt",
+    "assets/atkinson-hyperlegible-next-latin-wght-italic.woff2",
+    "assets/atkinson-hyperlegible-next-latin-wght-normal.woff2",
+    "assets/folio-lockup-320.png",
+    "assets/folio-mark-128.png",
+    "assets/folio-mark-square.svg",
+    "assets/folio-mark.svg",
+    "assets/folio-wordmark-320.png",
+    "assets/toolbar.png",
+    "brand-tokens.css",
+    "index.html",
+    "publish-center.mjs",
+    "robots.txt",
+    "routes.mjs",
+    "serve.mjs",
+    "styles.css"
+  ]
+}

@@ -1,0 +1,40 @@
+/* Minimus Folio brand colors */
+:root {
+  /* Core surfaces and ink (Day — field-guide paper) */
+  --folio-paper: #f2ead3;
+  --folio-surface: #fffdf7;
+  --folio-surface-pure: #ffffff;
+  --folio-ink: #323631;
+  --folio-ink-soft: #5f554a;
+  --folio-rule: #dcd2b8;
+
+  /* Folio teal accents */
+  --folio-teal: #4f8e90;        /* display, borders, rules, icon accents          */
+  --folio-teal-ink: #2f6567;    /* AA body text, links, primary button fills      */
+  --folio-teal-dark: #234c4e;   /* hover/pressed button fills and high-contrast   */
+  --folio-teal-soft: #e6f1f1;   /* soft washes and active pill surfaces           */
+
+  /* Night surface and accents (deep indigo) */
+  --folio-night-surface: #10152e;
+  --folio-night-ink: #e9decc;
+  --folio-night-teal: #91c0bc;
+}
+
+/*
+ * Contrast (WCAG 2.1, measured):
+ *   --folio-ink        on --folio-paper         10.24:1  AA + AAA, any text size
+ *   --folio-ink        on --folio-surface-pure  12.30:1  AA + AAA, any text size
+ *   --folio-ink-soft   on --folio-paper          6.06:1  AA, any text size
+ *   --folio-ink-soft   on --folio-surface-pure   7.28:1  AA + AAA, any text size
+ *   --folio-teal       on --folio-paper          3.12:1  large text / UI borders only — FAILS AA body text
+ *   --folio-teal       on --folio-surface-pure   3.75:1  large text / UI borders only — FAILS AA body text
+ *   --folio-teal-ink   on --folio-paper          5.50:1  AA, any text size
+ *   --folio-teal-ink   on --folio-surface-pure   6.61:1  AA, any text size
+ *   --folio-teal-ink   on --folio-teal-soft      5.73:1  AA, any text size
+ *   --folio-teal-dark  on --folio-paper          7.89:1  AA + AAA, any text size
+ *   --folio-night-ink  on --folio-night-surface 13.51:1  AA + AAA, any text size
+ *   --folio-night-teal on --folio-night-surface  8.96:1  AA + AAA, any text size
+ *
+ * Keep body text and interactive labels on --folio-ink, --folio-ink-soft, or
+ * --folio-teal-ink; reserve --folio-teal for icons, borders, and large display accents.
+ */

@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to Minimus Folio are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.0.0]
+
+Initial public release of **Minimus Folio** (*Publish governed documentation pipelines*), part of the [Minimus Suite](https://minimus.digital/folio/).
+
+- **Browser-local editorial workspace**: Offline-first writing environment with zero external network requests (`connect-src 'none'`), structured section patterns, live Preview (Desktop and Narrow), and a 50-draft local library.
+- **Article Health & writing standards**: Structural checks for headings, links, images, alt text, and preview freshness alongside six advisory writing standards (*Answer first*, *Key takeaways*, *Question headings*, *Fewer richer blocks*, *Media earns space*, and *Clean handoff*).
+- **Revision Compare & checkpoints**: Five diff views (*Change list*, *Edits in place*, *Only the new words*, *Current beside updated*, and *Changes hidden*) plus browser-local checkpoints.
+- **Portable exports & round-trip import**: Export HTML review reports, JSON review packages, ZIP bundles with staged images, Markdown with section markers, and Storyblok Richtext v2 or Blok JSON; re-import JSON, Markdown, and Storyblok files up to 2 MB.
+- **Shared help center & static publish**: Open and write back a shared folder (`catalog.json`, `articles/<id>.json`, `images/<sha256>`) and run `publish-center.mjs` to generate a standalone static help site with client-side search (`search-index.js`).
+
+[Unreleased]: https://github.com/thegitpit/minimus-folio/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/thegitpit/minimus-folio/releases/tag/v1.0.0

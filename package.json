@@ -1,7 +1,7 @@
 {
   "name": "minimus-folio",
   "version": "1.0.0",
-  "description": "Publish governed documentation pipelines — browser-local editorial authoring, structured sections, and review exports.",
+  "description": "A browser-local editor for drafting, reviewing, and publishing structured help-center content.",
   "license": "MIT",
   "author": {
     "name": "Chris Iacofano",

@@ -7,10 +7,11 @@
 
 # Minimus Folio
 
-**Publish governed documentation pipelines.**  
+**A browser-local editor for drafting, reviewing, and publishing structured help-center content.**
+
 **Chris Iacofano** · [minimus.digital/folio/](https://minimus.digital/folio/)
 
-Minimus Folio is a browser-local editor for structured editorial authoring, documentation governance, and verifiable static publishing. Open a sample guide, edit against structured section patterns, preview the page, and export a review bundle or publish a local help center directory. Drafts save in your browser.
+Open a sample guide, draft with reusable sections, and preview the page. Export a review bundle or publish a local help center directory. Drafts save in your browser.
 
 **[Try the live demo →](https://thegitpit.github.io/minimus-folio/)** *(runs entirely in your browser; nothing is uploaded)*
 
@@ -127,3 +128,5 @@ Bug reports, ideas, and small fixes are welcome. See [CONTRIBUTING.md](CONTRIBUT
 The Minimus Folio code is available under the [MIT License](LICENSE). The bundled dependencies and Atkinson Hyperlegible Next font keep their respective terms. See [third-party notices](NOTICES.txt) and the [Atkinson Hyperlegible Next font license](assets/atkinson-hyperlegible-next-OFL.txt). Review the notices when dependencies change.
 
 You may redistribute the Minimus Folio name, logo, and wordmark as bundled with an unmodified copy of the portable demo. Use your own branding when you distribute a modified version or present a fork as a separate project.
+
+See the [brand guide](docs/branding.md) for the wordmark, palette, product description, and screenshot recipe.

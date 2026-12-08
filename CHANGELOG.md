@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Aligned the product description across the README and live demo, and updated the share card and product screenshots with live Writer captures.
+
 ## [1.0.0]
 
 Initial public release of **Minimus Folio** (*Publish governed documentation pipelines*), part of the [Minimus Suite](https://minimus.digital/folio/).

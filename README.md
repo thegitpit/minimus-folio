@@ -1,4 +1,4 @@
-![Minimus Folio — draft, review, and publish structured documentation](docs/social-preview.png)
+![Minimus Folio Writer workspace with the Outline, draft, and Editing tools](docs/social-preview.png)
 
 [![CI](https://github.com/thegitpit/minimus-folio/actions/workflows/ci.yml/badge.svg)](https://github.com/thegitpit/minimus-folio/actions/workflows/ci.yml)
 [![Live Demo](https://img.shields.io/badge/demo-live%20on%20GitHub%20Pages-2f6567)](https://thegitpit.github.io/minimus-folio/)

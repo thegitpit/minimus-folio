@@ -2069,6 +2069,7 @@ import {
     hideImageToolbar();
     window.setTimeout(() => {
       if (!drawer.hidden && drawerMode === mode) {
+        if (!initialFocus && drawerBody.contains(document.activeElement)) return;
         if (initialFocus) drawer.scrollTop = 0;
         drawer.querySelector(initialFocus || "button:not([hidden]), input, textarea")?.focus({ preventScroll: Boolean(initialFocus) });
       }

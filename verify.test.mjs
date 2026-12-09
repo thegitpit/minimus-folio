@@ -1077,10 +1077,16 @@ test("Editorial standards, compare display, article goals, and review file", asy
   await expect(drawer.locator("[data-health-standard-action='relative-link-handoff']")).toHaveCount(0);
   await drawer.locator("[data-health-standard-action='key-takeaways']").click();
   await expect(drawer.locator("[data-key-takeaways-placement]")).toContainText('before "What\'s going wrong"');
-  await drawer.locator("[data-macro-field='featureName']").fill("Password reset");
-  await drawer.locator("[data-macro-field='readerOutcome']").fill("sign in again");
+  const featureName = drawer.locator("[data-macro-field='featureName']");
+  await p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(featureName).toBeFocused();
+  await featureName.fill("Password reset");
+  const readerOutcome = drawer.locator("[data-macro-field='readerOutcome']");
+  await readerOutcome.fill("sign in again");
+  await expect(readerOutcome).toHaveValue("sign in again");
   await drawer.locator("[data-apply-pattern]").click();
   await expect(editor.locator("[data-pattern-type='quick-answer']")).toContainText("Password reset");
+  await expect(editor.getByRole("heading", { name: "What's going wrong", exact: true })).toHaveCount(1);
   const blockOrder = await editor.evaluate((root) =>
     [...root.children].slice(0, 3).map((node) => node.dataset.patternType || node.tagName.toLowerCase()),
   );

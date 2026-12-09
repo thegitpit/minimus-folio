@@ -232,9 +232,10 @@ export const createReviewDrawers = ({
     }
     const selectsWholeNode = node.isAtom && !node.isText;
     const selectionPosition = selectsWholeNode ? position : Math.min(position + (node.isText ? 0 : 1), writerEditor.state.doc.content.size);
+    // Focus synchronously below so a queued Writer focus cannot interrupt a form opened from this finding.
     const selected = (selectsWholeNode
-      ? writerEditor.chain().focus().setNodeSelection(position)
-      : writerEditor.chain().focus().setTextSelection(selectionPosition)).run();
+      ? writerEditor.chain().setNodeSelection(position)
+      : writerEditor.chain().setTextSelection(selectionPosition)).run();
     if (!selected) return null;
     writerEditor.view.focus();
     const targetNode = writerEditor.view.nodeDOM(position);

@@ -69,6 +69,15 @@
           ]
         },
         {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The --check plan is read-only. Read blockers even when the check command succeeds. An attempted publish with blockers returns a nonzero exit status and keeps the current site."
+            }
+          ]
+        },
+        {
           "type": "heading",
           "attrs": {
             "level": 2,
@@ -118,6 +127,15 @@
           "content": [
             {
               "type": "text",
+              "text": "Approval covers the title, article content, image references, path, and category. Review notes and save times stay outside the approval fingerprint. After changing approved content, save the edit and approve its new revision before publishing."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
               "text": "Keep your source article editable in Folio. See "
             },
             {
@@ -128,6 +146,31 @@
                   "type": "link",
                   "attrs": {
                     "href": "/save-a-draft"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "For revision diffs, browser verification, and automatic runs, see "
+            },
+            {
+              "type": "text",
+              "text": "Run the local publishing workflow",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "/run-the-local-workflow"
                   }
                 }
               ]
@@ -166,6 +209,6 @@
   },
   "content_fingerprint": {
     "algorithm": "fnv1a32-non-security",
-    "value": "fnv1a32-4f8825c3"
+    "value": "fnv1a32-ee69f318"
   }
 }

@@ -21,6 +21,18 @@
       "updated": "2026-12-08T00:00:00.000Z"
     },
     {
+      "id": "folio-rollback-a-publish",
+      "path": "/rollback-a-publish",
+      "category": "Publishing",
+      "updated": "2026-12-08T00:00:00.000Z"
+    },
+    {
+      "id": "folio-run-the-local-workflow",
+      "path": "/run-the-local-workflow",
+      "category": "Publishing",
+      "updated": "2026-12-08T00:00:00.000Z"
+    },
+    {
       "id": "folio-review-a-draft",
       "path": "/review-a-draft",
       "category": "Writing",
@@ -30,6 +42,6 @@
   "helpUrl": "https://github.com/thegitpit/minimus-folio/issues",
   "categoryDescriptions": {
     "Writing": "Start a draft, use Writer, and keep a copy you can reopen.",
-    "Publishing": "Check, approve, and publish updates to a Folio help center."
+    "Publishing": "Publish, verify, automate, and restore help center updates."
   }
 }

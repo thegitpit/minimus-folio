@@ -32,13 +32,17 @@ Markdown does not include them. Review downloads are for reading and sharing.
 Storyblok export writes Richtext v2 or Blok JSON. The Blok mapping stays in
 this browser.
 
-Open center folder reads a shared catalog, review files, and images. Save
-center article writes that folder back. Add to center gives a scratch draft a
-center id, path, and category.
+Open center folder reads a shared catalog, review files, and images. With
+write access, Save center article writes back to the folder. Add to center
+gives a My drafts article an ID, path, and category. If write access is
+unavailable, open the folder read-only and use Save center article to
+download replacement files. Follow the prompt to place the files. Use Check
+review file to compare the latest review file before downloading.
 
-Try the bundled sample-center folder. It contains the Minimus Folio Help
-Center with three published guides and one unpublished review draft. Open a copy
-of the folder to edit it. Save your changes before publishing your copy.
+Try the bundled sample-center folder. It contains five publishable guides
+and one unpublished review draft. Open a copy to edit it and pass the copy's
+path as --center. In Review, choose Publishable for the public site for an
+eligible article, then save it to the center.
 
 Publish the sample using this command.
 
@@ -48,8 +52,15 @@ Choose a new or empty output directory. Publish builds and verifies the site
 before installing it. Keep .folio-publish-manifest in the output so Folio can
 verify and replace it on later runs. Use a different directory for old output
 without a manifest or for output that contains local edits or extra files.
-Serve the output with a static web server to use its category links and
-search. Storyblok stays an export beside that site.
+Serve the output folder with a static web server. If Python 3 is installed,
+the following serves it at http://127.0.0.1:4174/.
+
+  python3 -m http.server 4174 --bind 127.0.0.1 --directory folio-help-site
+
+For a site served at a subpath, add --base /help/ with your actual URL prefix.
+Use categories and breadcrumbs to browse, or search by keyword or question.
+Results show a linked article title, category, and excerpt. Try searching
+for "How do I roll back a publish?"
 Check linkWarnings in the publish report for links to missing pages,
 unpublished articles, or missing headings. The report identifies the source
 article, link text, and destination. Warnings are advisory.
@@ -58,15 +69,21 @@ Add --check to inspect the publish plan and its changes in read-only mode.
 Use node publish-center.mjs --center sample-center --approve <article-id>
 to approve the saved revision. Add --revision <revision-id> to require the
 exact reviewed revision. Use --require-approval when publishing to
-require a matching revision approval for every publishable article.
+require a matching revision approval for every publishable article. An
+approved article needs a new approval after a change to its public revision.
 
-After replacing a published site, Folio keeps one prior build beside the
-output. Restore it with this command.
+After replacing a published site, Folio keeps one prior build in the sibling
+.<output-name>.folio-previous directory. Restore it with this command.
 
   node publish-center.mjs --rollback --out folio-help-site
 
 Folio checks both builds against their manifests and swaps them. Run the
 command again to switch back. Center articles and approvals stay as they were.
+
+The source checkout includes the Markdown inbox, JSON review queue, watcher,
+Chromium verification, release-note drafts, and section pattern reference.
+See the "Run the local publishing workflow" guide in the sample center or
+https://github.com/thegitpit/minimus-folio/blob/main/README.md#run-the-workflow-locally
 
 The Minimus Folio code is available under the MIT License in LICENSE.
 Third-party terms are in NOTICES.txt and assets/atkinson-hyperlegible-next-OFL.txt.

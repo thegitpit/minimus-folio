@@ -36,7 +36,7 @@ export const guides = [
       ],
       [
         "What if the preview is stale?",
-        "Return to Write to change the wording. Open Preview again after editing. Use Refresh preview if needed. Preview stays in this browser. To publish, keep articles in a shared folder and run the local publish step. That writes a separate public directory with a home, categories, and search. Storyblok stays an export beside that directory.",
+        "Return to Write to change the wording. Open Preview again after editing. Use Refresh preview if needed. Preview stays in this browser. For a public site, save the article to a center folder and run the local publisher. The portable demo includes a sample-center folder and publishing instructions in README.txt. The published site has categories, breadcrumbs, and search by keyword or question.",
       ],
     ],
   },
@@ -57,6 +57,10 @@ export const guides = [
       [
         "How do I share the result?",
         "In Review, choose Download review file. Open the downloaded HTML and check the findings, the revision summary, and any comments or decision notes. The HTML report and the review JSON include those notes. Importing that JSON restores them on the draft the file belongs to. Markdown stays the article and does not include the notes. Check image availability before sharing. For a ZIP with article data, the report and available images, expand Review data (JSON), choose Open export options and then select Download review file with images (.zip). Export options can also copy or download Markdown. Importing that Markdown restores the section patterns along with the text. Storyblok export writes Richtext v2 or Blok JSON. Import those files later from Choose an article. You decide who receives the file.",
+      ],
+      [
+        "How do I prepare an article to publish?",
+        "Ready for review records editorial readiness. For an article opened from a center folder, set Publishable for the public site in Review, then choose Save center article. Use the publisher to check the proposed changes. If your workflow requires approval, review and approve the saved revision before publishing. See Check and approve a help center update in the portable sample center.",
       ],
     ],
   },

@@ -72,6 +72,41 @@
           "content": [
             {
               "type": "text",
+              "text": "Use "
+            },
+            {
+              "type": "text",
+              "text": "Ready for review",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to record editorial readiness. For a center article, use "
+            },
+            {
+              "type": "text",
+              "text": "Publishable for the public site",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " when the article is eligible to publish, then save it to the center. A publish workflow that requires approval also needs approval of the saved revision."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
               "text": "If you need an article to try this with, see "
             },
             {
@@ -120,6 +155,6 @@
   },
   "content_fingerprint": {
     "algorithm": "fnv1a32-non-security",
-    "value": "fnv1a32-38df7aee"
+    "value": "fnv1a32-96c0ba12"
   }
 }

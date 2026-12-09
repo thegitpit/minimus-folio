@@ -6,7 +6,7 @@ Use **Minimus Folio** as the product name. Use the same short description in Git
 
 > A browser-local editor for drafting, reviewing, and publishing structured help-center content.
 
-The [product overview](https://minimus.digital/folio/) explains the project. The [live demo](https://thegitpit.github.io/minimus-folio/) opens Writer. Use the in-app names **Write**, **Preview**, **Article Health**, and **Revision Compare** when describing workflows. Describe Article Health as structural checks and advisory writing standards. Review downloads require blockers to be cleared.
+Use the in-app names **Write**, **Preview**, **Article Health**, and **Revision Compare** when describing editorial workflows. Describe Article Health as structural checks and advisory writing standards. Review downloads require blockers to be cleared. Use **Ready for review** for editorial readiness and **Publishable for the public site** for publication eligibility. A revision approval belongs to the local publisher and covers a specific saved revision. [Product overview](https://minimus.digital/folio/) · [Live Writer demo](https://thegitpit.github.io/minimus-folio/)
 
 ## Visual identity
 

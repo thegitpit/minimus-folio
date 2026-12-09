@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Aligned the README, portable demo instructions, in-app guides, and sample help center with the v1.1 publishing workflow, including local automation and rollback.
+
 ## [1.1.0]
 
 Minimus Folio 1.1 adds a local workflow for reviewing and publishing help center updates. The portable demo includes a Folio Help Center you can edit and publish yourself.

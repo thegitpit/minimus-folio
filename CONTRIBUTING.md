@@ -51,7 +51,7 @@ corepack pnpm verify:preview
 - **Keep bundled files in sync**: If you add, rename, or remove shipped files in `build.mjs`, update `demo/package-allowlist.json` to match.
 - **Third-party notices**: Whenever runtime dependencies or bundled fonts change, run `corepack pnpm build:demo`, review the generated `dist-demo/NOTICES.txt` (or font OFL license), and update the checked-in file.
 - **Sample guides & toolbar asset**: Edit `guides.js` to keep the bundled guides, comparison baseline, picker, routes, and related links aligned. `assets/toolbar.png` was captured from Chromium at a 1440 × 960 viewport; if you recapture it, update its dimensions and byte count in `guides.js` (note that `toolbar.png` is also referenced in `build.mjs`, `app.js`, and `review-bundle.js`).
-- **User-facing copy**: When a label, guide, or download changes, update `README.md`, the matching passage in `guides.js`, and the `Unreleased` section of `CHANGELOG.md`. Update `demo/README.txt` when the portable demo instructions change. The in-app **What’s new** list (`changelogUpdates` in `app.js`) changes only when `package.json` version changes, because that list is labeled with the package version.
+- **User-facing copy**: Keep `README.md`, `demo/README.txt`, the in-app guides in `guides.js`, and related articles in `demo/sample-center/` aligned when a workflow changes. Add a release note under **Unreleased**. Keep the bundled editorial-review draft unpublished. If the sample-center files change, update the package allowlist as needed and verify the published links and searches. Update **What’s new** in `app.js` when `package.json` version changes.
 - **Line endings**: This repository uses LF line endings (enforced via `.gitattributes`) so generated notice byte comparisons stay identical across macOS, Linux, and Windows.
 
 ## Releases (maintainers)
@@ -60,4 +60,4 @@ Releases are automated by `.github/workflows/release.yml`:
 1. Update `version` in `package.json`, move the `Unreleased` notes in `CHANGELOG.md` into a matching version section, and add that entry to `changelogUpdates` in `app.js`.
 2. Verify with `corepack pnpm verify`, commit, and merge to `main`.
 3. Create and push an annotated tag matching `package.json` (for example, `git tag -a v1.0.0 -m "Minimus Folio v1.0.0" && git push origin v1.0.0`).
-4. GitHub Actions verifies the build, packages `minimus-folio-demo-*.tar.gz`, verifies `SHA256SUMS` and `git_dirty: false`, and publishes the GitHub Release automatically.
+4. GitHub Actions builds the portable archive, checks `SHA256SUMS` and `git_dirty: false`, runs the full suite against the extracted archive, and publishes the GitHub Release automatically.

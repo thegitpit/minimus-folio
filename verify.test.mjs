@@ -75,6 +75,10 @@ const { createDemoServer, safePackagePath } = await import(
   pathToFileURL(root + "/serve.mjs")
 );
 const output = resolve(".artifacts/walkthrough");
+const samplePublishedIds = [
+  "folio-save-a-draft", "folio-publish-a-help-center", "folio-check-a-publish",
+  "folio-rollback-a-publish", "folio-run-the-local-workflow",
+];
 test("Static package, routes, notices and exact allowlist", async () => {
   const list = JSON.parse(await readFile("demo/package-allowlist.json"));
   await validateDemoAllowlist(root, list);
@@ -154,7 +158,7 @@ test("Static portable archive publishes from a symlinked extraction path", async
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.stdout.trim(), "the publisher emits a report when invoked through a symlink");
   const report = JSON.parse(result.stdout);
-  assert.equal(report.published.length, 3);
+  assert.deepEqual(report.published.map(({ id }) => id), samplePublishedIds);
   assert.deepEqual(report.linkWarnings, []);
   const search = await readFile(join(output, "search-index.js"), "utf8");
   const { folioSearch } = vm.runInNewContext(`${search}\nglobalThis`);
@@ -3662,9 +3666,7 @@ test("The portable Minimus Folio Help Center can be edited, published, browsed, 
       return JSON.parse(result.stdout);
     };
     const first = publish();
-    assert.deepEqual(first.published.map(({ id }) => id), [
-      "folio-save-a-draft", "folio-publish-a-help-center", "folio-check-a-publish",
-    ]);
+    assert.deepEqual(first.published.map(({ id }) => id), samplePublishedIds);
     assert.deepEqual(first.skipped, [{
       id: "folio-review-a-draft", path: "/review-a-draft", reason: "not publishable",
     }]);
@@ -3734,11 +3736,17 @@ test("The portable Minimus Folio Help Center can be edited, published, browsed, 
       ["How do I check for broken links and missing images?", checkTitle],
       ["Where can I approve a saved revision?", checkTitle],
       ["Where do I see publish blockers?", checkTitle],
+      ["How do I roll back a publish?", "Roll back a help center publish"],
+      ["How do I generate release notes?", "Run the local publishing workflow"],
     ];
     for (const [query, title] of queries) {
       await search.fill(query);
       await expect(searchResults.getByRole("link").first(), query).toHaveText(title);
     }
+    await searchResults.getByRole("link", { name: "Run the local publishing workflow" }).click();
+    await expect(siteHeading("Run the local publishing workflow")).toBeVisible();
+    await expect(site.locator("main strong").filter({ hasText: "--revision REVISION_ID" })).toBeVisible();
+    assert.equal(await site.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     await search.fill("broken links");
     await expect(searchResults.getByRole("link")).toHaveCount(1);
     const firstResult = searchResults.getByRole("listitem").first();
@@ -3802,6 +3810,14 @@ test("The portable Minimus Folio Help Center can be edited, published, browsed, 
     await expect(site.locator("main")).toContainText(sentence);
     await search.fill(sentence);
     await expect(searchResults.getByRole("link", { name: publishTitle, exact: true })).toBeVisible();
+
+    const articlePicker = editor.locator("[data-articles-dialog]");
+    for (const title of [checkTitle, "Roll back a help center publish", "Run the local publishing workflow"]) {
+      if (!await articlePicker.isVisible()) await openArticles();
+      await editor.getByRole("button", { name: title, exact: true }).click();
+      await expect(editor.locator("[data-writer-title]")).toHaveText(title);
+    }
+    await expect(editor.locator("[data-writer-editor]")).toContainText("--revision REVISION_ID");
   });
 });
 
@@ -3821,7 +3837,7 @@ test("Publish reports the Folio sample link when its destination becomes unpubli
     assert.equal(await publicText(out), before);
     const result = runPublishCenter(center, out, options);
     assert.deepEqual(result, check);
-    assert.deepEqual(result.published.map(({ id }) => id), ["folio-save-a-draft", "folio-check-a-publish"]);
+    assert.deepEqual(result.published.map(({ id }) => id), samplePublishedIds.filter((id) => id !== "folio-publish-a-help-center"));
     assert.deepEqual(result.linkWarnings, [{
       source: {
         id: "folio-save-a-draft",
@@ -4044,10 +4060,8 @@ test("Local browser verification blocks a staged search failure and preserves th
       assert.equal(result.status, status, result.stderr || result.stdout);
       return JSON.parse(result.stdout);
     };
-    approve("folio-save-a-draft");
-    approve("folio-publish-a-help-center");
-    approve("folio-check-a-publish");
-    assert.deepEqual(run(0).publish.verification, { status: "passed", pages: 6, images: 1, headingLinks: 1, failures: [] });
+    for (const id of samplePublishedIds) approve(id);
+    assert.deepEqual(run(0).publish.verification, { status: "passed", pages: 8, images: 1, headingLinks: 1, failures: [] });
     assert.deepEqual(run(0).publish.verification, { status: "skipped", reason: "output is unchanged" });
     const before = await publicText(out);
 
@@ -4259,7 +4273,7 @@ test("Generated Folio release notes update one watched draft and publish after r
       center: "center", inbox: "inbox", out: "site", base: "/folio-help/", verifySite: true, blockOnWarnings: true,
     }));
     await writeFile(source, JSON.stringify(initial));
-    for (const id of ["folio-save-a-draft", "folio-publish-a-help-center", "folio-check-a-publish"]) {
+    for (const id of samplePublishedIds) {
       const result = spawnSync(process.execPath, [
         resolve("scripts/publish-center.mjs"), "--center", center, "--approve", id,
       ], { encoding: "utf8" });

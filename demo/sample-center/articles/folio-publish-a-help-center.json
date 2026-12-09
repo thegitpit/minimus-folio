@@ -156,8 +156,52 @@
                       "text": ". If you opened the folder read-only, follow the prompt to place the downloaded replacement files in the center folder."
                     }
                   ]
+                },
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "If Folio detects that the folder changed since you opened it, review the conflict before replacing the folder copy. Loading the folder copy discards your unsaved browser changes."
+                    }
+                  ]
                 }
               ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "For a new center article from "
+            },
+            {
+              "type": "text",
+              "text": "My drafts",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", open a writable center and choose "
+            },
+            {
+              "type": "text",
+              "text": "Add to center",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". Give the draft a unique ID, public path, and category."
             }
           ]
         },
@@ -224,6 +268,46 @@
           "content": [
             {
               "type": "text",
+              "text": "When upgrading a site published by Folio 1.0, choose a fresh output directory. Keep the generated .folio-publish-manifest in the new output so Folio can verify and replace it on later publishes."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "what-readers-can-find"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "What readers can find"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Readers can browse categories, use breadcrumbs to move up from an article, or search by keyword or question. Results include a linked title, category, and short excerpt. Search runs in the browser using an index of published articles."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Set title in catalog.json to name your site. Add categoryDescriptions for the home and category pages. Set helpUrl to show a Get help link. It accepts HTTP, HTTPS, mailto, or a root-relative URL. Folio prefixes root-relative links with the publishing base."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
               "text": "Need an article to work on first? See "
             },
             {
@@ -268,6 +352,31 @@
               "text": "."
             }
           ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "To restore an earlier site, see "
+            },
+            {
+              "type": "text",
+              "text": "Roll back a help center publish",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "/rollback-a-publish"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
         }
       ]
     }
@@ -297,6 +406,6 @@
   },
   "content_fingerprint": {
     "algorithm": "fnv1a32-non-security",
-    "value": "fnv1a32-4f333bf2"
+    "value": "fnv1a32-0cba34a5"
   }
 }

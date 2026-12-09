@@ -1,0 +1,347 @@
+{
+  "schema_version": "minimus-folio-local-review.v1",
+  "article": {
+    "local_document_id": "folio-run-the-local-workflow",
+    "entry_mode": "folio-run-the-local-workflow",
+    "title": "Run the local publishing workflow",
+    "breadcrumb": "Minimus Folio › Help Center",
+    "kicker": "Help Center",
+    "meta": "Draft"
+  },
+  "document": {
+    "format": "tiptap-json",
+    "editor_version": "3.35.1",
+    "value": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Use the local workflow to stage Markdown drafts, review their revisions, and publish approved updates. Run these commands from a Folio source checkout with Node.js 24+ and the dependencies installed."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "set-up-the-inbox"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Set up the inbox and review a draft"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Create a center folder with a catalog.json containing {\"version\":1,\"articles\":[]} and an inbox beside it. Put a file named getting-started.md at the top of the inbox. For images, use standalone Markdown image lines with relative paths to files inside the inbox."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Save folio-local.json beside the folders. This configuration requires approval and Chromium verification before installing changes."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "{"
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "  \"center\": \"center\","
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "  \"inbox\": \"inbox\","
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "  \"out\": \"help-site\","
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "  \"requireApproval\": true,"
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "  \"blockOnWarnings\": true,"
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "  \"verifySite\": true"
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "corepack pnpm exec playwright install chromium",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "node scripts/folio-local.mjs intake folio-local.json",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "node scripts/folio-local.mjs review folio-local.json inbox-getting-started",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Review the diff and copy selected.revision. A new import starts as a draft. If you copied a sample center, review and approve each published guide as well."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "approve-and-publish-changes"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Approve and publish changes"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Replace REVISION_ID with the revision from the review report. Run the workflow once or start the watcher to process changes as they arrive."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "node scripts/folio-local.mjs approve folio-local.json inbox-getting-started --revision REVISION_ID",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "node scripts/folio-local.mjs run folio-local.json",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "node scripts/folio-local.mjs watch folio-local.json",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Read publish.verification in folio-run-report.json to see the staged browser check. A failed check keeps the current site. An edit after approval requires a new approval. If the inbox and center versions have diverged, reconcile them before retrying."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "generate-workflow-drafts"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Generate release notes or a pattern reference"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Save release-notes.json with a semantic version, a summary, and a changes array. Folio generates one Markdown file in the inbox for that version. Review and approve its saved revision like any other draft."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "node scripts/folio-local.mjs generate-release folio-local.json release-notes.json",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Set patternReference to report to stage a reference from the Writer gallery and inspect the proposed approval. Use approve to allow Folio to approve the eligible generated reference and verify the site in Chromium. Edits or changes to its placement require review."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "See "
+            },
+            {
+              "type": "text",
+              "text": "Check and approve a help center update",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "/check-a-publish"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " or the "
+            },
+            {
+              "type": "text",
+              "text": "full local workflow configuration",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://github.com/thegitpit/minimus-folio/blob/main/README.md#run-the-workflow-locally"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "review": {
+    "status": "ready_for_review",
+    "blockers": [],
+    "warnings": []
+  },
+  "publishable": true,
+  "checks": {
+    "schema_version": "minimus-folio-local-review-checks.v1",
+    "article": {
+      "local_document_id": "folio-run-the-local-workflow",
+      "title": "Run the local publishing workflow"
+    },
+    "validation": {
+      "status": "valid",
+      "reason": null,
+      "valid_instance_count": 0,
+      "instance_count": 0
+    },
+    "pattern_instances": [],
+    "stale_pattern_warnings": [],
+    "blocks_added": [],
+    "source_blocks_preserved": []
+  },
+  "content_fingerprint": {
+    "algorithm": "fnv1a32-non-security",
+    "value": "fnv1a32-4610994d"
+  }
+}

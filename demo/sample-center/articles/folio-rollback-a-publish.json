@@ -1,0 +1,180 @@
+{
+  "schema_version": "minimus-folio-local-review.v1",
+  "article": {
+    "local_document_id": "folio-rollback-a-publish",
+    "entry_mode": "folio-rollback-a-publish",
+    "title": "Roll back a help center publish",
+    "breadcrumb": "Minimus Folio › Help Center",
+    "kicker": "Help Center",
+    "meta": "Draft"
+  },
+  "document": {
+    "format": "tiptap-json",
+    "editor_version": "3.35.1",
+    "value": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Use rollback to restore the last published build after installing an update. Folio keeps one intact prior build beside the public output."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "restore-the-previous-build"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Restore the previous build"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "From the portable demo folder, run the following command. Replace folio-help-site with your public output directory."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "node publish-center.mjs --rollback --out folio-help-site",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "From the source checkout, use scripts/publish-center.mjs. In a configured local workflow, use the following command."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "node scripts/folio-local.mjs rollback folio-local.json",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Folio verifies both builds against their publish manifests and swaps them. The report lists changes to articles and files. Run rollback again to switch back."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "if-rollback-is-unavailable"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "If rollback is unavailable"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The previous build becomes available after the first successful replacement. Look beside the output for a folder named .<output-name>.folio-previous. Folio refuses to swap a build with extra, missing, or edited files."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollback restores public output. The center and its approvals stay available for your next publish. If a watcher already processed the current inputs, it leaves the restored build in place until inputs change."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "For approving the next update, see "
+            },
+            {
+              "type": "text",
+              "text": "Check and approve a help center update",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "/check-a-publish"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "review": {
+    "status": "ready_for_review",
+    "blockers": [],
+    "warnings": []
+  },
+  "publishable": true,
+  "checks": {
+    "schema_version": "minimus-folio-local-review-checks.v1",
+    "article": {
+      "local_document_id": "folio-rollback-a-publish",
+      "title": "Roll back a help center publish"
+    },
+    "validation": {
+      "status": "valid",
+      "reason": null,
+      "valid_instance_count": 0,
+      "instance_count": 0
+    },
+    "pattern_instances": [],
+    "stale_pattern_warnings": [],
+    "blocks_added": [],
+    "source_blocks_preserved": []
+  },
+  "content_fingerprint": {
+    "algorithm": "fnv1a32-non-security",
+    "value": "fnv1a32-d433ba01"
+  }
+}

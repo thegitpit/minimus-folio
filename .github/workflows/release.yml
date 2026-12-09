@@ -40,9 +40,6 @@ jobs:
       - name: Install Playwright Chromium
         run: corepack pnpm exec playwright install --with-deps chromium
 
-      - name: Run full verification suite
-        run: corepack pnpm verify
-
       - name: Package portable demo and verify checksums
         run: |
           corepack pnpm package:demo
@@ -60,6 +57,11 @@ jobs:
             tar -xzf minimus-folio-demo-*.tar.gz
             sha256sum -c SHA256SUMS
           )
+
+      - name: Run full verification against the extracted release
+        run: |
+          archive_root="$(node -p 'require("./.artifacts/demo-package/PROVENANCE.json").archive.replace(/\.tar\.gz$/, "")')"
+          DEMO_ROOT="/tmp/verify-release/$archive_root" node --test verify.test.mjs
 
       - name: Extract release notes from CHANGELOG.md
         run: |

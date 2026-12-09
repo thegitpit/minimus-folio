@@ -224,7 +224,7 @@ import {
   const articleSettingsButton = document.querySelector('[data-action="derived-details"]');
   const changelogUpdates = [{
     version: FOLIO_PROTOTYPE_VERSION, title: "Review and publish help center updates",
-    summary: "Review the proposed changes, approve a specific revision, and verify the staged site before publishing. Try the bundled Folio Help Center and search its guides by keyword or question.",
+    summary: "Review the proposed changes, approve a specific revision, and verify the staged site before publishing. Roll back to the previous build when needed. Try the bundled Folio Help Center and search its guides by keyword or question.",
     label: "Release",
   }];
 

@@ -919,9 +919,32 @@ const readOutput = async (outRoot) => {
   throw new Error(`The output directory contains files Folio cannot replace safely. Choose a new or empty directory: ${outRoot}`);
 };
 
-const replacePublishedSite = async (staged, outRoot, baseline) => {
-  const lock = join(dirname(outRoot), `.${basename(outRoot)}.folio-publish-lock`);
+export const publishSitePaths = (outRoot) => {
+  const prefix = join(dirname(outRoot), `.${basename(outRoot)}`);
+  return { lock: `${prefix}.folio-publish-lock`, retained: `${prefix}.folio-previous` };
+};
+
+const resolveOutputRoot = async (out) => {
+  const path = resolve(out);
+  const name = basename(path);
+  if (!name || /^\..+\.folio-(?:publish-lock|previous)$/u.test(name)) {
+    throw new Error("Choose an output directory outside Folio's retained build and recovery paths.");
+  }
+  return join(await resolveExistingParents(dirname(path)), name);
+};
+
+const readRetainedSite = async (path) => {
+  const directory = await lstatIfPresent(path);
+  if (!directory) return null;
+  const manifest = directory.isDirectory() && await readIntactManifest(path);
+  if (!manifest) throw new Error(`The retained build failed verification: ${path}. Move it aside before publishing again.`);
+  return manifest;
+};
+
+const replacePublishedSite = async ({ staged, outRoot, baseline, rollback = false }) => {
+  const { lock, retained } = publishSitePaths(outRoot);
   const previous = join(lock, "previous");
+  const retired = join(lock, "retired");
   try {
     await mkdir(lock);
   } catch (error) {
@@ -931,42 +954,64 @@ const replacePublishedSite = async (staged, outRoot, baseline) => {
   let keepLock = false;
   try {
     const current = await readOutput(outRoot);
-    if (JSON.stringify(current) !== JSON.stringify(baseline)) throw new Error("The public output changed while Folio was preparing it. Run publish again.");
-    const { existing } = current;
-    if (existing) await rename(outRoot, previous);
+    if (JSON.stringify(current) !== JSON.stringify(baseline)) throw new Error("The public output changed while Folio was preparing it. Run the command again.");
+    const saved = current.manifest ? await readRetainedSite(retained) : null;
+    if (rollback && !saved) throw new Error(`No retained build is available for rollback at ${retained}.`);
+
+    const moves = [];
+    const move = async (from, to) => {
+      await rename(from, to);
+      moves.push({ from, to });
+    };
     try {
-      await rename(staged, outRoot);
+      if (saved && !rollback) await move(retained, retired);
+      if (current.existing) await move(outRoot, previous);
+      await move(rollback ? retained : staged, outRoot);
+      if (current.manifest) await move(previous, retained);
     } catch (error) {
-      if (existing) {
-        try {
-          await rename(previous, outRoot);
-        } catch (restoreError) {
-          keepLock = true;
-          throw new Error(`Could not install the new site or restore the previous one. The previous site is at ${previous}.`, {
-            cause: new AggregateError([error, restoreError]),
-          });
-        }
+      try {
+        for (const { from, to } of moves.reverse()) await rename(to, from);
+      } catch (restoreError) {
+        keepLock = true;
+        throw new Error(`Could not undo the site replacement. Inspect ${outRoot}, ${retained}, and the recovery directory at ${lock}.`, {
+          cause: new AggregateError([error, restoreError]),
+        });
       }
       throw error;
     }
-    if (existing) {
-      try {
-        await rm(previous, { recursive: true });
-      } catch (error) {
-        keepLock = true;
-        throw new Error(`The new site was installed at ${outRoot}. Cleanup of the previous output failed at ${previous}.`, { cause: error });
-      }
+    try {
+      if (saved && !rollback) await rm(retired, { recursive: true });
+      if (current.existing && !current.manifest) await rmdir(previous);
+    } catch (error) {
+      keepLock = true;
+      throw new Error(`The site was installed at ${outRoot}. Cleanup failed in the recovery directory at ${lock}.`, { cause: error });
     }
+    return saved;
   } finally {
     if (!keepLock) await rmdir(lock);
   }
 };
 
+export const rollbackCenter = async ({ out }) => {
+  const outRoot = await resolveOutputRoot(out);
+  const baseline = await readOutput(outRoot);
+  if (!baseline.manifest) throw new Error(`Rollback requires an intact published site at ${outRoot}.`);
+  const restored = await replacePublishedSite({ outRoot, baseline, rollback: true });
+  return {
+    status: "complete",
+    operation: "rollback",
+    out: outRoot,
+    retained: publishSitePaths(outRoot).retained,
+    changes: comparePlan(baseline.manifest, restored),
+  };
+};
+
 const parseArgs = (argv) => {
   let center = "";
   let out = "";
-  let base = "/";
+  let base;
   let check = false;
+  let rollback = false;
   let requireApproval = false;
   let approve;
   let expectedRevision;
@@ -979,17 +1024,24 @@ const parseArgs = (argv) => {
     else if (arg === "--base") base = argv[++index] ?? "/";
     else if (arg.startsWith("--base=")) base = arg.slice("--base=".length);
     else if (arg === "--check") check = true;
+    else if (arg === "--rollback") rollback = true;
     else if (arg === "--require-approval") requireApproval = true;
     else if (arg === "--approve") approve = argv[++index] ?? "";
     else if (arg === "--revision") expectedRevision = argv[++index] ?? "";
     else throw new Error(`Unknown argument: ${arg}`);
+  }
+  if (rollback) {
+    if (!out || center || check || base !== undefined || requireApproval || approve !== undefined || expectedRevision !== undefined) {
+      throw new Error("Use --rollback --out <directory>.");
+    }
+    return { out, rollback };
   }
   if (!center || (approve === undefined && !out)) throw new Error("Use --center <folder> and --out <directory>.");
   if (approve !== undefined && (!CENTER_ID.test(approve) || out || check || requireApproval)) {
     throw new Error("Use --center <folder> --approve <article-id>.");
   }
   if (expectedRevision !== undefined && approve === undefined) throw new Error("Use --revision with --approve.");
-  return { center, out, base: normalizeBase(base), check, requireApproval, approve, expectedRevision };
+  return { center, out, base: normalizeBase(base ?? "/"), check, requireApproval, approve, expectedRevision };
 };
 
 // Resolve links as a browser would when an article is served from its index directory.
@@ -1158,11 +1210,11 @@ export const publishCenter = async ({
 }) => {
   const normalizedBase = normalizeBase(base);
   const centerRoot = await realpath(center);
-  const outPath = resolve(out);
-  const parent = await resolveExistingParents(dirname(outPath));
-  const outRoot = join(parent, basename(outPath));
-  if (insideDirectory(centerRoot, outRoot) || insideDirectory(outRoot, centerRoot)) {
-    throw new Error("The public directory must be a different directory from the center folder.");
+  const outRoot = await resolveOutputRoot(out);
+  const parent = dirname(outRoot);
+  const { retained, lock } = publishSitePaths(outRoot);
+  if ([outRoot, retained, lock].some((path) => insideDirectory(centerRoot, path) || insideDirectory(path, centerRoot))) {
+    throw new Error("The public directory and its retained build and recovery paths must be separate from the center folder.");
   }
   const baseline = await readOutput(outRoot);
   const { articles, title: siteTitle, categoryDescriptions, helpUrl } = await readCenterCatalog(centerRoot);
@@ -1269,7 +1321,7 @@ export const publishCenter = async ({
       }
       if (!await readIntactManifest(staged)) throw new Error("The staged public site changed during browser verification.");
     }
-    await replacePublishedSite(staged, outRoot, baseline);
+    await replacePublishedSite({ staged, outRoot, baseline });
   } finally {
     await rm(work, { recursive: true, force: true });
   }
@@ -1281,8 +1333,8 @@ const isMain = import.meta.main ?? (process.argv[1]
 if (isMain) {
   try {
     const args = parseArgs(process.argv);
-    const report = args.approve === undefined
-      ? await publishCenter(args)
+    const report = args.rollback ? await rollbackCenter(args)
+      : args.approve === undefined ? await publishCenter(args)
       : await approveCenterArticle({ center: args.center, id: args.approve, expectedRevision: args.expectedRevision });
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     if (!args.check && report.blockers?.length) process.exitCode = 1;

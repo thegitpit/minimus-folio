@@ -11,8 +11,8 @@ import { generateReleaseNotes } from "./generate-release-notes.mjs";
 import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
 import { watchLocalWorkflow } from "./watch-local.mjs";
 import {
-  approveCenterArticle, approveLockedCenterArticle, imageExtension, PATTERN_REFERENCE_ID, publicationRevision, publishCenter, readApprovedSnapshot,
-  readCenterRevisions, replaceCenterInput, resolveExistingParents, withLocalCenterLock,
+  approveCenterArticle, approveLockedCenterArticle, imageExtension, PATTERN_REFERENCE_ID, publicationRevision, publishCenter, publishSitePaths,
+  readApprovedSnapshot, readCenterRevisions, replaceCenterInput, resolveExistingParents, rollbackCenter, withLocalCenterLock,
 } from "./publish-center.mjs";
 
 const REPORT_FORMAT = "minimus-folio-local-run.v1";
@@ -203,10 +203,10 @@ const readConfig = async (path) => {
   const inbox = await realpath(resolve(folder, config.inbox));
   const out = await targetPath(resolve(folder, config.out));
   const report = await targetPath(resolve(folder, config.report ?? "folio-run-report.json"));
-  const directories = [center, inbox, out];
+  const directories = [center, inbox, out, ...Object.values(publishSitePaths(out))];
   if (directories.some((dir, index) => directories.some((other, otherIndex) => index !== otherIndex && contains(dir, other)))
       || directories.some((dir) => contains(dir, report))) {
-    throw new Error("Choose separate paths for the inbox, center, output, and report.");
+    throw new Error("Choose separate paths for the inbox, center, output, and report, outside Folio's retained build and recovery paths.");
   }
   const pathPrefix = config.pathPrefix ?? "/guides";
   const category = config.category ?? "Guides";
@@ -312,7 +312,7 @@ const watchConfiguredWorkflow = async (configPath) => {
   const path = resolve(configPath);
   const state = await targetPath(join(dirname(path), `${basename(path, extname(path))}.watch-state.json`));
   if (state === config.report || state === path
-      || [config.center, config.inbox, config.out].some((folder) => contains(folder, state))) {
+      || [config.center, config.inbox, config.out, ...Object.values(publishSitePaths(config.out))].some((folder) => contains(folder, state))) {
     throw new Error("The watcher state needs a path separate from the config, report, inbox, center, and output.");
   }
   const shutdown = new AbortController();
@@ -415,6 +415,9 @@ if (isMain) {
       report = await runLocalWorkflow(config, { intakeOnly: command === "intake" });
     } else if (config && command === "watch" && argument === undefined) {
       await watchConfiguredWorkflow(config);
+    } else if (config && command === "rollback" && argument === undefined) {
+      const { center, out } = await readConfig(config);
+      report = await withLocalCenterLock(center, () => rollbackCenter({ out }));
     } else if (config && command === "generate-release" && argument && revisionFlag === undefined) {
       const { inbox } = await readConfig(config);
       const generated = await generateReleaseNotes({ inbox, source: resolve(argument) });
@@ -425,7 +428,7 @@ if (isMain) {
       const { center } = await readConfig(config);
       report = await approveCenterArticle({ center, id: argument, expectedRevision });
     } else {
-      throw new Error("Use intake, run, or watch <config.json>, review <config.json> [article-id], approve <config.json> <article-id> --revision <revision-id>, or generate-release <config.json> <source.json>.");
+      throw new Error("Use intake, run, watch, or rollback <config.json>, review <config.json> [article-id], approve <config.json> <article-id> --revision <revision-id>, or generate-release <config.json> <source.json>.");
     }
     if (report) {
       process.stdout.write(json(report));

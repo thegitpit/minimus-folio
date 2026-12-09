@@ -22,7 +22,9 @@ const parsePatternData = (value) => {
   }
 };
 
-const escapeMarkdownText = (value) => value.replace(/([\\`*_{}[\]()#+\-!|>])/gu, "\\$1");
+const escapeMarkdownText = (value) => value
+  .replace(/([\\`*_{}[\]()#+\-!|>~])/gu, "\\$1")
+  .replace(/^(\d+)\.(?=\s)/u, "$1\\.");
 const escapeLinkLabel = (value) => value.replace(/([\\[\]])/gu, "\\$1");
 const escapeTableCell = (value) => value.replace(/\|/gu, "\\|").replace(/\n+/gu, " ").trim();
 
@@ -530,7 +532,7 @@ export const browserWorkflowFromReviewImport = (imported, workflow = null) => {
 
 // ── Markdown (.md) → Tiptap document importer ────────────────────────────────
 
-const unescapeMarkdown = (value) => String(value || "").replace(/\\([\\`*_{}[\]()#+\-!|>~])/gu, "$1");
+const unescapeMarkdown = (value) => String(value || "").replace(/\\([\\`*_{}[\]()#+\-!|>~.])/gu, "$1");
 
 const pushInlineText = (target, text, marks) => {
   if (!text) return;
@@ -557,7 +559,7 @@ const parseMarkdownInline = (raw, marks = [], depth = 0) => {
 
   while (i < input.length) {
     // Backslash escape
-    if (input[i] === "\\" && i + 1 < input.length && /[\\`*_{}[\]()#+\-!|>~]/u.test(input[i + 1])) {
+    if (input[i] === "\\" && i + 1 < input.length && /[\\`*_{}[\]()#+\-!|>~.]/u.test(input[i + 1])) {
       pushInlineText(out, input[i + 1], marks);
       i += 2;
       continue;

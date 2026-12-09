@@ -1,3 +1,4 @@
+import { canonicalJSONString, contentFingerprint, sortedValue } from "./scripts/canonical-json.js";
 import {
   canonicalPatternType,
   isMacroLibraryPattern,
@@ -81,27 +82,7 @@ export const FOLIO_CAPABILITIES = Object.freeze({
   managed_content_policy: "preserve-reference-and-never-infer-fields",
 });
 
-const sortedValue = (value) => {
-  if (Array.isArray(value)) return value.map(sortedValue);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.keys(value)
-      .sort()
-      .map((key) => [key, sortedValue(value[key])]),
-  );
-};
-
-export const canonicalJSONString = (value) => JSON.stringify(sortedValue(value));
-
-export const contentFingerprint = (value) => {
-  const input = canonicalJSONString(value);
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < input.length; index += 1) {
-    hash ^= input.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return `fnv1a32-${(hash >>> 0).toString(16).padStart(8, "0")}`;
-};
+export { canonicalJSONString, contentFingerprint };
 
 export const articlePlainText = (node) => {
   if (!node || typeof node !== "object") return "";

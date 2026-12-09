@@ -15,10 +15,17 @@
     "assets/folio-wordmark-320.png",
     "assets/toolbar.png",
     "brand-tokens.css",
+    "canonical-json.js",
     "index.html",
     "publish-center.mjs",
     "robots.txt",
     "routes.mjs",
+    "sample-center/articles/folio-check-a-publish.json",
+    "sample-center/articles/folio-publish-a-help-center.json",
+    "sample-center/articles/folio-review-a-draft.json",
+    "sample-center/articles/folio-save-a-draft.json",
+    "sample-center/catalog.json",
+    "sample-center/images/5d3436200e616a5045344d191cd8c362e1b0e98934407655954cbe3a9b1de1fa",
     "serve.mjs",
     "styles.css"
   ]

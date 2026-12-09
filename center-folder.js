@@ -23,6 +23,21 @@ const imagePath = (hash) => `images/${hash}`;
 const reviewTempPath = (id) => `articles/${id}.json.tmp`;
 const CATALOG_TEMP_PATH = "catalog.json.tmp";
 
+let pendingCenterWrite = Promise.resolve();
+
+const withCenterWriteLock = (filesystem, write) => {
+  if (filesystem.withWriteLock) return filesystem.withWriteLock(write);
+  const result = pendingCenterWrite.then(write);
+  pendingCenterWrite = result.catch(() => {});
+  return result;
+};
+
+const replaceCenterFile = async (filesystem, path, tempPath, bytes) => {
+  if (filesystem.replaceFile) return filesystem.replaceFile(path, bytes);
+  await filesystem.writeFile(tempPath, bytes);
+  await filesystem.rename(tempPath, path);
+};
+
 const asBytes = (value) => {
   if (typeof value === "string") return textEncoder.encode(value);
   if (value instanceof Uint8Array) return new Uint8Array(value);
@@ -207,7 +222,19 @@ const readCatalogFile = async (filesystem) => catalogFromBytes(await filesystem.
 
 const skipped = (id, reason, path = "") => ({ id: String(id || ""), path: String(path || ""), reason });
 
-const compileCenterReview = ({ id, title, document, notes, publishable }) => {
+const centerReviewMetadata = (raw) => Object.fromEntries(
+  ["approved_revision", "approval_policy", "inbox_source"].filter((key) => raw && Object.hasOwn(raw, key)).map((key) => [key, raw[key]]),
+);
+
+const reviewMetadataFromBytes = (bytes) => {
+  try {
+    return centerReviewMetadata(JSON.parse(decode(bytes)));
+  } catch {
+    return {};
+  }
+};
+
+export const compileCenterReview = ({ id, title, document, notes, publishable, metadata }) => {
   const articlePackage = compileArticlePackage({
     documentId: id,
     title: title || "",
@@ -218,11 +245,14 @@ const compileCenterReview = ({ id, title, document, notes, publishable }) => {
     meta: "Draft",
     source: { kind: "center-article" },
   });
-  return compileLocalReviewData(
+  const review = compileLocalReviewData(
     articlePackage,
     notes === undefined ? undefined : notes,
     publishable,
   );
+  const savedMetadata = centerReviewMetadata(metadata);
+  if (publishable === false) delete savedMetadata.approved_revision;
+  return { ...review, ...savedMetadata };
 };
 
 const readReviewFile = async (filesystem, id) => {
@@ -385,6 +415,7 @@ export const openCenterFolder = async ({ filesystem, files, browserCopies = {}, 
       document: review.imported.document,
       notes,
       publishable: review.publishable,
+      metadata: centerReviewMetadata(review.raw),
       fingerprint: reviewFingerprint(folderParts),
       reviewHash: review.reviewHash,
       catalogRowHash: await hashCatalogRow(row),
@@ -491,6 +522,7 @@ const loadFolderCopy = async (filesystem, id, imageStore) => {
     document: review.imported.document,
     notes: review.imported.reviewNotes,
     publishable: review.publishable,
+    metadata: centerReviewMetadata(review.raw),
     images: await hydrateImages(filesystem, review.imported.document, imageStore),
     reviewHash: review.reviewHash,
     catalogRowHash: row ? await hashCatalogRow(row) : "",
@@ -498,7 +530,7 @@ const loadFolderCopy = async (filesystem, id, imageStore) => {
   };
 };
 
-export const saveCenterArticle = async ({
+const writeCenterArticle = async ({
   filesystem,
   id,
   title,
@@ -513,9 +545,6 @@ export const saveCenterArticle = async ({
   publishable,
   catalogRow,
 } = {}) => {
-  if (!filesystem || filesystem.kind === "picked-files") {
-    return { ok: false, wrote: false, conflict: false, error: "This save cannot re-read the center folder." };
-  }
   if (choice === "load-folder") return loadFolderCopy(filesystem, id, imageStore);
   const reviewOnDisk = await filesystem.readFile(articlePath(id));
   const catalogFile = await readCatalogFile(filesystem);
@@ -526,7 +555,13 @@ export const saveCenterArticle = async ({
   const currentReviewHash = reviewOnDisk ? await sha256(reviewOnDisk) : "";
   const diskRow = catalogFile.ok ? catalogFile.articles.find((item) => item && item.id === id) : null;
   const currentRowHash = diskRow ? await hashCatalogRow(diskRow) : "";
-  const conflict = currentReviewHash !== expectedReviewHash || currentRowHash !== expectedCatalogRowHash;
+  const metadata = reviewMetadataFromBytes(reviewOnDisk);
+  const review = compileCenterReview({ id, title, document, notes, publishable, metadata });
+  const reviewBytes = textEncoder.encode(serializeLocalReviewJSON(review));
+  const reviewHash = await sha256(reviewBytes);
+  // A previous attempt may have replaced the review but failed to write the catalog.
+  const conflict = currentRowHash !== expectedCatalogRowHash
+    || (currentReviewHash !== expectedReviewHash && currentReviewHash !== reviewHash);
 
   if (conflict && choice !== "keep-browser") return conflictResult();
 
@@ -537,20 +572,18 @@ export const saveCenterArticle = async ({
     return { ok: false, wrote: false, conflict: false, error: "An image in this article has no bytes to save." };
   }
 
-  // Sidecars first, then the review file, then the catalog. A rename that throws stops the rest.
+  // Sidecars first, then the review file, then the catalog.
   await writeSidecars(filesystem, staged.staged);
-  const review = compileCenterReview({ id, title, document, notes, publishable });
-  const reviewBytes = textEncoder.encode(serializeLocalReviewJSON(review));
-  await filesystem.writeFile(reviewTempPath(id), reviewBytes);
-  await filesystem.rename(reviewTempPath(id), articlePath(id));
+  if (currentReviewHash !== reviewHash) {
+    await replaceCenterFile(filesystem, articlePath(id), reviewTempPath(id), reviewBytes);
+  }
 
   const stamp = stampFrom(now);
   const sourceRow = choice === "keep-browser" && catalogRow ? catalogRow : (diskRow || catalogRow || { id });
   const writtenRow = { ...sourceRow, id, updated: stamp };
   const nextCatalog = replaceCatalogRow(catalogFile.ok ? catalogFile.catalog : { version: 1, articles: [] }, id, writtenRow);
   const catalogBytes = textEncoder.encode(`${JSON.stringify(nextCatalog, null, 2)}\n`);
-  await filesystem.writeFile(CATALOG_TEMP_PATH, catalogBytes);
-  await filesystem.rename(CATALOG_TEMP_PATH, CATALOG_PATH);
+  await replaceCenterFile(filesystem, CATALOG_PATH, CATALOG_TEMP_PATH, catalogBytes);
 
   return {
     ok: true,
@@ -559,15 +592,24 @@ export const saveCenterArticle = async ({
     applied: choice === "keep-browser" ? "browser" : undefined,
     id,
     review,
-    reviewHash: await sha256(reviewBytes),
+    metadata: centerReviewMetadata(review),
+    reviewHash,
     catalogRowHash: await hashCatalogRow(writtenRow),
     catalogRow: writtenRow,
   };
 };
 
+export const saveCenterArticle = async (input = {}) => {
+  const { filesystem } = input;
+  if (!filesystem || filesystem.kind === "picked-files") {
+    return { ok: false, wrote: false, conflict: false, error: "This save cannot re-read the center folder." };
+  }
+  return withCenterWriteLock(filesystem, () => writeCenterArticle(input));
+};
+
 // The scratch library stays untouched. A successful add returns the center id to open
-// and the scratch id of the pre-add copy. The folder write is saveCenterArticle.
-export const addScratchDraftToCenter = async ({
+// and the scratch id of the pre-add copy.
+const writeScratchDraftToCenter = async ({
   filesystem,
   scratchId,
   id,
@@ -580,9 +622,6 @@ export const addScratchDraftToCenter = async ({
   imageStore,
   now,
 } = {}) => {
-  if (!filesystem || filesystem.kind === "picked-files") {
-    return refusedAdd(scratchId, "Open the center folder before adding a draft to it.");
-  }
   const catalogFile = await readCatalogFile(filesystem);
   if (!catalogFile.ok && catalogFile.error !== "The center folder has no catalog.json.") {
     return refusedAdd(scratchId, catalogFile.error);
@@ -597,7 +636,7 @@ export const addScratchDraftToCenter = async ({
     return refusedAdd(decision.scratchId, "That center id is already in the folder.");
   }
 
-  const saved = await saveCenterArticle({
+  const saved = await writeCenterArticle({
     filesystem,
     id: decision.id,
     title,
@@ -627,6 +666,14 @@ export const addScratchDraftToCenter = async ({
   };
 };
 
+export const addScratchDraftToCenter = async (input = {}) => {
+  const { filesystem, scratchId } = input;
+  if (!filesystem || filesystem.kind === "picked-files") {
+    return refusedAdd(scratchId, "Open the center folder before adding a draft to it.");
+  }
+  return withCenterWriteLock(filesystem, () => writeScratchDraftToCenter(input));
+};
+
 const downloadNames = (files, folderName) =>
   `Save these files into the ${folderName} folder, replacing ${files.map((file) => file.path).join(", ")}.`;
 
@@ -639,6 +686,7 @@ export const prepareCenterFolderDownload = async ({
   folderName = "center",
   now,
   publishable,
+  metadata,
   expectedReviewHash,
   pickedReviewBytes,
   pickedCatalogBytes,
@@ -666,6 +714,8 @@ export const prepareCenterFolderDownload = async ({
           title: imported.title,
           document: imported.document,
           notes: imported.reviewNotes,
+          publishable: imported.publishable,
+          metadata: reviewMetadataFromBytes(pickedReviewBytes),
           reviewHash: pickedHash,
         };
       }
@@ -682,7 +732,8 @@ export const prepareCenterFolderDownload = async ({
   if (!staged.ok) {
     return { ok: false, wrote: false, conflict: false, comparedFolder: false, comparedReviewFile, error: staged.error, files: null };
   }
-  const review = compileCenterReview({ id, title, document, notes, publishable });
+  const originalMetadata = pickedReviewBytes ? reviewMetadataFromBytes(pickedReviewBytes) : metadata;
+  const review = compileCenterReview({ id, title, document, notes, publishable, metadata: originalMetadata });
   const reviewBytes = textEncoder.encode(serializeLocalReviewJSON(review));
   const files = [
     ...staged.staged.map((image) => ({ path: imagePath(image.hash), bytes: image.bytes })),
@@ -820,8 +871,26 @@ const directoryHandle = async (root, parts, { create }) => {
 
 export const createFileSystemAccessPort = (rootHandle) => {
   if (!rootHandle) throw new Error("A center folder handle is required.");
+  const locks = globalThis.navigator?.locks;
+  const writeFile = async (path, bytes) => {
+    const parts = relativePath(path).split("/").filter(Boolean);
+    const name = parts.pop();
+    const directory = await directoryHandle(rootHandle, parts, { create: true });
+    const handle = await directory.getFileHandle(name, { create: true });
+    // Closing the stream commits the replacement. User-picked handles may lack move().
+    const writable = await handle.createWritable({ mode: "exclusive" });
+    try {
+      await writable.write(asBytes(bytes));
+      await writable.close();
+    } catch (error) {
+      await writable.abort().catch(() => {});
+      throw error;
+    }
+  };
   return {
     kind: "file-system-access",
+    // Folder handles expose no stable path to use as a cross-tab lock name.
+    withWriteLock: locks ? (write) => locks.request("minimus-folio:center-write", write) : undefined,
     async readFile(path) {
       const parts = relativePath(path).split("/").filter(Boolean);
       const name = parts.pop();
@@ -836,51 +905,8 @@ export const createFileSystemAccessPort = (rootHandle) => {
         throw error;
       }
     },
-    async writeFile(path, bytes) {
-      const parts = relativePath(path).split("/").filter(Boolean);
-      const name = parts.pop();
-      const directory = await directoryHandle(rootHandle, parts, { create: true });
-      const handle = await directory.getFileHandle(name, { create: true });
-      const writable = await handle.createWritable();
-      await writable.write(asBytes(bytes));
-      await writable.close();
-    },
-    async rename(from, to) {
-      const fromParts = relativePath(from).split("/").filter(Boolean);
-      const toParts = relativePath(to).split("/").filter(Boolean);
-      const fromName = fromParts.pop();
-      const toName = toParts.pop();
-      const fromDirectory = await directoryHandle(rootHandle, fromParts, { create: false });
-      const toDirectory = await directoryHandle(rootHandle, toParts, { create: true });
-      const source = await fromDirectory.getFileHandle(fromName);
-      const sameDirectory = fromParts.join("/") === toParts.join("/");
-      let backupName = "";
-      try {
-        const existing = await toDirectory.getFileHandle(toName);
-        backupName = `.${toName}.replacing`;
-        await existing.move(backupName);
-      } catch (error) {
-        if (!missingFile(error)) throw error;
-        backupName = "";
-      }
-      try {
-        if (sameDirectory) await source.move(toName);
-        else await source.move(toDirectory, toName);
-      } catch (error) {
-        if (backupName) {
-          const backup = await toDirectory.getFileHandle(backupName);
-          await backup.move(toName);
-        }
-        throw error;
-      }
-      if (backupName) {
-        try {
-          await toDirectory.removeEntry(backupName);
-        } catch {
-          // The replacement is already in place.
-        }
-      }
-    },
+    writeFile,
+    replaceFile: writeFile,
     async list(path) {
       try {
         const directory = await directoryHandle(rootHandle, relativePath(path).split("/").filter(Boolean), { create: false });

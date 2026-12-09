@@ -2788,6 +2788,7 @@ import {
       reviewHash: article.reviewHash || previous.reviewHash,
       catalogRowHash: article.catalogRowHash || previous.catalogRowHash,
       catalogRow: article.catalogRow || previous.catalogRow,
+      metadata: article.metadata || previous.metadata,
       publishable,
     });
   };
@@ -2797,6 +2798,7 @@ import {
       showToast("That center article was not loaded.");
       return false;
     }
+    const folder = centerFolderContext;
     if (article.document && writerEditor) {
       try {
         writerEditor.schema.nodeFromJSON(backfillWriterDefinitionReceipts(article.document)).check();
@@ -2865,7 +2867,7 @@ import {
     saveLocal({ announce: false });
     captureDocumentState();
     closeDrawer();
-    rememberCenterSession(article);
+    if (folder === centerFolderContext) rememberCenterSession(article);
     updateReviewUI();
     if (articlesDialog?.open) articlesDialog.close();
     return true;
@@ -2903,6 +2905,7 @@ import {
         catalogRowHash: article.catalogRowHash,
         catalogRow: article.catalogRow,
         images: article.images,
+        metadata: article.metadata,
         publishable: notedPublishable(id),
       });
       if (!applied) return;
@@ -2944,7 +2947,7 @@ import {
     return copies;
   };
 
-  const presentCenterFolder = async ({ filesystem, files, folderName, writable }) => {
+  const presentCenterFolder = async ({ filesystem, files, folderName }) => {
     const opened = await openCenterFolder({
       filesystem,
       files,
@@ -2955,11 +2958,15 @@ import {
       showImportError(opened.error || "The center folder could not be opened.");
       return;
     }
+    centerFolderSessions.clear();
     centerFolderContext = {
-      filesystem: writable ? filesystem : null,
+      filesystem,
       folderName: folderName || "center",
       catalog: opened.catalog,
     };
+    for (const button of articlesDialog.querySelectorAll("[data-center-download-check]")) {
+      button.hidden = Boolean(filesystem);
+    }
     renderCenterChoices(opened.articles);
     const skipMessage = opened.skipped.length
       ? `Skipped ${opened.skipped.map(centerSkipText).join("; ")}.`
@@ -2980,11 +2987,10 @@ import {
         await presentCenterFolder({
           filesystem: createFileSystemAccessPort(handle),
           folderName: handle.name || "center",
-          writable: true,
         });
       } catch (error) {
         if (error?.name === "AbortError") return;
-        showToast("The center folder could not be opened.");
+        showToast("The center folder could not be opened for writing. Try Open center folder read-only.");
       }
       return;
     }
@@ -2995,24 +3001,31 @@ import {
     const picked = [...(centerFolderInput.files || [])];
     centerFolderInput.value = "";
     if (!picked.length) return;
-    const files = [];
-    for (const file of picked) {
-      const parts = String(file.webkitRelativePath || file.name).split("/").filter(Boolean);
-      const path = file.webkitRelativePath && parts.length > 1 ? parts.slice(1).join("/") : parts.join("/");
-      if (!path) continue;
-      files.push({ path, bytes: new Uint8Array(await file.arrayBuffer()) });
+    try {
+      const files = [];
+      for (const file of picked) {
+        const parts = String(file.webkitRelativePath || file.name).split("/").filter(Boolean);
+        const path = file.webkitRelativePath && parts.length > 1 ? parts.slice(1).join("/") : parts.join("/");
+        if (!path) continue;
+        files.push({ path, bytes: new Uint8Array(await file.arrayBuffer()) });
+      }
+      await presentCenterFolder({
+        files,
+        folderName: picked[0]?.webkitRelativePath?.split("/")[0] || "center",
+      });
+    } catch {
+      showToast("The center folder could not be opened read-only.");
     }
-    await presentCenterFolder({
-      files,
-      folderName: picked[0]?.webkitRelativePath?.split("/")[0] || "center",
-      writable: false,
-    });
   });
 
   const currentCenterSaveInput = async () => {
-    const session = centerFolderSessions.get(currentDocumentId);
-    if (!session || !isCenterArticleId(currentDocumentId) || !writerEditor) return null;
+    const id = currentDocumentId;
+    const session = centerFolderSessions.get(id);
+    if (!session || !isCenterArticleId(id) || !writerEditor) return null;
     const document = persistableWriterDocumentJSON(writerDocumentJSON());
+    const title = currentTitle;
+    const notes = { comments: workflow.comments, activity: workflow.activity };
+    const publishable = notedPublishable(id, session);
     const images = [];
     for (const hash of centerDocumentImageHashes(document)) {
       let record = null;
@@ -3032,12 +3045,12 @@ import {
     return {
       session,
       input: {
-        id: currentDocumentId,
-        title: currentTitle,
+        id,
+        title,
         document,
-        notes: { comments: workflow.comments, activity: workflow.activity },
+        notes,
         images,
-        publishable: notedPublishable(currentDocumentId, session),
+        publishable,
         now: new Date().toISOString(),
       },
     };
@@ -3062,7 +3075,8 @@ import {
 
   const addScratchDraftToCenterFromLibrary = async (scratchId) => {
     if (!isCustomDraftId(scratchId)) return;
-    if (!centerFolderContext?.filesystem) {
+    const folder = centerFolderContext;
+    if (!folder?.filesystem) {
       showImportError("Open the center folder before adding a draft to it.");
       return;
     }
@@ -3092,6 +3106,7 @@ import {
         filename: record.filename,
       });
     }
+    if (centerFolderContext !== folder) return;
     const id = window.prompt("Center id. Use lowercase letters, numbers, and hyphens.");
     if (id === null) return;
     const path = window.prompt("Path for this article. Start with / and keep it unique in the center.");
@@ -3103,7 +3118,7 @@ import {
     let result;
     try {
       result = await addScratchDraftToCenter({
-        filesystem: centerFolderContext.filesystem,
+        filesystem: folder.filesystem,
         imageStore: centerImageStore,
         scratchId,
         id,
@@ -3123,17 +3138,18 @@ import {
       showImportError(result?.error || "This draft was not added to the center.");
       return;
     }
+    if (centerFolderContext !== folder) {
+      showToast(`Added "${source.title || result.openId}" to the ${folder.folderName} folder.`);
+      return;
+    }
     if (result.catalogRow) {
-      const articles = Array.isArray(centerFolderContext.catalog?.articles)
-        ? centerFolderContext.catalog.articles.filter((row) => row && row.id !== result.catalogRow.id)
+      const articles = Array.isArray(folder.catalog?.articles)
+        ? folder.catalog.articles.filter((row) => row && row.id !== result.catalogRow.id)
         : [];
       articles.push(result.catalogRow);
-      centerFolderContext = {
-        ...centerFolderContext,
-        catalog: {
-          ...(centerFolderContext.catalog || { version: 1 }),
-          articles,
-        },
+      folder.catalog = {
+        ...(folder.catalog || { version: 1 }),
+        articles,
       };
     }
     const applied = await applyCenterArticle({
@@ -3153,8 +3169,9 @@ import {
 
   const saveCenterArticleFromEditor = async () => {
     try {
+      const folder = centerFolderContext;
       const prepared = await currentCenterSaveInput();
-      if (!prepared) {
+      if (!folder || !prepared || folder !== centerFolderContext) {
         showToast("Open this article from the center folder before saving it.");
         return;
       }
@@ -3163,10 +3180,11 @@ import {
         return;
       }
       const { session, input } = prepared;
-      if (centerFolderContext?.filesystem) {
+      const stillOpen = () => folder === centerFolderContext && input.id === currentDocumentId;
+      if (folder.filesystem) {
         const saveInput = {
           ...input,
-          filesystem: centerFolderContext.filesystem,
+          filesystem: folder.filesystem,
           imageStore: centerImageStore,
           expectedReviewHash: session.reviewHash,
           expectedCatalogRowHash: session.catalogRowHash,
@@ -3174,10 +3192,12 @@ import {
         };
         let result = await saveCenterArticle(saveInput);
         if (result.choices) {
+          if (!stillOpen()) return;
           const keep = window.confirm("The center folder changed after it was opened. OK keeps this browser copy and writes it over the folder. Cancel loads the folder copy and drops unsaved edits.");
           result = await saveCenterArticle({ ...saveInput, choice: keep ? "keep-browser" : "load-folder" });
         }
         if (result.applied === "folder" && !result.wrote) {
+          if (!stillOpen()) return;
           await applyCenterArticle(result);
           showToast("Loaded the folder copy. Unsaved browser edits were dropped.");
           return;
@@ -3186,14 +3206,16 @@ import {
           showToast(result.error || "The center article was not saved.");
           return;
         }
-        rememberCenterSession({
-          id: currentDocumentId,
-          reviewHash: result.reviewHash,
-          catalogRowHash: result.catalogRowHash,
-          catalogRow: result.catalogRow,
-          publishable: session.publishable,
-        });
-        showToast(`Saved ${currentTitle || currentDocumentId} to the ${centerFolderContext.folderName} folder.`);
+        if (folder === centerFolderContext) {
+          rememberCenterSession({
+            id: input.id,
+            reviewHash: result.reviewHash,
+            catalogRowHash: result.catalogRowHash,
+            catalogRow: result.catalogRow,
+            metadata: result.metadata,
+          });
+        }
+        showToast(`Saved ${input.title || input.id} to the ${folder.folderName} folder.`);
         return;
       }
 
@@ -3205,26 +3227,30 @@ import {
       if (pickedCatalog) centerCatalogCheckInput.value = "";
       const downloadInput = {
         ...input,
-        folderName: centerFolderContext?.folderName || "center",
+        folderName: folder.folderName,
         expectedReviewHash: session.reviewHash,
+        metadata: session.metadata,
         pickedReviewBytes,
         pickedCatalogBytes,
       };
       let download = await prepareCenterFolderDownload(downloadInput);
+      if (!stillOpen()) return;
       if (download.conflict) {
         const keep = window.confirm("The picked review file differs from the copy last read. OK keeps this browser copy and downloads it. Cancel loads the picked file and drops unsaved edits.");
         if (!keep) {
           download = await prepareCenterFolderDownload({ ...downloadInput, choice: "load-folder" });
-          if (!download.ok || (download.id && download.id !== currentDocumentId)) {
+          if (!stillOpen()) return;
+          if (!download.ok || (download.id && download.id !== input.id)) {
             showToast(download.error || "The picked review file was left unloaded.");
             return;
           }
-          await applyCenterArticle({ ...download, id: currentDocumentId });
+          await applyCenterArticle({ ...download, id: input.id });
           showToast("Loaded the picked review file. Unsaved browser edits were dropped.");
           return;
         }
         download = await prepareCenterFolderDownload({ ...downloadInput, choice: "keep-browser" });
       }
+      if (!stillOpen()) return;
       if (!download.ok || !download.files) {
         showToast(download.error || "The center article could not be prepared.");
         return;
@@ -3248,25 +3274,40 @@ import {
     openCenterButton.dataset.action = "open-center-folder";
     openCenterButton.textContent = "Open center folder";
     openCenterButton.addEventListener("click", () => { void openCenterFolderFromEditor(); });
+    const openReadOnlyButton = document.createElement("button");
+    openReadOnlyButton.type = "button";
+    openReadOnlyButton.className = "quiet-button";
+    openReadOnlyButton.textContent = "Open center folder read-only";
+    openReadOnlyButton.hidden = typeof window.showDirectoryPicker !== "function";
+    openReadOnlyButton.addEventListener("click", () => centerFolderInput.click());
     const saveCenterButton = document.createElement("button");
     saveCenterButton.type = "button";
     saveCenterButton.className = "quiet-button";
     saveCenterButton.dataset.action = "save-center-article";
     saveCenterButton.textContent = "Save center article";
-    saveCenterButton.addEventListener("click", () => { void saveCenterArticleFromEditor(); });
+    saveCenterButton.addEventListener("click", async () => {
+      saveCenterButton.disabled = true;
+      try {
+        await saveCenterArticleFromEditor();
+      } finally {
+        saveCenterButton.disabled = false;
+      }
+    });
     const checkReviewButton = document.createElement("button");
     checkReviewButton.type = "button";
     checkReviewButton.className = "quiet-button";
     checkReviewButton.textContent = "Check review file";
+    checkReviewButton.dataset.centerDownloadCheck = "";
     checkReviewButton.hidden = typeof window.showDirectoryPicker === "function";
     checkReviewButton.addEventListener("click", () => centerReviewCheckInput.click());
     const checkCatalogButton = document.createElement("button");
     checkCatalogButton.type = "button";
     checkCatalogButton.className = "quiet-button";
     checkCatalogButton.textContent = "Check catalog file";
+    checkCatalogButton.dataset.centerDownloadCheck = "";
     checkCatalogButton.hidden = typeof window.showDirectoryPicker === "function";
     checkCatalogButton.addEventListener("click", () => centerCatalogCheckInput.click());
-    articlesFooter.append(centerFolderInput, centerReviewCheckInput, centerCatalogCheckInput, openCenterButton, saveCenterButton, checkReviewButton, checkCatalogButton);
+    articlesFooter.append(centerFolderInput, centerReviewCheckInput, centerCatalogCheckInput, openCenterButton, openReadOnlyButton, saveCenterButton, checkReviewButton, checkCatalogButton);
   }
 
   const {

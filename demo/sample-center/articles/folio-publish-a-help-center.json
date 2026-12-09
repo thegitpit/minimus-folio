@@ -1,0 +1,302 @@
+{
+  "schema_version": "minimus-folio-local-review.v1",
+  "article": {
+    "local_document_id": "folio-publish-a-help-center",
+    "entry_mode": "folio-publish-a-help-center",
+    "title": "Publish a help center from Minimus Folio",
+    "breadcrumb": "Minimus Folio › Help Center",
+    "kicker": "Help Center",
+    "meta": "Draft"
+  },
+  "document": {
+    "format": "tiptap-json",
+    "editor_version": "3.35.1",
+    "value": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Save the articles you want to share in a center folder, then run the Folio publisher to build a separate static site."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "choose-what-to-publish"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Choose what to publish"
+            }
+          ]
+        },
+        {
+          "type": "orderedList",
+          "content": [
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "In Folio, select "
+                    },
+                    {
+                      "type": "text",
+                      "text": "Choose an article",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ", choose "
+                    },
+                    {
+                      "type": "text",
+                      "text": "Open center folder",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ", and open an article from that folder."
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "In "
+                    },
+                    {
+                      "type": "text",
+                      "text": "Review",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ", select "
+                    },
+                    {
+                      "type": "text",
+                      "text": "Publishable for the public site",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " when the article is ready to appear on the site."
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "From "
+                    },
+                    {
+                      "type": "text",
+                      "text": "Choose an article",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ", select "
+                    },
+                    {
+                      "type": "text",
+                      "text": "Save center article",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ". If you opened the folder read-only, follow the prompt to place the downloaded replacement files in the center folder."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "build-the-public-site"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Build the public site"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "From the portable demo folder, run the command below with Node.js. It reads the bundled sample and writes to a separate folder named folio-help-site."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "node publish-center.mjs --center sample-center --out folio-help-site",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Host the output with any static web server. Add "
+            },
+            {
+              "type": "text",
+              "text": "--base /help/",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " if your host serves the site under /help/. Open the published home page, follow a category or article link, and try searching for a question about using Folio."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Need an article to work on first? See "
+            },
+            {
+              "type": "text",
+              "text": "Save a draft in Minimus Folio",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "/save-a-draft"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Before replacing a published site, see "
+            },
+            {
+              "type": "text",
+              "text": "Check and approve a help center update",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "/check-a-publish"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "review": {
+    "status": "ready_for_review",
+    "blockers": [],
+    "warnings": []
+  },
+  "publishable": true,
+  "checks": {
+    "schema_version": "minimus-folio-local-review-checks.v1",
+    "article": {
+      "local_document_id": "folio-publish-a-help-center",
+      "title": "Publish a help center from Minimus Folio"
+    },
+    "validation": {
+      "status": "valid",
+      "reason": null,
+      "valid_instance_count": 0,
+      "instance_count": 0
+    },
+    "pattern_instances": [],
+    "stale_pattern_warnings": [],
+    "blocks_added": [],
+    "source_blocks_preserved": []
+  },
+  "content_fingerprint": {
+    "algorithm": "fnv1a32-non-security",
+    "value": "fnv1a32-4f333bf2"
+  }
+}

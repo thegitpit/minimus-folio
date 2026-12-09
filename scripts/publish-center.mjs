@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { dirname, join, posix, resolve, sep } from "node:path";
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { canonicalJSONString, contentFingerprint } from "./canonical-json.js";
 
 const PAGE_CSP = "default-src 'self'; base-uri 'none'; connect-src 'none'; form-action 'none'; img-src 'self' data: blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'";
 const NO_MATCH_MESSAGE = "No articles match that search.";
 const CATALOG_PATH = /^\/[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/u;
 const CENTER_ID = /^[a-z0-9-]+$/u;
 const IMAGE_HASH = /^[a-f0-9]{64}$/u;
+const SITE_MANIFEST = ".folio-publish-manifest";
+const SITE_FORMAT = "minimus-folio-public-site.v1";
+export const PATTERN_REFERENCE_ID = "inbox-section-pattern-reference";
 const PATTERN_TEXT_KEYS = new Set([
   "message", "body", "featureName", "readerOutcome", "importantLimit",
   "question", "answer", "heading", "title", "summary", "purpose",
@@ -63,7 +67,17 @@ const insideDirectory = (parent, child) => {
   return child === parent || child.startsWith(boundary);
 };
 
-const imageExtension = (bytes) => {
+export const resolveExistingParents = async (path) => {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    const parent = dirname(path);
+    if (error?.code !== "ENOENT" || parent === path) throw error;
+    return join(await resolveExistingParents(parent), basename(path));
+  }
+};
+
+export const imageExtension = (bytes) => {
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "png";
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpg";
   if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return "gif";
@@ -136,53 +150,71 @@ const publishedLink = (href, base) => {
   return value;
 };
 
-const renderInline = (nodes, base) => {
+const renderInline = (nodes, { base, links }) => {
   if (!Array.isArray(nodes)) return "";
-  return nodes.map((node) => {
+  let previousLink;
+  return nodes.map((node, index) => {
     if (!node || typeof node !== "object") return "";
     if (node.type === "hardBreak") return "<br>";
     if (node.type !== "text") return escapeHTML(node.text || "");
-    let text = escapeHTML(node.text || "");
+    const label = String(node.text || "");
+    let text = escapeHTML(label);
     for (const mark of Array.isArray(node.marks) ? node.marks : []) {
       if (mark?.type === "bold" || mark?.type === "strong") text = `<strong>${text}</strong>`;
       else if (mark?.type === "italic" || mark?.type === "em") text = `<em>${text}</em>`;
       else if (mark?.type === "underline") text = `<u>${text}</u>`;
       else if (mark?.type === "code") text = `<code>${text}</code>`;
       else if (mark?.type === "link") {
-        const href = publishedLink(mark.attrs?.href, base);
-        if (href) text = `<a href="${escapeHTML(href)}">${text}</a>`;
+        const destination = String(mark.attrs?.href ?? "").trim();
+        const href = publishedLink(destination, base);
+        if (href) {
+          if (previousLink?.index === index - 1 && previousLink.link.destination === destination) {
+            previousLink.link.linkText += label;
+            previousLink.index = index;
+          } else {
+            const link = { href, destination, linkText: label };
+            links.push(link);
+            previousLink = { index, link };
+          }
+          text = `<a href="${escapeHTML(href)}">${text}</a>`;
+        }
       }
     }
     return text;
   }).join("");
 };
 
-const renderBlocks = (nodes, base, imageSrc) => {
+const renderBlocks = (nodes, context) => {
   if (!Array.isArray(nodes)) return "";
-  return nodes.map((node) => renderBlock(node, base, imageSrc)).filter(Boolean).join("\n");
+  return nodes.map((node) => renderBlock(node, context)).filter(Boolean).join("\n");
 };
 
-const renderBlock = (node, base, imageSrc) => {
+const renderBlock = (node, context) => {
   if (!node || typeof node !== "object") return "";
   switch (node.type) {
     case "heading": {
       const level = Math.min(6, Math.max(1, Number(node.attrs?.level) || 2));
-      const text = renderInline(node.content, base).trim();
-      return text ? `<h${level}>${text}</h${level}>` : "";
+      const text = renderInline(node.content, context).trim();
+      if (!text) return "";
+      const anchor = node.attrs?.stableAnchor;
+      const hasAnchor = typeof anchor === "string" && anchor && !/[\u0000-\u0020\u007f]/u.test(anchor);
+      if (hasAnchor) context.anchors.add(anchor);
+      const id = hasAnchor ? ` id="${escapeHTML(anchor)}"` : "";
+      return `<h${level}${id}>${text}</h${level}>`;
     }
     case "paragraph": {
       if (node.attrs?.templateGuidance === true) return "";
-      const text = renderInline(node.content, base).trim();
+      const text = renderInline(node.content, context).trim();
       return text ? `<p>${text}</p>` : "";
     }
     case "bulletList":
-      return renderList(node, base, imageSrc, "ul");
+      return renderList(node, context, "ul");
     case "orderedList":
-      return renderList(node, base, imageSrc, "ol");
+      return renderList(node, context, "ol");
     case "listItem":
-      return renderBlocks(node.content, base, imageSrc);
+      return renderBlocks(node.content, context);
     case "blockquote": {
-      const inner = renderBlocks(node.content, base, imageSrc);
+      const inner = renderBlocks(node.content, context);
       return inner ? `<blockquote>${inner}</blockquote>` : "";
     }
     case "codeBlock": {
@@ -194,7 +226,7 @@ const renderBlock = (node, base, imageSrc) => {
     case "horizontalRule":
       return "<hr>";
     case "assetBlock":
-      return renderImage(node.attrs, imageSrc);
+      return renderImage(node.attrs, context.imageSrc);
     case "patternBlock":
       return patternLines(node.attrs).map((line) => `<p>${escapeHTML(line)}</p>`).join("\n");
     case "managedBlock": {
@@ -203,16 +235,16 @@ const renderBlock = (node, base, imageSrc) => {
       return [title, description].filter(Boolean).map((line) => `<p>${escapeHTML(line)}</p>`).join("\n");
     }
     case "table":
-      return renderTable(node, base);
+      return renderTable(node, context);
     default:
-      return renderBlocks(node.content, base, imageSrc);
+      return renderBlocks(node.content, context);
   }
 };
 
-const renderList = (node, base, imageSrc, tag) => {
+const renderList = (node, context, tag) => {
   const items = (Array.isArray(node.content) ? node.content : [])
     .map((item) => {
-      const inner = renderBlocks(item?.content, base, imageSrc);
+      const inner = renderBlocks(item?.content, context);
       return inner ? `<li>${inner}</li>` : "";
     })
     .filter(Boolean)
@@ -220,13 +252,14 @@ const renderList = (node, base, imageSrc, tag) => {
   return items ? `<${tag}>${items}</${tag}>` : "";
 };
 
-const renderTable = (node, base) => {
+const renderTable = (node, context) => {
+  const cellContext = { ...context, imageSrc: () => null };
   const rows = (Array.isArray(node.content) ? node.content : [])
     .filter((row) => row?.type === "tableRow")
     .map((row) => {
       const cells = (Array.isArray(row.content) ? row.content : []).map((cell) => {
         const tag = cell?.type === "tableHeader" ? "th" : "td";
-        const inner = renderBlocks(cell?.content, base, () => null);
+        const inner = renderBlocks(cell?.content, cellContext);
         return `<${tag}>${inner}</${tag}>`;
       }).join("");
       return `<tr>${cells}</tr>`;
@@ -243,23 +276,65 @@ const renderImage = (attrs, imageSrc) => {
   return `<img src="${escapeHTML(src)}" alt="${alt}">`;
 };
 
-const renderDocument = (document, base, imageSrc) => renderBlocks(document?.content, base, imageSrc);
+const publicArticleBlocks = ({ id, document }) => {
+  const blocks = document?.content;
+  if (id !== PATTERN_REFERENCE_ID || !Array.isArray(blocks)) return blocks;
+  const heading = blocks.findIndex((block) => block.type === "heading" && block.attrs?.stableAnchor === "section-patterns");
+  const list = blocks[heading + 1];
+  if (heading === -1 || list?.type !== "bulletList" || !list.content?.length) return blocks;
+  const rows = [];
+  const cell = (text, type = "tableCell") => ({
+    type, content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  });
+  rows.push({ type: "tableRow", content: [cell("Pattern", "tableHeader"), cell("Description", "tableHeader")] });
+  for (const item of list.content) {
+    const [paragraph] = item.content || [];
+    const [name, description] = paragraph?.content || [];
+    if (item.content?.length !== 1 || paragraph?.type !== "paragraph" || paragraph.content?.length !== 2
+        || name?.type !== "text" || name.marks?.length !== 1 || name.marks[0].type !== "bold"
+        || description?.type !== "text" || description.marks?.length
+        || !description.text?.startsWith(" — ")) return blocks;
+    rows.push({ type: "tableRow", content: [cell(name.text), cell(description.text.slice(3))] });
+  }
+  return blocks.map((block, index) => index === heading + 1 ? { type: "table", content: rows } : block);
+};
 
-const plainText = (document) => {
-  const parts = [];
+const searchContent = (document) => {
+  const headings = [];
+  const passages = [];
+  const add = (text, heading = false) => {
+    const passage = String(text).replace(/\s+/gu, " ").trim();
+    if (!passage) return;
+    passages.push(passage);
+    if (heading) headings.push(passage);
+  };
   const walk = (node) => {
     if (!node || typeof node !== "object") return;
-    if (node.type === "text" && node.text) parts.push(String(node.text));
-    if (node.type === "patternBlock") parts.push(...patternLines(node.attrs));
-    if (node.type === "assetBlock" && node.attrs?.alt) parts.push(String(node.attrs.alt));
-    if (node.type === "managedBlock") {
-      if (node.attrs?.title) parts.push(String(node.attrs.title));
-      if (node.attrs?.description) parts.push(String(node.attrs.description));
+    const children = Array.isArray(node.content) ? node.content : [];
+    switch (node.type) {
+      case "paragraph":
+        if (node.attrs?.templateGuidance === true) break;
+        // Falls through to the other inline-text blocks.
+      case "heading":
+      case "codeBlock":
+        add(children.map((child) => child.type === "hardBreak" ? " " : child.text || "").join(""), node.type === "heading");
+        break;
+      case "assetBlock":
+        if (node.attrs?.alt) add(node.attrs.alt);
+        break;
+      case "patternBlock":
+        patternLines(node.attrs).forEach((line) => add(line));
+        break;
+      case "managedBlock":
+        if (node.attrs?.title) add(node.attrs.title);
+        if (node.attrs?.description) add(node.attrs.description);
+        break;
+      default:
+        children.forEach(walk);
     }
-    if (Array.isArray(node.content)) node.content.forEach(walk);
   };
   walk(document);
-  return parts.join(" ").replace(/\s+/gu, " ").trim();
+  return { headings, passages };
 };
 
 const collectHashes = (document) => {
@@ -294,10 +369,30 @@ const readCenterCatalog = async (centerRoot) => {
     throw new Error("catalog.json must be a JSON object.");
   }
   if (!Array.isArray(catalog.articles)) throw new Error("catalog.json must include an articles array.");
-  return catalog.articles;
+  const title = typeof catalog.title === "string" ? catalog.title.trim() : "";
+  const descriptions = catalog.categoryDescriptions;
+  if (descriptions !== undefined
+      && (!descriptions || typeof descriptions !== "object" || Array.isArray(descriptions)
+        || Object.values(descriptions).some((value) => typeof value !== "string"))) {
+    throw new Error("catalog.json categoryDescriptions must map category names to text.");
+  }
+  const helpUrl = catalog.helpUrl;
+  if (helpUrl !== undefined
+      && (typeof helpUrl !== "string" || !/^(?:\/(?!\/)|https?:\/\/|mailto:)/iu.test(helpUrl)
+        || helpUrl.includes("\\") || !publishedLink(helpUrl, "/"))) {
+    throw new Error("catalog.json helpUrl must be an HTTP, HTTPS, mailto, or root-relative link.");
+  }
+  return {
+    articles: catalog.articles,
+    title: title || "Help Center",
+    categoryDescriptions: new Map(
+      Object.entries(descriptions || {}).map(([name, value]) => [name.replace(/\s+/gu, " ").trim(), value.trim()]),
+    ),
+    helpUrl,
+  };
 };
 
-const classifyRows = async (centerRoot, articles) => {
+const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = false } = {}) => {
   const normalized = articles.map((row) => ({
     row: row && typeof row === "object" && !Array.isArray(row) ? row : null,
     id: String(row?.id ?? "").trim(),
@@ -336,8 +431,10 @@ const classifyRows = async (centerRoot, articles) => {
     }
     const reviewPath = join(centerRoot, "articles", `${id}.json`);
     let raw;
+    let reviewText;
     try {
-      raw = JSON.parse(await readFile(reviewPath, "utf8"));
+      reviewText = await readFile(reviewPath, "utf8");
+      raw = JSON.parse(reviewText);
     } catch (error) {
       if (error?.code === "ENOENT") {
         skipped.push({ id, path, reason: "review file is missing" });
@@ -354,7 +451,7 @@ const classifyRows = async (centerRoot, articles) => {
       skipped.push({ id, path, reason: "catalog id does not match local_document_id" });
       continue;
     }
-    if (raw?.publishable !== true) {
+    if (raw?.publishable !== true && !includeDrafts && id !== approvalId) {
       skipped.push({ id, path, reason: "not publishable" });
       continue;
     }
@@ -366,6 +463,10 @@ const classifyRows = async (centerRoot, articles) => {
       category,
       updated: updatedStamp(entry.row.updated),
       document: raw?.document?.value && typeof raw.document.value === "object" ? raw.document.value : { type: "doc", content: [] },
+      publishable: raw.publishable === true,
+      approvedRevision: raw.approved_revision,
+      approvalPolicy: raw.approval_policy,
+      ...(id === approvalId ? { reviewText } : {}),
     });
   }
   return { skipped, accepted };
@@ -402,11 +503,11 @@ const copyImages = async (centerRoot, accepted) => {
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }
-  const noteMissing = (article, hash) => {
+  const noteOmitted = (article, hash, reason = "missing sidecar") => {
     const key = `${article.id}:${hash}`;
     if (noted.has(key)) return;
     noted.add(key);
-    omittedImages.push({ id: article.id, hash, reason: "missing sidecar" });
+    omittedImages.push({ id: article.id, hash, reason });
   };
   for (const article of accepted) {
     for (const hash of collectHashes(article.document)) {
@@ -418,98 +519,172 @@ const copyImages = async (centerRoot, accepted) => {
         stats = await lstat(source);
       } catch (error) {
         if (error?.code !== "ENOENT") throw error;
-        noteMissing(article, hash);
+        noteOmitted(article, hash);
         continue;
       }
-      if (!stats.isFile()) continue;
+      if (!stats.isFile()) {
+        noteOmitted(article, hash, "sidecar is not a regular file");
+        continue;
+      }
       let realSource;
       try {
         realSource = await realpath(source);
       } catch (error) {
         if (error?.code !== "ENOENT") throw error;
-        noteMissing(article, hash);
+        noteOmitted(article, hash);
         continue;
       }
-      if (!imagesRoot || !insideDirectory(imagesRoot, realSource)) continue;
+      if (!imagesRoot || !insideDirectory(imagesRoot, realSource)) {
+        noteOmitted(article, hash, "sidecar is outside the image directory");
+        continue;
+      }
       let bytes;
       try {
         bytes = await readFile(source);
       } catch (error) {
         if (error?.code !== "ENOENT") throw error;
-        noteMissing(article, hash);
+        noteOmitted(article, hash);
         continue;
       }
-      if (createHash("sha256").update(bytes).digest("hex") !== hash) continue;
+      if (createHash("sha256").update(bytes).digest("hex") !== hash) {
+        noteOmitted(article, hash, "sidecar hash does not match its bytes");
+        continue;
+      }
       files.set(hash, { file: `images/${hash}.${imageExtension(bytes)}`, bytes });
     }
   }
   return { files, omittedImages };
 };
 
-const renderSearchScript = (articles) => {
-  const index = articles.map((article) => {
-    const title = article.title;
-    const category = article.category;
-    const text = plainText(article.document);
-    return {
-      title,
-      href: article.href,
-      category,
-      text,
-      haystack: [title, category, text].join("\n").toLowerCase(),
+// This function runs as a standalone script in the published help center.
+const searchClient = (index, noMatchMessage) => {
+  const wordPattern = /[\p{L}\p{M}\p{N}]+/gu;
+  const commonWords = new Set("a an and are be can could do does for from how i in is it my of on or should that the this to what when where which with would you your".split(" "));
+  const normalize = (word) => word.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+  const term = (word) => word.replace(/^(\p{L}{4,})(?<![isu])s$/u, "$1");
+  const words = (text) => (text.match(wordPattern) || [])
+    .map(normalize).filter((word) => word && !commonWords.has(word)).map(term);
+  const titleKey = (title) => normalize(title).replace(/\s+/gu, " ").trim();
+  const wordSet = (text) => new Set(words(text));
+  const searchable = index.map(({ title, href, category, headings, passages }) => ({
+    title, href, category,
+    normalizedTitle: titleKey(title),
+    titleWords: wordSet(title),
+    headingWords: wordSet(headings.join(" ")),
+    categoryWords: wordSet(category),
+    bodyWords: wordSet(passages.join(" ")),
+    passages,
+  }));
+
+  const excerptFor = (passages, terms) => {
+    let best = { passage: passages[0] || "", hits: 0, offset: 0 };
+    for (const passage of passages) {
+      const matches = Array.from(passage.matchAll(wordPattern)).filter(([word]) => terms.has(term(normalize(word))));
+      const hits = new Set(matches.map(([word]) => term(normalize(word)))).size;
+      if (hits > best.hits) best = { passage, hits, offset: matches[0].index };
+    }
+    const limit = 160;
+    if (best.passage.length <= limit) return best.passage;
+    const offset = Math.max(0, best.offset - 45);
+    const start = offset ? best.passage.lastIndexOf(" ", offset) + 1 : 0;
+    const end = Math.min(start + limit, best.passage.length);
+    const text = best.passage.slice(start, end);
+    const excerpt = end < best.passage.length ? text.replace(/\s+\S*$/u, "") : text;
+    return `${start ? "…" : ""}${excerpt}${end < best.passage.length ? "…" : ""}`;
+  };
+
+  const folioSearch = (query) => {
+    const text = String(query ?? "").trim();
+    if (!text) return { matches: [], message: "" };
+    const terms = new Set(words(text));
+    const exactTitle = titleKey(text);
+    const ranked = [];
+    for (const article of searchable) {
+      let coverage = 0;
+      let score = 0;
+      for (const word of terms) {
+        const weight = article.titleWords.has(word) ? 8
+          : article.headingWords.has(word) ? 4
+          : article.categoryWords.has(word) ? 2
+          : article.bodyWords.has(word) ? 1 : 0;
+        if (weight) coverage += 1;
+        score += weight;
+      }
+      const exact = article.normalizedTitle === exactTitle;
+      if (exact || (terms.size && coverage >= Math.ceil(terms.size / 2))) ranked.push({ article, exact, coverage, score });
+    }
+    ranked.sort((a, b) => Number(b.exact) - Number(a.exact) || b.coverage - a.coverage || b.score - a.score);
+    const hasFullMatch = ranked.some(({ exact, coverage }) => exact || coverage === terms.size);
+    const matches = ranked
+      .filter(({ exact, coverage }) => !hasFullMatch || exact || coverage === terms.size)
+      .map(({ article: { title, href, category, passages } }) => ({
+        title, href, category, excerpt: excerptFor(passages, terms),
+      }));
+    return { matches, message: matches.length ? "" : noMatchMessage };
+  };
+
+  globalThis.folioSearch = folioSearch;
+  const bindCenterSearch = () => {
+    const input = document.querySelector("[data-center-search]");
+    const results = document.querySelector("[data-center-search-results]");
+    const empty = document.querySelector("[data-center-search-empty]");
+    const status = document.querySelector("[data-center-search-status]");
+    if (!input || !results || !empty) return;
+    const apply = () => {
+      const outcome = folioSearch(input.value);
+      const rows = outcome.matches.map((match) => {
+        const row = document.createElement("li");
+        const link = document.createElement("a");
+        const category = document.createElement("span");
+        link.href = match.href;
+        link.textContent = match.title;
+        category.textContent = match.category;
+        row.append(link, category);
+        if (match.excerpt) {
+          const excerpt = document.createElement("p");
+          excerpt.textContent = match.excerpt;
+          row.append(excerpt);
+        }
+        return row;
+      });
+      results.replaceChildren(...rows);
+      empty.hidden = outcome.message === "";
+      if (status) {
+        const count = rows.length;
+        status.textContent = count ? `${count} ${count === 1 ? "article matches" : "articles match"}.` : outcome.message;
+      }
     };
-  });
+    input.addEventListener("input", apply);
+    input.closest?.("form")?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      apply();
+    });
+    if (input.value) apply();
+  };
+  if (typeof document !== "undefined") {
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bindCenterSearch);
+    else bindCenterSearch();
+  }
+};
+
+const renderSearchScript = (articles) => {
+  const index = articles.map(({ title, href, category, document }) => ({
+    title, href, category, ...searchContent(document),
+  }));
   const literal = JSON.stringify(index)
     .replaceAll("\u2028", "\\u2028")
     .replaceAll("\u2029", "\\u2029")
     .replaceAll("<", "\\u003c");
-  return `"use strict";
-const folioSearchIndex = ${literal};
-const folioNoMatchMessage = ${JSON.stringify(NO_MATCH_MESSAGE)};
-const folioSearch = (query) => {
-  const needle = String(query ?? "").trim().toLowerCase();
-  if (!needle) return { matches: [], message: "" };
-  const matches = [];
-  for (const article of folioSearchIndex) {
-    if (!article.haystack.includes(needle)) continue;
-    matches.push({ title: article.title, href: article.href, category: article.category });
-  }
-  return { matches, message: matches.length ? "" : folioNoMatchMessage };
-};
-globalThis.folioSearch = folioSearch;
-const bindCenterSearch = () => {
-  const input = document.querySelector("[data-center-search]");
-  const results = document.querySelector("[data-center-search-results]");
-  const empty = document.querySelector("[data-center-search-empty]");
-  if (!input || !results || !empty) return;
-  const apply = () => {
-    const outcome = folioSearch(input.value);
-    const links = outcome.matches.map((match) => {
-      const link = document.createElement("a");
-      link.href = match.href;
-      link.textContent = match.title;
-      return link;
-    });
-    results.replaceChildren(...links);
-    empty.hidden = outcome.message === "";
-  };
-  input.addEventListener("input", apply);
-  if (typeof input.closest === "function") {
-    const form = input.closest("form");
-    if (form) form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      apply();
-    });
-  }
-};
-if (typeof document !== "undefined") {
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bindCenterSearch);
-  else bindCenterSearch();
-}
-`;
+  return `"use strict";\n(${searchClient})(${literal}, ${JSON.stringify(NO_MATCH_MESSAGE)});\n`;
 };
 
-const renderPage = ({ title, main, searchSrc, homeHref, categoryLinks }) => `<!doctype html>
+const renderBreadcrumbs = (crumbs) => crumbs.length
+  ? `<nav class="breadcrumbs" aria-label="Breadcrumb"><ol>${crumbs.map(({ title, href }) => href
+    ? `<li><a href="${escapeHTML(href)}">${escapeHTML(title)}</a></li>`
+    : `<li aria-current="page">${escapeHTML(title)}</li>`).join("")}</ol></nav>`
+  : "";
+
+const renderPage = ({ title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, crumbs = [] }) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -521,46 +696,280 @@ const renderPage = ({ title, main, searchSrc, homeHref, categoryLinks }) => `<!d
   header, main { max-width: 40rem; margin: 0 auto; padding: 1.25rem 1.5rem; }
   a { color: #2f6567; }
   nav { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0.75rem 0; }
-  form { margin: 0.75rem 0 0; }
+  form { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .5rem; margin: .75rem 0 0; }
   input, button { font: inherit; }
+  input[type="search"] { max-width: 100%; min-width: 0; }
+  form label { display: flex; align-items: baseline; gap: .5rem; min-width: 0; }
   ul, ol { padding-left: 1.25rem; }
   img { max-width: 100%; height: auto; }
+  .site-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .5rem 1rem; }
+  .site-name { font-weight: bold; }
+  .breadcrumbs { font-size: .9rem; }
+  .breadcrumbs ol { display: flex; flex-wrap: wrap; gap: .25rem .75rem; list-style: none; margin: 0; padding: 0; }
+  .breadcrumbs li + li { border-inline-start: 1px solid #867f70; padding-inline-start: .75rem; }
+  [data-center-search-results] { list-style: none; padding: 0; margin: .75rem 0 0; }
+  [data-center-search-results]:empty { margin: 0; }
+  [data-center-search-results] li { border-top: 1px solid #b9ad93; padding: .65rem 0; overflow-wrap: anywhere; }
+  [data-center-search-results] a { font-weight: bold; }
+  [data-center-search-results] span { display: block; font-size: .85rem; }
+  [data-center-search-results] p { margin: .2rem 0 0; font-size: .95rem; }
+  [data-center-search-status] { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 </style>
 </head>
 <body>
 <header>
-  <a href="${escapeHTML(homeHref)}">Help Center</a>
+  <div class="site-heading">
+    <a class="site-name" href="${escapeHTML(homeHref)}">${escapeHTML(siteTitle)}</a>
+    ${helpHref ? `<a href="${escapeHTML(helpHref)}">Get help</a>` : ""}
+  </div>
   <nav aria-label="Categories">${categoryLinks}</nav>
   <form role="search">
     <label>Search <input type="search" data-center-search></label>
     <button type="submit">Search</button>
   </form>
+  <div data-center-search-status role="status"></div>
+  <p data-center-search-empty hidden>${NO_MATCH_MESSAGE}</p>
+  <ul data-center-search-results aria-label="Search results" role="list"></ul>
 </header>
 <main>
+${renderBreadcrumbs(crumbs)}
 ${main}
 </main>
-<p data-center-search-empty hidden>${NO_MATCH_MESSAGE}</p>
-<ul data-center-search-results></ul>
 <script src="${escapeHTML(searchSrc)}"></script>
 </body>
 </html>
 `;
 
-const writeSiteFile = async (outRoot, relativePath, contents) => {
-  const parts = relativePath.split("/");
-  if (parts.some((part) => !part || part === "." || part === "..")) {
-    throw new Error("Refusing to write outside the public directory.");
+const fileHash = (contents) => createHash("sha256").update(contents).digest("hex");
+
+const publicationContent = ({ id, path, title, category, document }) => ({ id, path, title, category, document });
+
+export const publicationRevision = (article) => fileHash(canonicalJSONString(publicationContent(article)));
+
+export const readCenterRevisions = async (center) => {
+  const root = await realpath(center);
+  const { articles } = await readCenterCatalog(root);
+  return classifyRows(root, articles, { includeDrafts: true });
+};
+
+const lstatIfPresent = async (path) => {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    return null;
   }
-  const target = join(outRoot, ...parts);
-  if (!insideDirectory(outRoot, target)) throw new Error("Refusing to write outside the public directory.");
-  await mkdir(dirname(target), { recursive: true });
-  await writeFile(target, contents);
+};
+
+export const withLocalCenterLock = async (centerRoot, action) => {
+  const lock = join(centerRoot, ".folio-local-lock");
+  try {
+    await mkdir(lock);
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+    const busy = new Error(`Another local center operation holds ${lock}.`, { cause: error });
+    busy.code = "FOLIO_CENTER_BUSY";
+    throw busy;
+  }
+  try {
+    return await action();
+  } finally {
+    await rmdir(lock);
+  }
+};
+
+export const replaceCenterInput = async (path, contents, expected) => {
+  const work = await mkdtemp(join(dirname(path), ".folio-write-"));
+  try {
+    const staged = join(work, "file");
+    await writeFile(staged, contents);
+    if (expected === null) {
+      await link(staged, path);
+      return;
+    }
+    const current = await lstatIfPresent(path);
+    if (!current?.isFile() || await readFile(path, "utf8") !== expected) {
+      throw new Error(`The center file changed while Folio was preparing it: ${path}`);
+    }
+    await rename(staged, path);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+};
+
+const approvedSnapshotPath = (folder, revision) => join(folder, `${revision}.json`);
+
+export const readApprovedSnapshot = async (center, revision) => {
+  if (typeof revision !== "string" || !IMAGE_HASH.test(revision)) throw new Error("Use a valid approval revision.");
+  const folder = join(center, ".folio-approved");
+  const directory = await lstatIfPresent(folder);
+  if (!directory) return null;
+  if (!directory.isDirectory()) throw new Error("Use a regular .folio-approved directory inside the center.");
+  const path = approvedSnapshotPath(folder, revision);
+  const file = await lstatIfPresent(path);
+  if (!file) return null;
+  if (!file.isFile()) throw new Error(`Expected a regular approved snapshot for ${revision}.`);
+  const snapshot = JSON.parse(await readFile(path, "utf8"));
+  if (!snapshot || publicationRevision(snapshot) !== revision) {
+    throw new Error(`The approved snapshot failed verification for ${revision}.`);
+  }
+  return snapshot;
+};
+
+const saveApprovedSnapshot = async (center, article, revision, policy) => {
+  if (await readApprovedSnapshot(center, revision)) return;
+  const folder = join(center, ".folio-approved");
+  await mkdir(folder, { recursive: true });
+  if (!(await lstat(folder)).isDirectory()) throw new Error("Use a regular .folio-approved directory inside the center.");
+  const snapshot = publicationContent(article);
+  if (policy) snapshot.approval_policy = { ...policy, revision };
+  await replaceCenterInput(approvedSnapshotPath(folder, revision), `${JSON.stringify(snapshot, null, 2)}\n`, null);
+};
+
+export const approveCenterArticle = async ({ center, id, expectedRevision }) => {
+  if (typeof id !== "string" || !CENTER_ID.test(id)) throw new Error("Use a valid center article id.");
+  if (expectedRevision !== undefined && (typeof expectedRevision !== "string" || !IMAGE_HASH.test(expectedRevision))) {
+    throw new Error("Supply the complete revision ID from the review queue.");
+  }
+  const root = await realpath(center);
+  return withLocalCenterLock(root, () => approveLockedCenterArticle({ root, id, expectedRevision }));
+};
+
+// The local workflow already holds the center lock.
+export const approveLockedCenterArticle = async ({ root, id, expectedRevision, policy, onInputWrite }) => {
+  if (!(await lstat(join(root, "articles"))).isDirectory()) throw new Error("Use a regular articles directory inside the center.");
+  const { articles } = await readCenterCatalog(root);
+  const { accepted } = await classifyRows(root, articles, { approvalId: id });
+  const article = accepted.find((entry) => entry.id === id);
+  if (!article) throw new Error(`No consistent center article with id ${id}.`);
+  const approvedRevision = publicationRevision(article);
+  if (expectedRevision !== undefined && expectedRevision !== approvedRevision) {
+    throw new Error(`The review revision changed for ${id}. Current revision: ${approvedRevision}. Open the diff again before approving.`);
+  }
+  await saveApprovedSnapshot(root, article, approvedRevision, policy);
+  const review = JSON.parse(article.reviewText);
+  if (review.publishable !== true || review.approved_revision !== approvedRevision) {
+    const updated = { ...review, publishable: true, approved_revision: approvedRevision };
+    delete updated.approval_policy;
+    if (review.content_fingerprint?.algorithm === "fnv1a32-non-security") {
+      const body = { ...updated };
+      delete body.content_fingerprint;
+      delete body.approved_revision;
+      delete body.inbox_source;
+      delete body.approval_policy;
+      updated.content_fingerprint = { ...review.content_fingerprint, value: contentFingerprint(body) };
+    }
+    if (policy) updated.approval_policy = { ...policy, revision: approvedRevision };
+    const path = join(root, "articles", `${id}.json`);
+    const contents = `${JSON.stringify(updated, null, 2)}\n`;
+    await replaceCenterInput(path, contents, article.reviewText);
+    onInputWrite?.(path, contents);
+  }
+  return { id, path: article.path, approvedRevision };
+};
+
+const isSitePath = (path) => !path.includes("\\")
+  && path.split("/").every((part) => part && part !== "." && part !== "..");
+
+const readIntactManifest = async (root) => {
+  const manifestPath = join(root, SITE_MANIFEST);
+  const info = await lstatIfPresent(manifestPath);
+  if (!info?.isFile()) return false;
+  let manifest;
+  try {
+    manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+  if (manifest?.format !== SITE_FORMAT || !manifest.files
+      || typeof manifest.files !== "object" || Array.isArray(manifest.files)) return false;
+  if (Object.hasOwn(manifest, "articles") && (!Array.isArray(manifest.articles)
+      || manifest.articles.some((article) => typeof article?.id !== "string"
+        || typeof article.path !== "string" || typeof article.revision !== "string"))) return false;
+  const expected = new Map(Object.entries(manifest.files));
+  if (!expected.has("index.html") || !expected.has("search-index.js") || expected.has(SITE_MANIFEST)) return false;
+  const directories = new Set();
+  for (const [path, hash] of expected) {
+    if (!isSitePath(path) || typeof hash !== "string" || !IMAGE_HASH.test(hash)) return false;
+    for (let dir = posix.dirname(path); dir !== "."; dir = posix.dirname(dir)) directories.add(dir);
+  }
+  const checkDirectory = async (folder = "") => {
+    for (const entry of await readdir(join(root, folder), { withFileTypes: true })) {
+      const path = folder ? `${folder}/${entry.name}` : entry.name;
+      if (path === SITE_MANIFEST && entry.isFile()) continue;
+      if (entry.isDirectory() && directories.has(path) && await checkDirectory(path)) continue;
+      if (!entry.isFile() || !expected.has(path)) return false;
+      if (fileHash(await readFile(join(root, path))) !== expected.get(path)) return false;
+      expected.delete(path);
+    }
+    return true;
+  };
+  return await checkDirectory() && expected.size === 0 ? manifest : null;
+};
+
+const readOutput = async (outRoot) => {
+  const existing = await lstatIfPresent(outRoot);
+  if (!existing) return { existing: false, manifest: null };
+  if (existing.isDirectory()) {
+    if (!(await readdir(outRoot)).length) return { existing: true, manifest: null };
+    const manifest = await readIntactManifest(outRoot);
+    if (manifest) return { existing: true, manifest };
+  }
+  throw new Error(`The output directory contains files Folio cannot replace safely. Choose a new or empty directory: ${outRoot}`);
+};
+
+const replacePublishedSite = async (staged, outRoot, baseline) => {
+  const lock = join(dirname(outRoot), `.${basename(outRoot)}.folio-publish-lock`);
+  const previous = join(lock, "previous");
+  try {
+    await mkdir(lock);
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+    throw new Error(`Another publish is active or left a recovery directory at ${lock}.`, { cause: error });
+  }
+  let keepLock = false;
+  try {
+    const current = await readOutput(outRoot);
+    if (JSON.stringify(current) !== JSON.stringify(baseline)) throw new Error("The public output changed while Folio was preparing it. Run publish again.");
+    const { existing } = current;
+    if (existing) await rename(outRoot, previous);
+    try {
+      await rename(staged, outRoot);
+    } catch (error) {
+      if (existing) {
+        try {
+          await rename(previous, outRoot);
+        } catch (restoreError) {
+          keepLock = true;
+          throw new Error(`Could not install the new site or restore the previous one. The previous site is at ${previous}.`, {
+            cause: new AggregateError([error, restoreError]),
+          });
+        }
+      }
+      throw error;
+    }
+    if (existing) {
+      try {
+        await rm(previous, { recursive: true });
+      } catch (error) {
+        keepLock = true;
+        throw new Error(`The new site was installed at ${outRoot}. Cleanup of the previous output failed at ${previous}.`, { cause: error });
+      }
+    }
+  } finally {
+    if (!keepLock) await rmdir(lock);
+  }
 };
 
 const parseArgs = (argv) => {
   let center = "";
   let out = "";
   let base = "/";
+  let check = false;
+  let requireApproval = false;
+  let approve;
+  let expectedRevision;
   for (let index = 2; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--center") center = argv[++index] ?? "";
@@ -569,25 +978,194 @@ const parseArgs = (argv) => {
     else if (arg.startsWith("--out=")) out = arg.slice("--out=".length);
     else if (arg === "--base") base = argv[++index] ?? "/";
     else if (arg.startsWith("--base=")) base = arg.slice("--base=".length);
+    else if (arg === "--check") check = true;
+    else if (arg === "--require-approval") requireApproval = true;
+    else if (arg === "--approve") approve = argv[++index] ?? "";
+    else if (arg === "--revision") expectedRevision = argv[++index] ?? "";
     else throw new Error(`Unknown argument: ${arg}`);
   }
-  if (!center || !out) throw new Error("Use --center <folder> and --out <directory>.");
-  return { center, out, base: normalizeBase(base) };
+  if (!center || (approve === undefined && !out)) throw new Error("Use --center <folder> and --out <directory>.");
+  if (approve !== undefined && (!CENTER_ID.test(approve) || out || check || requireApproval)) {
+    throw new Error("Use --center <folder> --approve <article-id>.");
+  }
+  if (expectedRevision !== undefined && approve === undefined) throw new Error("Use --revision with --approve.");
+  return { center, out, base: normalizeBase(base), check, requireApproval, approve, expectedRevision };
 };
 
-export const publishCenter = async ({ center, out, base = "/" }) => {
+// Resolve links as a browser would when an article is served from its index directory.
+const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, skipped }) => {
+  const origin = "https://folio.invalid";
+  const normalizePath = (path) => path.replace(/%[0-9a-f]{2}/giu, (encoded) => {
+    const char = String.fromCharCode(Number.parseInt(encoded.slice(1), 16));
+    return /[A-Za-z0-9._~-]/u.test(char) ? char : encoded;
+  });
+  const mount = normalizePath(new URL(base, origin).pathname);
+  const pages = new Map([["/", new Set()]]);
+  for (const slug of slugFor.values()) pages.set(`/categories/${slug}`, new Set());
+  for (const { article, anchors } of articleReferences) pages.set(article.path, anchors);
+  const assets = new Set(["/search-index.js", ...Array.from(imageFiles.values(), (image) => `/${image.file}`)]);
+  const unpublished = new Set(skipped.filter((row) => row.reason === "not publishable").map((row) => row.path));
+  const warnings = [];
+  for (const { article, links } of articleReferences) {
+    const sourceURL = new URL(`${article.href}/`, origin);
+    for (const { href, destination, linkText } of links) {
+      if (URL.parse(href)) continue;
+      const url = URL.parse(href, sourceURL);
+      if (url?.origin !== origin) continue;
+      const pathname = normalizePath(url.pathname);
+      if (pathname !== mount.slice(0, -1) && !pathname.startsWith(mount)) continue;
+      const file = `/${pathname.slice(mount.length)}`;
+      if (assets.has(file)) continue;
+      const path = file.replace(/\/index\.html$/u, "").replace(/\/+$/u, "") || "/";
+      const anchors = pages.get(path);
+      let reason;
+      if (!anchors) {
+        reason = unpublished.has(path) ? "target is not publishable" : "target is missing from the published site";
+      } else {
+        let fragment = url.hash.slice(1).split(":~:", 1)[0];
+        try { fragment = decodeURIComponent(fragment); } catch { /* Keep the literal identifier. */ }
+        if (fragment && fragment.toLowerCase() !== "top" && !anchors.has(fragment)) {
+          reason = "heading anchor is missing";
+        }
+      }
+      if (reason) {
+        const { id, path: sourcePath, title } = article;
+        warnings.push({ source: { id, path: sourcePath, title }, linkText: linkText.trim(), destination, reason });
+      }
+    }
+  }
+  return warnings;
+};
+
+const renderPublicSite = ({ published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref }) => {
+  const files = new Map();
+  const articleReferences = [];
+  const add = (path, contents) => {
+    if (!isSitePath(path) || files.has(path)) throw new Error(`Invalid or duplicate public file: ${path}`);
+    files.set(path, contents);
+  };
+  for (const image of imageFiles.values()) add(image.file, image.bytes);
+  const homeHref = base;
+  const categoryLinks = [...slugFor.entries()].map(([name, slug]) => (
+    `<a href="${escapeHTML(joinBase(base, `/categories/${slug}`))}">${escapeHTML(name)}</a>`
+  )).join("");
+  const homeCrumb = { title: "Home", href: homeHref };
+  const descriptionFor = (name) => {
+    const description = categoryDescriptions.get(name);
+    return description ? `<p>${escapeHTML(description)}</p>` : "";
+  };
+  const imageSrcFor = (fromFile) => (hash) => {
+    const image = imageFiles.get(hash);
+    return image ? siteRelative(fromFile, image.file) : "";
+  };
+  for (const article of published) {
+    const updated = article.updated
+      ? `<p>Updated <time datetime="${escapeHTML(article.updated)}">${escapeHTML(article.updated.slice(0, 10))}</time></p>`
+      : "";
+    const images = [];
+    const resolveImage = imageSrcFor(article.file);
+    const context = {
+      base,
+      imageSrc: (hash) => {
+        const src = resolveImage(hash);
+        if (src) images.push(src);
+        return src;
+      },
+      anchors: new Set(),
+      links: [],
+    };
+    const main = `<h1>${escapeHTML(article.title)}</h1>
+${updated}
+${renderBlocks(publicArticleBlocks(article), context)}`;
+    articleReferences.push({ article, anchors: context.anchors, links: context.links, images });
+    add(article.file, renderPage({
+      title: `${article.title} · ${siteTitle}`,
+      siteTitle,
+      main,
+      searchSrc: siteRelative(article.file, "search-index.js"),
+      homeHref,
+      categoryLinks,
+      helpHref,
+      crumbs: [homeCrumb, ...(article.categoryHref ? [{ title: article.category, href: article.categoryHref }] : []),
+        { title: article.title }],
+    }));
+  }
+  for (const [name, slug] of slugFor.entries()) {
+    const file = `categories/${slug}/index.html`;
+    const links = published
+      .filter((article) => article.category === name)
+      .map((article) => `<li><a href="${escapeHTML(article.href)}">${escapeHTML(article.title)}</a></li>`)
+      .join("");
+    add(file, renderPage({
+      title: `${name} · ${siteTitle}`,
+      siteTitle,
+      main: `<h1>${escapeHTML(name)}</h1>\n${descriptionFor(name)}<ul>${links}</ul>`,
+      searchSrc: siteRelative(file, "search-index.js"),
+      homeHref,
+      categoryLinks,
+      helpHref,
+      crumbs: [homeCrumb, { title: name }],
+    }));
+  }
+  const grouped = [...slugFor].map(([name, slug]) => {
+    const links = published
+      .filter((article) => article.category === name)
+      .map((article) => `<li><a href="${escapeHTML(article.href)}">${escapeHTML(article.title)}</a></li>`)
+      .join("");
+    const href = joinBase(base, `/categories/${slug}`);
+    return `<section><h2><a href="${escapeHTML(href)}">${escapeHTML(name)}</a></h2>${descriptionFor(name)}<ul>${links}</ul></section>`;
+  }).join("\n");
+  const loose = published
+    .filter((article) => !slugFor.has(article.category))
+    .map((article) => `<li><a href="${escapeHTML(article.href)}">${escapeHTML(article.title)}</a></li>`)
+    .join("");
+  add("index.html", renderPage({
+    title: siteTitle,
+    siteTitle,
+    main: `<h1>${escapeHTML(siteTitle)}</h1>\n${grouped}${loose ? `<ul>${loose}</ul>` : ""}`,
+    searchSrc: siteRelative("index.html", "search-index.js"),
+    homeHref,
+    categoryLinks,
+    helpHref,
+  }));
+  add("search-index.js", renderSearchScript(published));
+  return { files, articleReferences };
+};
+
+const comparePlan = (previous, next) => {
+  const baseline = previous ? (Array.isArray(previous.articles) ? "recorded" : "files-only") : "empty";
+  const previousArticles = new Map((Array.isArray(previous?.articles) ? previous.articles : []).map((article) => [article.id, article]));
+  const articles = { added: [], updated: [], removed: [] };
+  const files = { added: [], updated: [], removed: [] };
+  for (const { id, path, revision } of baseline === "files-only" ? [] : next.articles) {
+    const before = previousArticles.get(id);
+    if (!before) articles.added.push({ id, path });
+    else if (before.revision !== revision) articles.updated.push({ id, path });
+    previousArticles.delete(id);
+  }
+  for (const { id, path } of previousArticles.values()) articles.removed.push({ id, path });
+  const previousFiles = previous?.files || {};
+  for (const [file, hash] of Object.entries(next.files)) {
+    if (!Object.hasOwn(previousFiles, file)) files.added.push(file);
+    else if (previousFiles[file] !== hash) files.updated.push(file);
+  }
+  files.removed = Object.keys(previousFiles).filter((file) => !Object.hasOwn(next.files, file));
+  return { baseline, articles, files };
+};
+
+export const publishCenter = async ({
+  center, out, base = "/", check = false, requireApproval = false, blockOnWarnings = false, verifyStaged,
+}) => {
   const normalizedBase = normalizeBase(base);
   const centerRoot = await realpath(center);
-  let outResolved = resolve(out);
-  try {
-    outResolved = await realpath(out);
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  if (insideDirectory(centerRoot, outResolved) || insideDirectory(outResolved, centerRoot)) {
+  const outPath = resolve(out);
+  const parent = await resolveExistingParents(dirname(outPath));
+  const outRoot = join(parent, basename(outPath));
+  if (insideDirectory(centerRoot, outRoot) || insideDirectory(outRoot, centerRoot)) {
     throw new Error("The public directory must be a different directory from the center folder.");
   }
-  const articles = await readCenterCatalog(centerRoot);
+  const baseline = await readOutput(outRoot);
+  const { articles, title: siteTitle, categoryDescriptions, helpUrl } = await readCenterCatalog(centerRoot);
   const { skipped, accepted } = await classifyRows(centerRoot, articles);
   const slugFor = assignCategoryPaths(accepted);
   const published = accepted.map((article) => {
@@ -601,79 +1179,111 @@ export const publishCenter = async ({ center, out, base = "/" }) => {
     };
   });
   const { files: imageFiles, omittedImages } = await copyImages(centerRoot, published);
-  await rm(outResolved, { recursive: true, force: true });
-  await mkdir(outResolved, { recursive: true });
-  const outRoot = await realpath(outResolved);
-  for (const image of imageFiles.values()) await writeSiteFile(outRoot, image.file, image.bytes);
-  const homeHref = normalizedBase;
-  const categoryLinks = [...slugFor.entries()].map(([name, slug]) => (
-    `<a href="${escapeHTML(joinBase(normalizedBase, `/categories/${slug}`))}">${escapeHTML(name)}</a>`
-  )).join("");
-  const imageSrcFor = (fromFile) => (hash) => {
-    const image = imageFiles.get(hash);
-    return image ? siteRelative(fromFile, image.file) : "";
+  const { files, articleReferences } = renderPublicSite({
+    published, slugFor, imageFiles, base: normalizedBase, siteTitle, categoryDescriptions,
+    helpHref: publishedLink(helpUrl, normalizedBase),
+  });
+  const linkWarnings = checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped });
+  const blockers = [];
+  const manifestArticles = published.map((article) => {
+    const { id, path, approvedRevision } = article;
+    const revision = publicationRevision(article);
+    if (approvedRevision !== undefined && approvedRevision !== revision) {
+      blockers.push({ id, path, reason: "approval is stale" });
+    } else if (requireApproval && approvedRevision === undefined) {
+      blockers.push({ id, path, reason: "revision has no approval" });
+    }
+    const images = collectHashes(article.document).map((hash) => imageFiles.get(hash)?.file || null);
+    return { id, path, revision: fileHash(JSON.stringify([revision, normalizedBase, images])) };
+  });
+  if (blockOnWarnings && (omittedImages.length || linkWarnings.length)) {
+    blockers.push({ reason: "publish policy blocks link or image warnings" });
+  }
+  if (requireApproval) {
+    blockers.push(...skipped.filter(({ reason }) => reason !== "not publishable"));
+  }
+  const manifest = {
+    format: SITE_FORMAT,
+    files: Object.fromEntries(Array.from(files, ([path, contents]) => [path, fileHash(contents)])),
+    articles: manifestArticles,
   };
-  for (const article of published) {
-    const updated = article.updated
-      ? `<p>Updated <time datetime="${escapeHTML(article.updated)}">${escapeHTML(article.updated.slice(0, 10))}</time></p>`
-      : "";
-    const main = `<h1>${escapeHTML(article.title)}</h1>
-${updated}
-${renderDocument(article.document, normalizedBase, imageSrcFor(article.file))}`;
-    await writeSiteFile(outRoot, article.file, renderPage({
-      title: `${article.title} · Help Center`,
-      main,
-      searchSrc: siteRelative(article.file, "search-index.js"),
-      homeHref,
-      categoryLinks,
-    }));
-  }
-  for (const [name, slug] of slugFor.entries()) {
-    const file = `categories/${slug}/index.html`;
-    const links = published
-      .filter((article) => article.category === name)
-      .map((article) => `<li><a href="${escapeHTML(article.href)}">${escapeHTML(article.title)}</a></li>`)
-      .join("");
-    await writeSiteFile(outRoot, file, renderPage({
-      title: `${name} · Help Center`,
-      main: `<h1>${escapeHTML(name)}</h1>\n<ul>${links}</ul>`,
-      searchSrc: siteRelative(file, "search-index.js"),
-      homeHref,
-      categoryLinks,
-    }));
-  }
-  const grouped = [...slugFor.keys()].map((name) => {
-    const links = published
-      .filter((article) => article.category === name)
-      .map((article) => `<li><a href="${escapeHTML(article.href)}">${escapeHTML(article.title)}</a></li>`)
-      .join("");
-    return `<section><h2>${escapeHTML(name)}</h2><ul>${links}</ul></section>`;
-  }).join("\n");
-  const loose = published
-    .filter((article) => !slugFor.has(article.category))
-    .map((article) => `<li><a href="${escapeHTML(article.href)}">${escapeHTML(article.title)}</a></li>`)
-    .join("");
-  await writeSiteFile(outRoot, "index.html", renderPage({
-    title: "Help Center",
-    main: `<h1>Help Center</h1>\n${grouped}${loose ? `<ul>${loose}</ul>` : ""}`,
-    searchSrc: siteRelative("index.html", "search-index.js"),
-    homeHref,
-    categoryLinks,
-  }));
-  await writeSiteFile(outRoot, "search-index.js", renderSearchScript(published));
-  return {
+  const report = {
     base: normalizedBase,
     published: published.map(({ id, path, href, file }) => ({ id, path, href, file })),
     skipped,
     omittedImages,
+    linkWarnings,
+    blockers,
+    changes: comparePlan(baseline.manifest, manifest),
   };
+  const unchanged = canonicalJSONString(baseline.manifest) === canonicalJSONString(manifest);
+  if (check || blockers.length || unchanged) {
+    if (verifyStaged) {
+      report.verification = {
+        status: "skipped",
+        reason: check ? "read-only plan" : blockers.length ? "publish plan is blocked" : "output is unchanged",
+      };
+    }
+    return report;
+  }
+  await mkdir(parent, { recursive: true });
+  const work = await mkdtemp(join(parent, ".folio-publish-"));
+  try {
+    const staged = join(work, "site");
+    for (const [path, contents] of files) {
+      const target = join(staged, path);
+      if (!insideDirectory(staged, target)) throw new Error("Refusing to write outside the public directory.");
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, contents, { flag: "wx" });
+    }
+    await writeFile(join(staged, SITE_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
+    if (!await readIntactManifest(staged)) throw new Error("The staged public site failed verification.");
+    if (verifyStaged) {
+      const pages = [
+        { href: normalizedBase, title: siteTitle },
+        ...Array.from(slugFor, ([title, slug]) => ({ href: joinBase(normalizedBase, `/categories/${slug}`), title })),
+        ...articleReferences.map(({ article, anchors, images }) => ({
+          href: article.href,
+          title: article.title,
+          anchors: [...anchors],
+          images,
+        })),
+      ];
+      try {
+        report.verification = await verifyStaged({
+          directory: staged,
+          base: normalizedBase,
+          files: [...files.keys()],
+          pages,
+          searchArticle: published[0] && { title: published[0].title, href: published[0].href },
+        });
+        if (!["passed", "failed"].includes(report.verification?.status)) {
+          throw new Error("The staged site verifier returned an invalid result.");
+        }
+      } catch (error) {
+        report.verification = { status: "failed", failures: [{ check: "browser", message: error.message }] };
+      }
+      if (report.verification.status === "failed") {
+        blockers.push({ reason: "staged site browser verification failed" });
+        return report;
+      }
+      if (!await readIntactManifest(staged)) throw new Error("The staged public site changed during browser verification.");
+    }
+    await replacePublishedSite(staged, outRoot, baseline);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+  return report;
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     const args = parseArgs(process.argv);
-    const report = await publishCenter(args);
+    const report = args.approve === undefined
+      ? await publishCenter(args)
+      : await approveCenterArticle({ center: args.center, id: args.approve, expectedRevision: args.expectedRevision });
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    if (!args.check && report.blockers?.length) process.exitCode = 1;
   } catch (error) {
     process.stderr.write(`${error?.message || "Publish failed."}\n`);
     process.exitCode = 1;

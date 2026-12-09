@@ -64,7 +64,27 @@ The HTML review report summarizes changes, names each section kind, including se
 
 ## Publish a public directory
 
-The shared folder is not this repository, and the public directory is not the shared folder. Publish includes an article only when its review file sets `publishable` to true.
+### Try the Minimus Folio Help Center
+
+The [sample center](demo/sample-center/catalog.json) contains guides to saving a Folio draft, publishing a help center, and checking and approving an update. It also includes a Writer toolbar screenshot and an unpublished draft about reviewing an article. The portable demo includes the same `sample-center` folder.
+
+1. Copy the sample folder if you want to edit it. Open the copy through **Choose an article → Open center folder**.
+2. Open **Publish a help center from Minimus Folio**, change its opening paragraph, then choose **Save center article**. If you opened the folder read-only, put the downloaded review file in the copy's `articles/` folder.
+3. Publish from the source checkout using the command below. To publish your edits, use the path to your copy for `--center`. From the portable demo, use `node publish-center.mjs --center sample-center --out folio-help-site`.
+
+   ```sh
+   node scripts/publish-center.mjs --center demo/sample-center --out folio-help-site
+   ```
+
+4. Serve `folio-help-site` with a static web server. Open the Minimus Folio Help Center, follow the **Writing** category to **Save a draft in Minimus Folio**, and search for **How do I check for broken links?**
+
+### Publish your own center
+
+Open a center folder from **Choose an article**. **Save center article** writes back to the folder when the browser grants write access. Tabs in the same browser profile and site take turns saving. Separate profiles and devices write independently.
+
+If the browser cannot open a writable folder, open it read-only and use **Save center article** to download replacement files. Follow the download prompt to put the files in the center folder.
+
+Pass the center folder as `--center` and a separate directory as `--out`. Publish includes an article only when its review file sets `publishable` to true.
 
 ```sh
 node scripts/publish-center.mjs --center center --out help-site
@@ -72,7 +92,131 @@ node scripts/publish-center.mjs --center center --out help-site
 
 `--base` defaults to `/` and prefixes published links. Use `--base /minimus-folio/` when the site is hosted on a subpath. The public directory contains `index.html`, category pages, one folder per catalog path, copied images, and `search-index.js`. Published pages use `connect-src 'none'` and `script-src 'self'`.
 
+Readers can enter keywords or a question. Search ranks published articles by how many query words they match and gives titles and headings more weight than body text. When no article matches every search term, partial matches can still appear. Results show the article title, category, and a short excerpt. Search runs in the browser using the index generated at publish time.
+
+Set an optional `title` in `catalog.json` to name the published center. The default title is **Help Center**.
+
+Use optional `categoryDescriptions` to give readers a short description of each category on the home page and category pages. Use `helpUrl` to show a **Get help** link in the site header. It accepts an HTTP, HTTPS, mailto, or root-relative URL. Folio prefixes root-relative links with the configured publishing base. Published articles and category pages include breadcrumbs.
+
+Choose a new or empty output directory for the first publish with this version. Folio builds and verifies the site beside that directory before installing it. Keep the generated `.folio-publish-manifest` in the local output so later publishes can verify and replace it. A previous release's unmarked output, local edits, or extra files require a different output directory.
+
+If the process stops during replacement and the destination is missing, look for the previous site at `.<output-name>.folio-publish-lock/previous` beside the destination. Once the publish process has stopped, move `previous` back to the destination and remove the empty lock directory.
+
 A row that is not publishable is skipped. A catalog id that does not match the review file, a missing review file, or two rows that share a path are skipped and do not get a new id. A missing image sidecar still publishes the article and leaves that image out. Storyblok JSON and the source review files stay out of the public directory. From the portable demo folder, run `node publish-center.mjs --center <folder> --out <directory>`.
+
+Check `linkWarnings` in the publish report for links from published articles to missing pages, unpublished articles, or missing headings. Each warning includes the source article, link text, and destination. These warnings are advisory. Folio checks links within the generated site and keeps Writer's saved heading anchors in the published pages.
+
+### Check and approve a publish
+
+Run the same publish plan in read-only mode with `--check`.
+
+```sh
+node scripts/publish-center.mjs --center center --out help-site --check
+```
+
+`changes` lists added, updated, and removed articles and files. An output built before article summaries were added reports a `files-only` baseline until the next publish. `blockers` lists conditions that prevent installing the plan. A check returns the report for inspection. A blocked publish prints the report and exits with status 1.
+
+Approve the saved center article, or supply `--revision <revision-id>` to require the exact revision you reviewed.
+
+```sh
+node scripts/publish-center.mjs --center center --approve inbox-getting-started
+```
+
+Approval covers the public article's title, document, image references, path, and category. Editing that revision makes approval stale and blocks replacement of the last published site. Use `--require-approval` to also block articles with only an older **Publishable for the public site** mark. Review notes and save times are outside the public revision fingerprint.
+
+### Run the workflow locally
+
+Use a folder with a Folio `catalog.json`, such as a copy of the sample center or a new catalog with `{"version":1,"articles":[]}`. Create an inbox beside it and put a Markdown file such as `getting-started.md` in the inbox. Use standalone Markdown image lines with relative paths for PNG, JPEG, GIF, or WebP files stored inside that inbox.
+
+Save a `folio-local.json` file beside the folders.
+
+```json
+{
+  "center": "center",
+  "inbox": "inbox",
+  "out": "help-site",
+  "report": "folio-run-report.json",
+  "category": "Guides",
+  "pathPrefix": "/guides",
+  "requireApproval": true,
+  "blockOnWarnings": true
+}
+```
+
+Paths are relative to the config file. With Node.js and the source checkout dependencies installed, stage the inbox and open the review queue.
+
+```sh
+node scripts/folio-local.mjs intake folio-local.json
+node scripts/folio-local.mjs review folio-local.json
+node scripts/folio-local.mjs review folio-local.json inbox-getting-started
+```
+
+The read-only queue lists drafts, missing or stale approvals, inbox conflicts, and publish blockers. Select an article by ID to see its diff, its complete proposed revision, and the revision ID in `selected.revision`. Folio stores the approved article snapshot in the center's `.folio-approved/` directory. Earlier approvals may lack a snapshot. In that case, Folio shows the current article and explains that it cannot reconstruct the older diff.
+
+Pass the revision ID you reviewed, then run the workflow. If the article changed in the meantime, reopen its diff to review the new revision.
+
+```sh
+node scripts/folio-local.mjs approve folio-local.json inbox-getting-started --revision "REVISION_ID_FROM_DIFF"
+node scripts/folio-local.mjs run folio-local.json
+```
+
+Intake gives each Markdown filename a stable center ID and stores referenced images by hash. Repeated inputs reuse the existing draft and image files. A changed inbox file that would overwrite a separate center edit is reported as a conflict. `run` stages the inbox, checks the resulting plan, and installs it when the policy allows. New imports start as drafts. The JSON report records intake outcomes and the publish plan, with a nonzero exit status on a block or error. If an interrupted local operation leaves `.folio-local-lock` in the center, remove the empty directory after confirming that operation has stopped.
+
+### Verify the staged site in Chromium
+
+Set `"verifySite": true` in the local workflow config. Install Chromium once from the source checkout.
+
+```sh
+corepack pnpm exec playwright install chromium
+node scripts/folio-local.mjs run folio-local.json
+```
+
+Folio serves the staged files on loopback under the configured `base`. Chromium checks the home, category, and article pages, image loading, saved headings and links to them, and a search result. The JSON run report records the outcome under `publish.verification`. A failed check blocks installation and preserves the previous site. Blocked and unchanged plans skip the browser run.
+
+### Watch the inbox and center
+
+```sh
+node scripts/folio-local.mjs watch folio-local.json
+```
+
+The watcher waits for Markdown, image, and center changes to settle, then runs the same configured workflow. Approving a revision triggers another run so the verified site can publish. Each run emits one JSON line and updates the configured run report.
+
+The watcher saves its last processed fingerprint in `folio-local.watch-state.json` beside the config. An unchanged restart stays quiet. Use Ctrl+C to stop after the current run. Restart to load config edits. To retry a blocked or failed run with the same inputs, invoke `run` directly.
+
+### Generate a release notes draft
+
+Save the source as `release-notes.json`. Use a semantic version, a plain-text summary, and at least one change. Related links are optional.
+
+```json
+{
+  "version": "1.2.3",
+  "summary": "This release adds local publish checks.",
+  "changes": [
+    "Check article links before publishing.",
+    "Keep the previous site when a browser check fails."
+  ],
+  "relatedLinks": [
+    {
+      "title": "Publish a help center from Minimus Folio",
+      "href": "/publish-a-help-center"
+    }
+  ]
+}
+```
+
+```sh
+node scripts/folio-local.mjs generate-release folio-local.json release-notes.json
+```
+
+The command writes `folio-release-1.2.3.md` into the configured inbox and reports its center article ID. The watcher stages it as a draft, or you can use `intake` to stage it on demand. Review and approve the revision through the existing queue.
+
+Change the JSON to regenerate the same draft. Repeating the same input leaves the file untouched. Folio protects direct edits to the generated Markdown and reports competing center edits through the intake conflict check.
+
+### Pilot automatic approval for the section pattern reference
+
+Set `"patternReference": "report"` in the local workflow config and run `node scripts/folio-local.mjs run folio-local.json`. Folio stages a reference from the checked-in Writer gallery definitions. The `patternReference` report shows the source fingerprint and the exact revision the rule would approve. Writer keeps the entries as an editable list and the published page displays them as a table.
+
+When you are ready to enable the pilot, set `"patternReference": "approve"`. Runs and the watcher approve only the exact generated reference at its configured path and category. Folio records the rule, source fingerprint, and revision in the center review file and its approval snapshot, and requires staged Chromium verification before installation. Edits in the inbox or Writer that differ from the generated revision appear in the review queue. An unpublished reference needs explicit approval before it can return to the site. The watcher picks up edits to the local pattern definitions.
 
 ## Build from source
 
@@ -96,7 +240,7 @@ corepack pnpm verify
 corepack pnpm verify:preview
 ```
 
-The preview check verifies the static package. The full check also follows every guide link, inspects review downloads, and checks that the walkthrough makes zero external requests. Set `DEMO_ROOT` to a path to the extracted demo when running `node --test verify.test.mjs` to check that copy.
+The preview check verifies the static package. The full check also follows every guide link, inspects review downloads, checks that the walkthrough makes zero external requests, and exercises editing, publishing, and searching the sample center. Set `DEMO_ROOT` to a path to the extracted demo when running `node --test verify.test.mjs` to check that copy.
 
 From a clean Git commit, run `corepack pnpm package:demo` to create the archive, provenance, and checksums in `.artifacts/demo-package/`. Extract the archive in that directory and verify the checksums (`shasum -a 256 -c SHA256SUMS` on macOS, or `sha256sum -c SHA256SUMS` on Linux).
 
@@ -113,7 +257,7 @@ From a clean Git commit, run `corepack pnpm package:demo` to create the archive,
 - `section-editor/` — Reusable section pattern definitions and validation. Patterns include Warning, Summary card, How-to section, Expandable steps, Expandable detail, Quick answer / key takeaways, FAQ group, and Navigation procedure.
 - `center-library.js`, `center-folder.js` — Center article registry, folder open and save, and the publishable mark.
 - `scripts/publish-center.mjs` — Writes the public directory from publishable center articles.
-- `build.mjs`, `demo/`, `scripts/package-demo.mjs`, `verify.test.mjs` — Offline bundling, local demo server, allowlist checks, archive packaging, and end-to-end Playwright verification. `build.mjs` bundles `app.js`, so imported modules ship with that file. `publish-center.mjs` is copied beside the demo and is not part of that bundle. Static files copied into `dist-demo/` still have to match `demo/package-allowlist.json`.
+- `build.mjs`, `demo/`, `scripts/package-demo.mjs`, `verify.test.mjs` — Offline bundling, local demo server, sample center, allowlist checks, archive packaging, and end-to-end Playwright verification. `build.mjs` bundles `app.js`, so imported modules ship with that file. `publish-center.mjs` is copied beside the demo and is not part of that bundle. Static files copied into `dist-demo/` still have to match `demo/package-allowlist.json`.
 
 ## Contributing
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Made center-folder saves safer across browser tabs, with conflict checks and a download fallback for read-only folders.
+- Added publish previews, revision-specific approvals, and publishing that preserves the previous site if staged verification fails.
+- Added a local Markdown intake and review queue, a filesystem watcher, release-note draft generation, and an optional automatic approval rule for the generated section pattern reference.
+- Bundled a Folio Help Center with product guides, category descriptions, breadcrumbs, a configurable help link, and ranked search with article excerpts.
 - Aligned the product description across the README and live demo, and updated the share card and product screenshots with live Writer captures.
 
 ## [1.0.0]

@@ -1,0 +1,171 @@
+{
+  "schema_version": "minimus-folio-local-review.v1",
+  "article": {
+    "local_document_id": "folio-check-a-publish",
+    "entry_mode": "folio-check-a-publish",
+    "title": "Check and approve a help center update",
+    "breadcrumb": "Minimus Folio › Help Center",
+    "kicker": "Help Center",
+    "meta": "Draft"
+  },
+  "document": {
+    "format": "tiptap-json",
+    "editor_version": "3.35.1",
+    "value": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Run a publish check before installing an update. The report shows the articles and files Folio plans to change, along with broken links and missing images."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "check-the-proposed-changes"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Check the proposed changes"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "In the portable demo folder, use the following command. Replace the center and output paths with yours."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "node publish-center.mjs --center sample-center --out folio-help-site --check",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Read changes for additions, updates, and removals. Check linkWarnings, omittedImages, and blockers before publishing."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "approve-the-saved-revision"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Approve the saved revision"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Run the command below after reviewing the article. To approve from a specific review diff, add --revision and its revision ID."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "node publish-center.mjs --center sample-center --approve folio-check-a-publish",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Repeat the publish command without --check to install the site. Add --require-approval to require a matching revision approval for each publishable article. A stale approval leaves the last successful site in place."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Keep your source article editable in Folio. See "
+            },
+            {
+              "type": "text",
+              "text": "Save a draft in Minimus Folio",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "/save-a-draft"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "review": {
+    "status": "ready_for_review",
+    "blockers": [],
+    "warnings": []
+  },
+  "publishable": true,
+  "checks": {
+    "schema_version": "minimus-folio-local-review-checks.v1",
+    "article": {
+      "local_document_id": "folio-check-a-publish",
+      "title": "Check and approve a help center update"
+    },
+    "validation": {
+      "status": "valid",
+      "reason": null,
+      "valid_instance_count": 0,
+      "instance_count": 0
+    },
+    "pattern_instances": [],
+    "stale_pattern_warnings": [],
+    "blocks_added": [],
+    "source_blocks_preserved": []
+  },
+  "content_fingerprint": {
+    "algorithm": "fnv1a32-non-security",
+    "value": "fnv1a32-4f8825c3"
+  }
+}

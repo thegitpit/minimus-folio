@@ -1,0 +1,125 @@
+{
+  "schema_version": "minimus-folio-local-review.v1",
+  "article": {
+    "local_document_id": "folio-review-a-draft",
+    "entry_mode": "folio-review-a-draft",
+    "title": "Review a draft before sharing",
+    "breadcrumb": "Minimus Folio › Help Center",
+    "kicker": "Help Center",
+    "meta": "Draft"
+  },
+  "document": {
+    "format": "tiptap-json",
+    "editor_version": "3.35.1",
+    "value": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Refresh Preview and open Review to check the draft before handing it to someone else."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "resolve-findings"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Resolve findings"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Start with Article Health blockers. Return to Write to resolve problems, then refresh Preview and review again."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "check-changes-and-leave-a-record"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Check changes and leave a record"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Open Revision compare to see what changed since your checkpoint. Use comments for questions and decision notes for choices the next reviewer should know about."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "If you need an article to try this with, see "
+            },
+            {
+              "type": "text",
+              "text": "Save a draft in Minimus Folio",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "/save-a-draft"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "review": {
+    "status": "ready_for_review",
+    "blockers": [],
+    "warnings": []
+  },
+  "publishable": false,
+  "checks": {
+    "schema_version": "minimus-folio-local-review-checks.v1",
+    "article": {
+      "local_document_id": "folio-review-a-draft",
+      "title": "Review a draft before sharing"
+    },
+    "validation": {
+      "status": "valid",
+      "reason": null,
+      "valid_instance_count": 0,
+      "instance_count": 0
+    },
+    "pattern_instances": [],
+    "stale_pattern_warnings": [],
+    "blocks_added": [],
+    "source_blocks_preserved": []
+  },
+  "content_fingerprint": {
+    "algorithm": "fnv1a32-non-security",
+    "value": "fnv1a32-38df7aee"
+  }
+}

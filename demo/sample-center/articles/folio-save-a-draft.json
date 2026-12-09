@@ -1,0 +1,291 @@
+{
+  "schema_version": "minimus-folio-local-review.v1",
+  "article": {
+    "local_document_id": "folio-save-a-draft",
+    "entry_mode": "folio-save-a-draft",
+    "title": "Save a draft in Minimus Folio",
+    "breadcrumb": "Minimus Folio › Help Center",
+    "kicker": "Help Center",
+    "meta": "Draft"
+  },
+  "document": {
+    "format": "tiptap-json",
+    "editor_version": "3.35.1",
+    "value": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Write in Folio and wait for "
+            },
+            {
+              "type": "text",
+              "text": "Saved in this browser",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". Reopen the same browser profile at the same address to continue editing."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "start-a-draft"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Start a draft"
+            }
+          ]
+        },
+        {
+          "type": "orderedList",
+          "content": [
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Open "
+                    },
+                    {
+                      "type": "text",
+                      "text": "Choose an article",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " and select "
+                    },
+                    {
+                      "type": "text",
+                      "text": "New blank draft",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " under "
+                    },
+                    {
+                      "type": "text",
+                      "text": "My drafts",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "."
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Give the draft a title and write the opening paragraph. Use "
+                    },
+                    {
+                      "type": "text",
+                      "text": "Section",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " in the Writer toolbar to add a reusable section such as a warning."
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Open "
+                    },
+                    {
+                      "type": "text",
+                      "text": "Preview",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " to see the article as a reader. Select "
+                    },
+                    {
+                      "type": "text",
+                      "text": "Narrow",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " to check how it reads on a smaller screen."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "assetBlock",
+          "attrs": {
+            "assetId": "local-5d3436200e616a50",
+            "localStaged": true,
+            "contentHash": "5d3436200e616a5045344d191cd8c362e1b0e98934407655954cbe3a9b1de1fa",
+            "alt": "The Writer toolbar includes Image, Section and Links.",
+            "title": "Minimus Folio Writer toolbar",
+            "filename": "toolbar.png"
+          }
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "keep-a-copy-you-can-reopen"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Keep a copy you can reopen"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Export Markdown for an editable text copy. For a copy that also carries comments and decision notes, use the review JSON from "
+            },
+            {
+              "type": "text",
+              "text": "Review",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". You can import either file from "
+            },
+            {
+              "type": "text",
+              "text": "Choose an article",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "When the draft belongs in a help center, follow "
+            },
+            {
+              "type": "text",
+              "text": "Publish a help center from Minimus Folio",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "/publish-a-help-center#build-the-public-site"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "review": {
+    "status": "ready_for_review",
+    "blockers": [],
+    "warnings": []
+  },
+  "publishable": true,
+  "checks": {
+    "schema_version": "minimus-folio-local-review-checks.v1",
+    "article": {
+      "local_document_id": "folio-save-a-draft",
+      "title": "Save a draft in Minimus Folio"
+    },
+    "validation": {
+      "status": "valid",
+      "reason": null,
+      "valid_instance_count": 0,
+      "instance_count": 0
+    },
+    "pattern_instances": [],
+    "stale_pattern_warnings": [],
+    "blocks_added": [],
+    "source_blocks_preserved": []
+  },
+  "content_fingerprint": {
+    "algorithm": "fnv1a32-non-security",
+    "value": "fnv1a32-a14dad3b"
+  }
+}

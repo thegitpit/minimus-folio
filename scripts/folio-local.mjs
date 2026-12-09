@@ -1,0 +1,436 @@
+import { createHash } from "node:crypto";
+import { lstat, mkdir, readFile, readdir, realpath } from "node:fs/promises";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+import { articlePlainText } from "../article-package.js";
+import { compileCenterReview } from "../center-folder.js";
+import { parseImportedMarkdown } from "../draft-portability.js";
+import { inspectWriterLocalImageFile, writerLocalImageAssetId } from "../local-image-drop.js";
+import { compileRevisionComparison } from "../revision-compare.js";
+import { generateReleaseNotes } from "./generate-release-notes.mjs";
+import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
+import { watchLocalWorkflow } from "./watch-local.mjs";
+import {
+  approveCenterArticle, approveLockedCenterArticle, imageExtension, PATTERN_REFERENCE_ID, publicationRevision, publishCenter, readApprovedSnapshot,
+  readCenterRevisions, replaceCenterInput, resolveExistingParents, withLocalCenterLock,
+} from "./publish-center.mjs";
+
+const REPORT_FORMAT = "minimus-folio-local-run.v1";
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "");
+const contains = (parent, child) => parent === child || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+const json = (value) => JSON.stringify(value, null, 2) + "\n";
+
+const readText = async (path) => {
+  try {
+    if (!(await lstat(path)).isFile()) throw new Error(`Expected a regular file at ${path}.`);
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    return null;
+  }
+};
+
+const setHeadingAnchors = (document) => {
+  const anchors = new Set();
+  for (const block of document.content) {
+    if (block.type !== "heading") continue;
+    const stem = slug(articlePlainText(block)) || "section";
+    let anchor = stem;
+    let suffix = 2;
+    while (anchors.has(anchor)) anchor = `${stem}-${suffix++}`;
+    anchors.add(anchor);
+    block.attrs.stableAnchor = anchor;
+  }
+};
+
+const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
+  const parsed = parseImportedMarkdown(raw, { filename: source });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const { document, title } = parsed;
+  setHeadingAnchors(document);
+  const images = new Map();
+  const visit = async (node) => {
+    for (const mark of node.marks || []) {
+      if (mark.type !== "link" || !mark.attrs?.href) continue;
+      const href = mark.attrs.href;
+      if (href.startsWith("/") || URL.parse(href)) continue;
+      const url = URL.parse(href, "https://inbox.invalid/");
+      if (url?.origin !== "https://inbox.invalid") continue;
+      const path = sourcePaths.get(decodeURIComponent(url.pathname.slice(1)));
+      if (path) mark.attrs.href = path + url.search + url.hash;
+    }
+    if (node.type === "assetBlock") {
+      const src = node.attrs?.src || "";
+      if (!src || src.startsWith("/") || src.includes("\\") || URL.parse(src)) {
+        throw new Error("Image sources must be paths inside the Markdown inbox.");
+      }
+      const path = await realpath(resolve(inbox, decodeURIComponent(src)));
+      if (!contains(inbox, path) || !(await lstat(path)).isFile()) {
+        throw new Error(`Image must be a regular file inside the Markdown inbox: ${src}`);
+      }
+      const info = inspectWriterLocalImageFile({ name: basename(path), size: (await lstat(path)).size });
+      if (!info.ok) throw new Error(`${src}: ${info.reason}`);
+      const bytes = await readFile(path);
+      if (imageExtension(bytes) === "bin") throw new Error(`Unrecognized image bytes: ${src}`);
+      const hash = digest(bytes);
+      images.set(hash, bytes);
+      node.attrs = {
+        ...node.attrs,
+        src: "",
+        assetId: writerLocalImageAssetId(hash),
+        localStaged: true,
+        contentHash: hash,
+        filename: basename(path),
+      };
+    }
+    for (const child of node.content || []) await visit(child);
+  };
+  await visit(document);
+  return { document, title, images };
+};
+
+export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix, check = false, onInputWrite }) => {
+  const catalogPath = join(center, "catalog.json");
+  const catalogText = await readText(catalogPath);
+  const catalog = JSON.parse(catalogText);
+  if (!Array.isArray(catalog?.articles)) throw new Error("The center must contain a catalog.json with an articles array.");
+  const names = (await readdir(inbox, { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && /\.(?:md|markdown)$/iu.test(entry.name))
+    .map((entry) => entry.name).sort();
+  const sourcePaths = new Map(names.map((file) => [file, `${pathPrefix}/${slug(basename(file, extname(file)))}`]));
+  const counts = new Map();
+  for (const path of sourcePaths.values()) counts.set(path, (counts.get(path) || 0) + 1);
+  const planned = [];
+  const articles = [];
+  const issues = [];
+  for (const [file, path] of sourcePaths) {
+    try {
+      const stem = path.slice(path.lastIndexOf("/") + 1);
+      if (!stem || counts.get(path) > 1) throw new Error("The filename needs a unique article slug.");
+      const id = `inbox-${stem}`;
+      const entries = catalog.articles.filter((row) => row?.id === id || String(row?.path || "").replace(/\/+$/u, "") === path);
+      const row = entries[0];
+      if (entries.length > 1 || (row && (row.id !== id || row.path !== path))) {
+        throw new Error(`The catalog already uses ${id} or ${path}.`);
+      }
+      const reviewPath = join(center, "articles", `${id}.json`);
+      const reviewText = await readText(reviewPath);
+      const previous = reviewText === null ? null : JSON.parse(reviewText);
+      const receipt = previous?.inbox_source;
+      if ((row && !previous) || (previous && (previous.article?.local_document_id !== id || receipt?.file !== file))) {
+        throw new Error(`An existing article or catalog row already uses ${id}.`);
+      }
+      const raw = await readText(join(inbox, file));
+      const prepared = await prepareMarkdown(file, raw, inbox, sourcePaths);
+      const { images, document, title } = prepared;
+      const nextCategory = row?.category ?? category;
+      const input = digest(JSON.stringify([raw, document, Array.from(images.keys()), nextCategory, path]));
+      if (receipt?.input === input) {
+        const recovered = !row || Date.parse(receipt.updated) > Date.parse(row.updated || 0);
+        articles.push({ file, id, status: recovered ? "recovered" : "unchanged" });
+        const current = recovered ? { ...row, id, path, category: nextCategory, updated: receipt.updated } : row;
+        planned.push({ row: current, images });
+        continue;
+      }
+      if (previous && receipt.revision !== publicationRevision({
+        id, path, category: nextCategory, title: previous.article.title, document: previous.document?.value,
+      })) {
+        throw new Error("The center article was edited after import. Reconcile the inbox file and the center article first.");
+      }
+      const review = compileCenterReview({
+        id, title, document, notes: previous?.notes,
+        publishable: previous?.publishable === true,
+        metadata: previous,
+      });
+      const updated = new Date().toISOString();
+      const revision = publicationRevision({ id, path, category: nextCategory, title: review.article.title, document: review.document.value });
+      review.inbox_source = { file, input, revision, updated };
+      planned.push({
+        row: { ...row, id, path, category: nextCategory, updated },
+        reviewPath, reviewText, review, images,
+      });
+      articles.push({ file, id, status: previous ? "updated" : "added" });
+    } catch (error) {
+      issues.push({ file, reason: error.message });
+    }
+  }
+
+  if (check || issues.length) return { applied: false, articles, issues };
+  if (!planned.length) return { applied: true, articles, issues };
+  for (const name of ["articles", "images"]) {
+    const folder = join(center, name);
+    await mkdir(folder, { recursive: true });
+    if (!(await lstat(folder)).isDirectory()) throw new Error(`Use a regular center directory at ${folder}.`);
+  }
+  const rows = new Map(planned.map((item) => [item.row.id, item.row]));
+  const write = async (path, contents, expected) => {
+    await replaceCenterInput(path, contents, expected);
+    onInputWrite?.(path, contents);
+  };
+  for (const item of planned) {
+    for (const [hash, bytes] of item.images) {
+      const target = join(center, "images", hash);
+      const existing = await readFile(target).catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+        return null;
+      });
+      if (existing && digest(existing) !== hash) throw new Error(`Existing image fails its content hash: ${hash}`);
+      if (!existing) await write(target, bytes, null);
+    }
+    if (item.review) await write(item.reviewPath, json(item.review), item.reviewText);
+  }
+  const next = catalog.articles.map((row) => {
+    const replacement = rows.get(row?.id);
+    rows.delete(row?.id);
+    return replacement || row;
+  }).concat([...rows.values()]);
+  if (JSON.stringify(next) !== JSON.stringify(catalog.articles)) {
+    await write(catalogPath, json({ ...catalog, articles: next }), catalogText);
+  }
+  return { applied: true, articles, issues };
+};
+
+const targetPath = async (path) => join(await resolveExistingParents(dirname(path)), basename(path));
+
+const readConfig = async (path) => {
+  const config = JSON.parse(await readFile(path, "utf8"));
+  const folder = dirname(resolve(path));
+  for (const key of ["center", "inbox", "out"]) {
+    if (typeof config?.[key] !== "string" || !config[key].trim()) throw new Error(`Set ${key} in the local workflow config.`);
+  }
+  const center = await realpath(resolve(folder, config.center));
+  const inbox = await realpath(resolve(folder, config.inbox));
+  const out = await targetPath(resolve(folder, config.out));
+  const report = await targetPath(resolve(folder, config.report ?? "folio-run-report.json"));
+  const directories = [center, inbox, out];
+  if (directories.some((dir, index) => directories.some((other, otherIndex) => index !== otherIndex && contains(dir, other)))
+      || directories.some((dir) => contains(dir, report))) {
+    throw new Error("Choose separate paths for the inbox, center, output, and report.");
+  }
+  const pathPrefix = config.pathPrefix ?? "/guides";
+  const category = config.category ?? "Guides";
+  if (typeof pathPrefix !== "string" || !/^\/[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/u.test(pathPrefix)
+      || typeof category !== "string" || !category.trim()) {
+    throw new Error("Use a root-relative pathPrefix such as /guides and a nonempty category.");
+  }
+  for (const key of ["requireApproval", "blockOnWarnings", "verifySite"]) {
+    if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be true or false.`);
+  }
+  if (config.patternReference !== undefined && !["report", "approve"].includes(config.patternReference)) {
+    throw new Error('Set patternReference to "report" or "approve".');
+  }
+  return {
+    center, inbox, out, report, pathPrefix,
+    category: category.replace(/\s+/gu, " ").trim(),
+    base: config.base,
+    requireApproval: config.requireApproval ?? true,
+    blockOnWarnings: config.blockOnWarnings ?? false,
+    verifySite: config.patternReference === "approve" || config.verifySite === true,
+    patternReference: config.patternReference,
+  };
+};
+
+const decidePatternReference = async (config, reference) => {
+  const id = PATTERN_REFERENCE_ID;
+  const base = { id, rule: patternReferenceRule, sourceFingerprint: reference.sourceFingerprint };
+  const { accepted } = await readCenterRevisions(config.center);
+  const article = accepted.find((entry) => entry.id === id);
+  const revision = article ? publicationRevision(article) : null;
+  if (await readText(join(config.inbox, patternReferenceFile)) !== reference.contents) {
+    return { ...base, revision, decision: "review-required", reason: "The inbox file differs from the generated reference." };
+  }
+  const { title, document } = await prepareMarkdown(patternReferenceFile, reference.contents, config.inbox, new Map());
+  const generated = compileCenterReview({ id, title, document });
+  const expectedRevision = publicationRevision({
+    id, title: generated.article.title, document: generated.document.value,
+    path: `${config.pathPrefix}/section-pattern-reference`, category: config.category,
+  });
+  if (revision !== expectedRevision || generated.review.blockers.length) {
+    return { ...base, revision, decision: "review-required", reason: "The saved article or its placement differs from the eligible generated revision." };
+  }
+  if (!article.publishable && article.approvalPolicy?.rule === patternReferenceRule) {
+    return { ...base, revision, decision: "review-required", reason: "The reference was unpublished and needs an explicit approval." };
+  }
+  const decision = article.publishable && article.approvedRevision === revision ? "already-approved" : "would-approve";
+  return { ...base, revision, decision };
+};
+
+const runConfiguredWorkflow = async (config, { intakeOnly = false, onInputWrite } = {}) => {
+  const previousReport = await readText(config.report);
+  if (previousReport !== null && JSON.parse(previousReport)?.format !== REPORT_FORMAT) {
+    throw new Error(`The report path already contains an unrelated file: ${config.report}`);
+  }
+  const report = { format: REPORT_FORMAT, status: "complete" };
+  try {
+    const reference = config.patternReference && await renderPatternReference();
+    if (reference) {
+      const path = join(config.inbox, patternReferenceFile);
+      const previous = await readText(path);
+      if (previous !== reference.contents && (previous === null || ownsPatternReference(previous))) {
+        await replaceCenterInput(path, reference.contents, previous);
+        onInputWrite?.(path, reference.contents);
+      }
+    }
+    report.intake = await importMarkdownInbox({ ...config, onInputWrite });
+    if (reference) {
+      const assessment = await decidePatternReference(config, reference);
+      report.patternReference = assessment;
+      if (assessment.decision === "would-approve" && config.patternReference === "approve"
+          && report.intake.applied && !intakeOnly) {
+        await approveLockedCenterArticle({
+          root: config.center, id: assessment.id, expectedRevision: assessment.revision, onInputWrite,
+          policy: { rule: assessment.rule, sourceFingerprint: assessment.sourceFingerprint },
+        });
+        assessment.decision = "approved";
+      }
+    }
+    if (!intakeOnly) {
+      const verifyStaged = config.verifySite ? (await import("./verify-staged-site.mjs")).verifyStagedSite : undefined;
+      report.publish = await publishCenter({ ...config, check: !report.intake.applied, verifyStaged });
+    }
+    if (!report.intake.applied || report.publish?.blockers.length) report.status = "blocked";
+  } catch (error) {
+    report.status = "failed";
+    report.error = error.message;
+  }
+  const reportText = json(report);
+  if (reportText !== previousReport) {
+    await mkdir(dirname(config.report), { recursive: true });
+    await replaceCenterInput(config.report, reportText, previousReport);
+  }
+  return report;
+};
+
+export const runLocalWorkflow = async (configPath, options) => {
+  const config = await readConfig(configPath);
+  return withLocalCenterLock(config.center, () => runConfiguredWorkflow(config, options));
+};
+
+const watchConfiguredWorkflow = async (configPath) => {
+  const config = await readConfig(configPath);
+  const path = resolve(configPath);
+  const state = await targetPath(join(dirname(path), `${basename(path, extname(path))}.watch-state.json`));
+  if (state === config.report || state === path
+      || [config.center, config.inbox, config.out].some((folder) => contains(folder, state))) {
+    throw new Error("The watcher state needs a path separate from the config, report, inbox, center, and output.");
+  }
+  const shutdown = new AbortController();
+  const stop = () => shutdown.abort();
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  try {
+    await watchLocalWorkflow({
+      config,
+      state,
+      watchedSource: config.patternReference && patternReferenceSource,
+      signal: shutdown.signal,
+      run: (onInputWrite) => runConfiguredWorkflow(config, { onInputWrite }),
+      onReport: (report) => process.stdout.write(JSON.stringify(report) + "\n"),
+    });
+  } finally {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
+};
+
+const reviewQueueItem = (article) => {
+  const { id, title, path, category, publishable, approvedRevision } = article;
+  const revision = publicationRevision(article);
+  const status = !publishable ? "draft"
+    : approvedRevision === undefined ? "unapproved"
+      : approvedRevision === revision ? "approved" : "stale-approval";
+  return { id, title, path, category, revision, approvedRevision: approvedRevision ?? null, status };
+};
+
+const describeReviewDiff = async (center, article, item) => {
+  const { id, title, path, category, document } = article;
+  const current = { id, title, path, category, document };
+  const { approvedRevision, revision } = item;
+  let snapshot = null;
+  let reason;
+  if (article.approvedRevision !== undefined) {
+    try {
+      snapshot = await readApprovedSnapshot(center, approvedRevision);
+      if (!snapshot && approvedRevision === revision) snapshot = current;
+      if (!snapshot) reason = "The earlier approval has no saved snapshot.";
+    } catch (error) {
+      reason = error.message;
+    }
+  }
+  if (reason) return { baseline: "unavailable", reason, current, comparison: null };
+  const before = snapshot || { title: "", document: { type: "doc", content: [] } };
+  const comparison = compileRevisionComparison({
+    baseline: { ...before, immutable: true, label: snapshot ? "Last approved revision" : "New article" },
+    current,
+    generatedFrom: { local_document_id: id, entry_mode: "scratch" },
+  });
+  const placementChanges = ["path", "category"].filter((field) => before[field] !== current[field])
+    .map((field) => ({ field, before: before[field] ?? null, after: current[field] }));
+  return {
+    baseline: snapshot ? "approved" : "new",
+    before: snapshot,
+    current,
+    placementChanges,
+    comparison: { summary: comparison.summary, changes: comparison.changes },
+  };
+};
+
+export const reviewLocalWorkflow = async (configPath, id) => {
+  const config = await readConfig(configPath);
+  const [center, intake, publish] = await Promise.all([
+    readCenterRevisions(config.center),
+    importMarkdownInbox({ ...config, check: true }),
+    publishCenter({ ...config, check: true }).catch((error) => ({ blockers: [{ reason: error.message }] })),
+  ]);
+  const report = {
+    format: "minimus-folio-local-review-queue.v1",
+    items: center.accepted.map(reviewQueueItem).filter(({ status }) => status !== "approved"),
+    inboxChanges: intake.articles.filter(({ status }) => status !== "unchanged"),
+    inboxIssues: intake.issues,
+    catalogIssues: center.skipped,
+    publishBlockers: publish.blockers,
+    linkWarnings: publish.linkWarnings || [],
+    omittedImages: publish.omittedImages || [],
+  };
+  if (config.patternReference) {
+    report.patternReference = await decidePatternReference(config, await renderPatternReference());
+  }
+  if (id !== undefined) {
+    const article = center.accepted.find((entry) => entry.id === id);
+    if (!article) throw new Error(`No consistent center article with id ${id}.`);
+    const item = reviewQueueItem(article);
+    report.selected = { ...item, diff: await describeReviewDiff(config.center, article, item) };
+  }
+  return report;
+};
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    const [command, config, argument, revisionFlag, expectedRevision, ...extra] = process.argv.slice(2);
+    let report;
+    if (config && ["intake", "run"].includes(command) && argument === undefined) {
+      report = await runLocalWorkflow(config, { intakeOnly: command === "intake" });
+    } else if (config && command === "watch" && argument === undefined) {
+      await watchConfiguredWorkflow(config);
+    } else if (config && command === "generate-release" && argument && revisionFlag === undefined) {
+      const { inbox } = await readConfig(config);
+      const generated = await generateReleaseNotes({ inbox, source: resolve(argument) });
+      report = { ...generated, articleId: `inbox-${slug(basename(generated.file, extname(generated.file)))}` };
+    } else if (config && command === "review" && revisionFlag === undefined) {
+      report = await reviewLocalWorkflow(config, argument);
+    } else if (config && command === "approve" && argument && revisionFlag === "--revision" && expectedRevision && !extra.length) {
+      const { center } = await readConfig(config);
+      report = await approveCenterArticle({ center, id: argument, expectedRevision });
+    } else {
+      throw new Error("Use intake, run, or watch <config.json>, review <config.json> [article-id], approve <config.json> <article-id> --revision <revision-id>, or generate-release <config.json> <source.json>.");
+    }
+    if (report) {
+      process.stdout.write(json(report));
+      if (report.status && report.status !== "complete") process.exitCode = 1;
+    }
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  }
+}

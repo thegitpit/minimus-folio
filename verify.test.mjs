@@ -1,16 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import vm from "node:vm";
 import { chromium, expect } from "@playwright/test";
 import { guides, related, catalog } from "./guides.js";
 import { compileRelatedLinkFinder } from "./related-link-finder.js";
-import { compileArticlePackage } from "./article-package.js";
+import { compileArticlePackage, serializeArticlePackage } from "./article-package.js";
 import { compileArticleHealth, FOLIO_ARTICLE_HEALTH_VERSION, EDITORIAL_HEALTH_CHECK_IDS } from "./article-health.js";
 import {
   FOLIO_REVIEW_BUNDLE_VERSION,
@@ -64,6 +66,8 @@ import {
   validateStoryblokMapping,
 } from "./storyblok-plugin.js";
 import { validateDemoAllowlist } from "./scripts/package-demo.mjs";
+import { createStagedSiteServer } from "./scripts/verify-staged-site.mjs";
+import { watchLocalWorkflow } from "./scripts/watch-local.mjs";
 import { backfillWriterDefinitionReceipts, patternAttributeValueEqual } from "./writer-engine.js";
 
 const root = resolve(process.env.DEMO_ROOT || "dist-demo");
@@ -146,6 +150,7 @@ test("Local review data keeps protected source payloads in the browser", () => {
     editorJSON: { type: "doc", content: [managed] },
   });
   const review = compileLocalReviewData(articlePackage);
+  assert.deepEqual(JSON.parse(serializeArticlePackage(articlePackage)).document.value.content[0], managed);
   assert.deepEqual(review.document.value.content[0].attrs, {
     managedId: "demo",
     title: "Protected demo",
@@ -1072,10 +1077,16 @@ test("Editorial standards, compare display, article goals, and review file", asy
   await expect(drawer.locator("[data-health-standard-action='relative-link-handoff']")).toHaveCount(0);
   await drawer.locator("[data-health-standard-action='key-takeaways']").click();
   await expect(drawer.locator("[data-key-takeaways-placement]")).toContainText('before "What\'s going wrong"');
-  await drawer.locator("[data-macro-field='featureName']").fill("Password reset");
-  await drawer.locator("[data-macro-field='readerOutcome']").fill("sign in again");
+  const featureName = drawer.locator("[data-macro-field='featureName']");
+  await p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(featureName).toBeFocused();
+  await featureName.fill("Password reset");
+  const readerOutcome = drawer.locator("[data-macro-field='readerOutcome']");
+  await readerOutcome.fill("sign in again");
+  await expect(readerOutcome).toHaveValue("sign in again");
   await drawer.locator("[data-apply-pattern]").click();
   await expect(editor.locator("[data-pattern-type='quick-answer']")).toContainText("Password reset");
+  await expect(editor.getByRole("heading", { name: "What's going wrong", exact: true })).toHaveCount(1);
   const blockOrder = await editor.evaluate((root) =>
     [...root.children].slice(0, 3).map((node) => node.dataset.patternType || node.tagName.toLowerCase()),
   );
@@ -2118,6 +2129,209 @@ test("Center folder: save writes the sidecar, then renames the review file, then
   });
 });
 
+test("Center folder: overlapping saves retain both catalog updates", async () => {
+  await withCenterFixture(async (folder) => {
+    const rows = [centerRow("reset-password", "/help/reset"), centerRow("billing-help", "/help/billing")];
+    await writeFile(join(folder, "catalog.json"), centerCatalogJSON(rows));
+    for (const { id } of rows) {
+      await writeFile(join(folder, "articles", `${id}.json`), centerReviewJSON({ id, title: id, body: "Before" }));
+    }
+    const filesystem = createNodeCenterFilesystem(folder);
+    const opened = await openCenterFolder({ filesystem });
+    const firstWrite = Promise.withResolvers();
+    const finishFirst = Promise.withResolvers();
+    const firstFilesystem = {
+      ...filesystem,
+      async rename(from, to) {
+        if (to === "catalog.json") {
+          firstWrite.resolve();
+          await finishFirst.promise;
+        }
+        await filesystem.rename(from, to);
+      },
+    };
+    const now = "2026-12-08T18:00:00.000Z";
+    const save = (id, port) => {
+      const article = opened.articles.find((item) => item.id === id);
+      return saveCenterArticle({
+        filesystem: port,
+        id,
+        title: id,
+        document: centerParagraph(`Updated ${id}`),
+        expectedReviewHash: article.reviewHash,
+        expectedCatalogRowHash: article.catalogRowHash,
+        now,
+      });
+    };
+    const first = save("reset-password", firstFilesystem);
+    await firstWrite.promise;
+    let secondRead = false;
+    const second = save("billing-help", {
+      ...filesystem,
+      async readFile(path) {
+        secondRead = true;
+        return filesystem.readFile(path);
+      },
+    });
+    await Promise.resolve();
+    const readWhileFirstWasPending = secondRead;
+    finishFirst.resolve();
+    assert.ok((await Promise.all([first, second])).every((result) => result.wrote));
+    assert.equal(readWhileFirstWasPending, false);
+    const catalog = JSON.parse(await readFile(join(folder, "catalog.json"), "utf8"));
+    assert.deepEqual(catalog.articles, rows.map((row) => ({ ...row, updated: now })));
+  });
+});
+
+test("Center folder: retry completes a review whose catalog write failed", async () => {
+  await withCenterFixture(async (folder) => {
+    const id = "reset-password";
+    const previous = centerCatalogJSON([centerRow(id, "/help/reset")]);
+    await writeFile(join(folder, "catalog.json"), previous);
+    await writeFile(join(folder, "articles", `${id}.json`), centerReviewJSON({ id, title: id, body: "Before" }));
+    const filesystem = createNodeCenterFilesystem(folder);
+    const { articles: [article] } = await openCenterFolder({ filesystem });
+    const now = "2026-12-08T18:00:00.000Z";
+    const input = {
+      id,
+      title: id,
+      document: centerParagraph("After"),
+      expectedReviewHash: article.reviewHash,
+      expectedCatalogRowHash: article.catalogRowHash,
+      now,
+    };
+    await assert.rejects(saveCenterArticle({
+      ...input,
+      filesystem: {
+        ...filesystem,
+        async rename(from, to) {
+          if (to === "catalog.json") throw new Error("Catalog write interrupted");
+          await filesystem.rename(from, to);
+        },
+      },
+    }), /Catalog write interrupted/u);
+    const writtenReview = JSON.parse(await readFile(join(folder, "articles", `${id}.json`), "utf8"));
+    assert.equal(centerDocumentText(writtenReview.document.value), "After");
+    assert.equal(await readFile(join(folder, "catalog.json"), "utf8"), previous);
+    assert.equal((await saveCenterArticle({ ...input, filesystem })).wrote, true);
+    const catalog = JSON.parse(await readFile(join(folder, "catalog.json"), "utf8"));
+    assert.equal(catalog.articles[0].updated, now);
+  });
+});
+
+test("Browser center folder: tabs serialize writeback and read-only mode downloads changes", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    // Substitute the browser-owned folder for the native picker dialog only.
+    window.showDirectoryPicker = async () => {
+      if (window.denyCenterPicker) throw new DOMException("Permission denied", "NotAllowedError");
+      const root = await navigator.storage.getDirectory();
+      return root.getDirectoryHandle("Test center");
+    };
+    FileSystemFileHandle.prototype.move = undefined;
+  });
+  const rows = [centerRow("reset-password", "/help/reset"), centerRow("billing-help", "/help/billing")];
+  const catalog = centerCatalogJSON(rows);
+  const reviewFiles = rows.map(({ id }) => ({
+    name: `${id}.json`,
+    json: centerReviewJSON({ id, title: id, body: "Before" }),
+  }));
+  const first = await context.newPage();
+  await first.goto(origin);
+  await first.evaluate(async ({ catalog, reviewFiles }) => {
+    const root = await navigator.storage.getDirectory();
+    const folder = await root.getDirectoryHandle("Test center", { create: true });
+    const articles = await folder.getDirectoryHandle("articles", { create: true });
+    for (const { directory, name, json } of [
+      { directory: folder, name: "catalog.json", json: catalog },
+      ...reviewFiles.map((file) => ({ directory: articles, ...file })),
+    ]) {
+      const handle = await directory.getFileHandle(name, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(json);
+      await writable.close();
+    }
+  }, { catalog, reviewFiles });
+  const second = await context.newPage();
+  await second.goto(origin);
+  const openArticles = (page) => page.locator('[data-action="articles"]:visible').click();
+  const saveButton = (page) => page.getByRole("button", { name: "Save center article", exact: true });
+  const editor = (page) => page.locator("[data-writer-editor] .ProseMirror");
+  for (const [page, { id }] of [[first, rows[0]], [second, rows[1]]]) {
+    await openArticles(page);
+    await page.getByRole("button", { name: "Open center folder", exact: true }).click();
+    await page.getByRole("button", { name: id, exact: true }).click();
+    await expect(editor(page)).toHaveText("Before");
+    await editor(page).fill(`Updated ${id}`);
+    await openArticles(page);
+  }
+
+  await first.evaluate(() => new Promise((acquired) => {
+    void navigator.locks.request("minimus-folio:center-write", () => new Promise((release) => {
+      window.releaseCenterWrite = release;
+      acquired();
+    }));
+  }));
+  try {
+    await Promise.all([saveButton(first).click(), saveButton(second).click()]);
+    await expect.poll(() => first.evaluate(async () => (await navigator.locks.query()).pending.length)).toBe(2);
+  } finally {
+    await first.evaluate(() => window.releaseCenterWrite());
+  }
+  for (const [page, { id }] of [[first, rows[0]], [second, rows[1]]]) {
+    await expect(page.locator("[data-toast]")).toHaveText(`Saved ${id} to the Test center folder.`);
+  }
+  const saved = await first.evaluate(async (reviewFiles) => {
+    const root = await navigator.storage.getDirectory();
+    const folder = await root.getDirectoryHandle("Test center");
+    const articles = await folder.getDirectoryHandle("articles");
+    const read = async (directory, name) => JSON.parse(await (await (await directory.getFileHandle(name)).getFile()).text());
+    return {
+      catalog: await read(folder, "catalog.json"),
+      reviews: await Promise.all(reviewFiles.map(({ name }) => read(articles, name))),
+    };
+  }, reviewFiles);
+  assert.ok(saved.catalog.articles.every((row, index) => row.updated !== rows[index].updated));
+  assert.deepEqual(saved.reviews.map((review) => centerDocumentText(review.document.value)), rows.map(({ id }) => `Updated ${id}`));
+
+  await withCenterFixture(async (folder) => {
+    await writeFile(join(folder, "catalog.json"), centerCatalogJSON([rows[0]]));
+    await writeFile(join(folder, "articles", reviewFiles[0].name), reviewFiles[0].json);
+    const readOnly = await browser.newPage();
+    await readOnly.addInitScript(() => {
+      window.showDirectoryPicker = async () => { throw new DOMException("Permission denied", "NotAllowedError"); };
+    });
+    readOnly.on("dialog", (dialog) => dialog.accept());
+    await readOnly.goto(origin);
+    await openArticles(readOnly);
+    await readOnly.getByRole("button", { name: "Open center folder", exact: true }).click();
+    await expect(readOnly.locator("[data-toast]")).toContainText("Try Open center folder read-only.");
+    const chooser = readOnly.waitForEvent("filechooser");
+    await readOnly.getByRole("button", { name: "Open center folder read-only", exact: true }).click();
+    await (await chooser).setFiles(folder);
+    await expect(editor(readOnly)).toHaveText("Before");
+    await editor(readOnly).fill("Updated in read-only mode");
+    await openArticles(readOnly);
+    await expect(readOnly.getByRole("button", { name: "Check catalog file", exact: true })).toBeVisible();
+    const download = readOnly.waitForEvent("download");
+    await saveButton(readOnly).click();
+    const file = await download;
+    assert.equal(file.suggestedFilename(), reviewFiles[0].name);
+    const exported = JSON.parse(await readFile(await file.path(), "utf8"));
+    assert.equal(centerDocumentText(exported.document.value), "Updated in read-only mode");
+    assert.equal(await readFile(join(folder, "articles", reviewFiles[0].name), "utf8"), reviewFiles[0].json);
+    await readOnly.context().close();
+  });
+});
+
 test("Center folder: open hydrates a sidecar when the image store is empty", async () => {
   const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
   const document = {
@@ -3033,15 +3247,18 @@ const withPublishDirs = async (run) => {
   }
 };
 
+const spawnPublishCenter = (center, out, extra = [], nodeArgs = []) => spawnSync(process.execPath, [
+  ...nodeArgs,
+  resolve("scripts/publish-center.mjs"),
+  "--center",
+  center,
+  "--out",
+  out,
+  ...extra,
+], { encoding: "utf8" });
+
 const runPublishCenter = (center, out, extra = []) => {
-  const result = spawnSync(process.execPath, [
-    resolve("scripts/publish-center.mjs"),
-    "--center",
-    center,
-    "--out",
-    out,
-    ...extra,
-  ], { encoding: "utf8" });
+  const result = spawnPublishCenter(center, out, extra);
   assert.equal(
     result.status,
     0,
@@ -3049,6 +3266,14 @@ const runPublishCenter = (center, out, extra = []) => {
   );
   return JSON.parse(result.stdout);
 };
+
+const publishFault = (code) => ["--import", `data:text/javascript,${encodeURIComponent(`
+  import fs from "node:fs/promises";
+  import { syncBuiltinESMExports } from "node:module";
+  import { basename, dirname } from "node:path";
+  ${code}
+  syncBuiltinESMExports();
+`)}`];
 
 const publicFiles = async (out) => (await listRelativeFiles(out))
   .map((file) => file.replaceAll("\\", "/"))
@@ -3170,6 +3395,980 @@ test("Publish the public directory from publishable rows only", async () => {
   });
 });
 
+test("Publish replaces an intact Folio site and removes pages omitted from the new build", async () => {
+  await withPublishDirs(async (center, outParent) => {
+    const out = join(outParent, "nested", "site");
+    const id = "reset-password";
+    await writePublishableResetArticle(center);
+    const catalog = join(center, "catalog.json");
+    await writeFile(catalog, centerCatalogJSON([centerRow(id, "/help/old-password-page")]));
+    runPublishCenter(center, out);
+    const manifest = JSON.parse(await readFile(join(out, ".folio-publish-manifest"), "utf8"));
+    assert.equal(manifest.format, "minimus-folio-public-site.v1");
+    assert.ok(manifest.files["help/old-password-page/index.html"]);
+
+    await writeFile(catalog, centerCatalogJSON([centerRow(id, "/help/reset-password")]));
+    runPublishCenter(center, out);
+    const files = await publicFiles(out);
+    assert.ok(files.includes("help/reset-password/index.html"));
+    assert.ok(!files.includes("help/old-password-page/index.html"));
+    assert.deepEqual(await readdir(dirname(out)), ["site"]);
+  });
+});
+
+test("Publish preserves unmarked output and refuses to replace added or locally edited files", async () => {
+  await withPublishDirs(async (center, outParent) => {
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    const legacy = join(outParent, "legacy");
+    await mkdir(legacy);
+    await writeFile(join(legacy, "index.html"), "Previous unmarked home page.");
+    await writeFile(join(legacy, "search-index.js"), "Previous unmarked search.");
+    const rejected = (out) => {
+      const result = spawnPublishCenter(center, out);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Choose a new or empty directory/u);
+    };
+    rejected(legacy);
+    assert.equal(await readFile(join(legacy, "index.html"), "utf8"), "Previous unmarked home page.");
+    assert.equal(await readFile(join(legacy, "search-index.js"), "utf8"), "Previous unmarked search.");
+
+    const out = join(outParent, "site");
+    runPublishCenter(center, out);
+    const unrelated = join(out, "notes.txt");
+    const home = join(out, "index.html");
+    const untouched = await readFile(home, "utf8");
+    await writeFile(unrelated, "Publisher must keep this file.");
+    rejected(out);
+    assert.equal(await readFile(unrelated, "utf8"), "Publisher must keep this file.");
+    assert.equal(await readFile(home, "utf8"), untouched);
+    await rm(unrelated);
+
+    await writeFile(home, "Local changes to the public home page.");
+    rejected(out);
+    assert.equal(await readFile(home, "utf8"), "Local changes to the public home page.");
+    assert.deepEqual((await readdir(outParent)).sort(), ["legacy", "site"]);
+  });
+});
+
+test("Publish preserves the previous site after a staging write, verification, or promotion failure", async () => {
+  await withPublishDirs(async (center, outParent) => {
+    const out = join(outParent, "site");
+    await writePublishableResetArticle(center);
+    const catalog = join(center, "catalog.json");
+    await writeFile(catalog, centerCatalogJSON([centerRow("reset-password", "/help/previous")]));
+    runPublishCenter(center, out);
+    const previousFiles = await publicFiles(out);
+    const previousText = await publicText(out);
+    await writeFile(catalog, centerCatalogJSON([centerRow("reset-password", "/help/replacement")]));
+
+    const writeFailure = publishFault(`
+      const write = fs.writeFile;
+      fs.writeFile = async (path, ...args) => {
+        if (basename(path) === "search-index.js") throw new Error("Injected search-index write failure");
+        return write(path, ...args);
+      };
+    `);
+    const corruptedWrite = publishFault(`
+      const write = fs.writeFile;
+      fs.writeFile = async (path, data, ...args) => {
+        return write(path, basename(path) === "search-index.js" ? "Incomplete search index" : data, ...args);
+      };
+    `);
+    const promotionFailure = publishFault(`
+      const rename = fs.rename;
+      fs.rename = async (from, to) => {
+        if (basename(dirname(from)).startsWith(".folio-publish-")) throw new Error("Injected site promotion failure");
+        return rename(from, to);
+      };
+    `);
+    for (const [fault, message] of [
+      [writeFailure, /Injected search-index write failure/u],
+      [corruptedWrite, /The staged public site failed verification/u],
+      [promotionFailure, /Injected site promotion failure/u],
+    ]) {
+      const result = spawnPublishCenter(center, out, [], fault);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, message);
+      assert.deepEqual(await publicFiles(out), previousFiles);
+      assert.equal(await publicText(out), previousText);
+      assert.deepEqual(await readdir(outParent), ["site"]);
+    }
+
+    const restoreFailure = publishFault(`
+      const rename = fs.rename;
+      fs.rename = async (from, to) => {
+        if (basename(to) === "site") throw new Error("Injected installation and rollback failure");
+        return rename(from, to);
+      };
+    `);
+    const result = spawnPublishCenter(center, out, [], restoreFailure);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /The previous site is at .*\.site\.folio-publish-lock\/previous/u);
+    const recovery = join(outParent, ".site.folio-publish-lock", "previous");
+    assert.deepEqual(await publicFiles(recovery), previousFiles);
+    assert.equal(await publicText(recovery), previousText);
+    assert.deepEqual(await readdir(outParent), [".site.folio-publish-lock"]);
+  });
+});
+
+test("The portable Minimus Folio Help Center can be edited, published, browsed, and republished", async (t) => {
+  await withPublishDirs(async (center, out) => {
+    await cp(join(root, "sample-center"), center, { recursive: true });
+    const base = "/folio-help/";
+    const publish = () => {
+      const result = spawnSync(process.execPath, [
+        join(root, "publish-center.mjs"), "--center", center, "--out", out, "--base", base,
+      ], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const first = publish();
+    assert.deepEqual(first.published.map(({ id }) => id), [
+      "folio-save-a-draft", "folio-publish-a-help-center", "folio-check-a-publish",
+    ]);
+    assert.deepEqual(first.skipped, [{
+      id: "folio-review-a-draft", path: "/review-a-draft", reason: "not publishable",
+    }]);
+    assert.deepEqual(first.omittedImages, []);
+    assert.deepEqual(first.linkWarnings, []);
+
+    const demoServer = createDemoServer();
+    const siteServer = createStagedSiteServer({
+      directory: out, base, files: (await publicFiles(out)).filter((file) => !file.startsWith(".")),
+    });
+    const servers = [demoServer, siteServer];
+    let browser;
+    t.after(async () => {
+      await browser?.close();
+      await Promise.all(servers.map((server) => new Promise((done) => server.close(done))));
+    });
+    await Promise.all(servers.map((server) => new Promise((done) => server.listen(0, "127.0.0.1", done))));
+    browser = await chromium.launch();
+    const site = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const siteURL = `http://127.0.0.1:${siteServer.address().port}${base}`;
+    const siteTitle = "Minimus Folio Help Center";
+    const publishTitle = "Publish a help center from Minimus Folio";
+    const draftTitle = "Save a draft in Minimus Folio";
+    const siteHeading = (title) => site.getByRole("heading", { name: title, exact: true });
+    const searchResults = site.locator("[data-center-search-results]");
+    const search = site.getByRole("searchbox", { name: "Search" });
+
+    await site.goto(siteURL);
+    await expect(siteHeading(siteTitle)).toBeVisible();
+    const breadcrumb = site.getByRole("navigation", { name: "Breadcrumb" });
+    const help = site.getByRole("link", { name: "Get help" });
+    await expect(help).toHaveAttribute("href", "https://github.com/thegitpit/minimus-folio/issues");
+    const writingDescription = "Start a draft, use Writer, and keep a copy you can reopen.";
+    await expect(site.getByText(writingDescription)).toBeVisible();
+    await site.locator("main").getByRole("link", { name: "Writing", exact: true }).click();
+    await expect(siteHeading("Writing")).toBeVisible();
+    await expect(site.getByText(writingDescription)).toBeVisible();
+    await expect(breadcrumb.locator('[aria-current="page"]')).toHaveText("Writing");
+    await site.getByRole("link", { name: draftTitle, exact: true }).click();
+    await expect(siteHeading(draftTitle)).toBeVisible();
+    await expect(breadcrumb.locator('[aria-current="page"]')).toHaveText(draftTitle);
+    await expect(breadcrumb.getByRole("link", { name: "Writing", exact: true })).toHaveAttribute("href", `${base}categories/writing`);
+    await expect(breadcrumb.getByRole("link", { name: "Home", exact: true })).toHaveAttribute("href", base);
+    assert.equal(await site.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    const toolbar = site.getByRole("img", { name: "The Writer toolbar includes Image, Section and Links." });
+    await expect.poll(() => toolbar.evaluate((image) => image.naturalWidth)).toBeGreaterThan(0);
+    await site.getByRole("link", { name: publishTitle, exact: true }).click();
+    await expect(siteHeading(publishTitle)).toBeVisible();
+    await expect(site).toHaveURL(/#build-the-public-site$/u);
+    await expect(site.locator("#build-the-public-site")).toHaveText("Build the public site");
+    await breadcrumb.getByRole("link", { name: "Publishing", exact: true }).click();
+    const checkTitle = "Check and approve a help center update";
+    await site.getByRole("link", { name: checkTitle, exact: true }).click();
+    await expect(siteHeading(checkTitle)).toBeVisible();
+    await expect(help).toBeVisible();
+    await expect(site.locator("main")).toContainText("--check");
+    await site.getByRole("link", { name: draftTitle, exact: true }).click();
+    await expect(siteHeading(draftTitle)).toBeVisible();
+    const queries = [
+      ["How do I reopen my draft?", draftTitle],
+      ["Where do I add a warning section?", draftTitle],
+      ["How do I export Markdown?", draftTitle],
+      ["Can I reopen a draft in the same browser?", draftTitle],
+      ["How do I build a static site?", publishTitle],
+      ["How do I publish under /help/?", publishTitle],
+      ["How do I mark an article publishable?", publishTitle],
+      ["How do I check for broken links and missing images?", checkTitle],
+      ["Where can I approve a saved revision?", checkTitle],
+      ["Where do I see publish blockers?", checkTitle],
+    ];
+    for (const [query, title] of queries) {
+      await search.fill(query);
+      await expect(searchResults.getByRole("link").first(), query).toHaveText(title);
+    }
+    await search.fill("broken links");
+    await expect(searchResults.getByRole("link")).toHaveCount(1);
+    const firstResult = searchResults.getByRole("listitem").first();
+    await expect(firstResult).toContainText("Publishing");
+    await expect(firstResult.locator("p")).toContainText("broken links and missing images");
+    assert.equal(await site.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await firstResult.getByRole("link", { name: checkTitle }).click();
+    await expect(siteHeading(checkTitle)).toBeVisible();
+    await expect(site).toHaveURL(`${siteURL}check-a-publish/`);
+    await search.fill("Review a draft before sharing");
+    await expect(searchResults.getByRole("link", { name: "Review a draft before sharing" })).toHaveCount(0);
+    await search.fill("two-factor authentication");
+    const noResults = site.locator("[data-center-search-empty]");
+    await expect(noResults).toHaveText(NO_MATCH_MESSAGE);
+    await expect(noResults).toBeVisible();
+    assert.equal(await site.getByRole("status").textContent(), NO_MATCH_MESSAGE);
+    await search.fill("");
+    await expect(noResults).toBeHidden();
+    await expect(searchResults.getByRole("link")).toHaveCount(0);
+
+    const editor = await browser.newPage();
+    await editor.addInitScript(() => { window.showDirectoryPicker = undefined; });
+    editor.on("dialog", (dialog) => dialog.accept());
+    await editor.goto(`http://127.0.0.1:${demoServer.address().port}`);
+    const openArticles = () => editor.locator('[data-action="articles"]:visible').click();
+    await openArticles();
+    const chooser = editor.waitForEvent("filechooser");
+    await editor.getByRole("button", { name: "Open center folder", exact: true }).click();
+    await (await chooser).setFiles(center);
+    await editor.getByRole("button", { name: draftTitle, exact: true }).click();
+    await expect(editor.locator("[data-writer-title]")).toHaveText(draftTitle);
+    const writerToolbar = editor.locator("[data-writer-editor]").getByRole("img", {
+      name: "The Writer toolbar includes Image, Section and Links.",
+    });
+    await expect.poll(() => writerToolbar.evaluate((image) => image.naturalWidth)).toBeGreaterThan(0);
+    await openArticles();
+    await editor.getByRole("button", { name: publishTitle, exact: true }).click();
+    await expect(editor.locator("[data-writer-title]")).toHaveText(publishTitle);
+    const opening = editor.locator("[data-writer-editor] .ProseMirror p").first();
+    await expect(opening).toContainText("Save the articles you want to share");
+    await opening.click();
+    await editor.keyboard.press("End");
+    const sentence = "Preview this help center after republishing.";
+    await editor.keyboard.insertText(` ${sentence} `);
+    await expect(opening).toContainText(sentence);
+    await openArticles();
+    const download = editor.waitForEvent("download");
+    await editor.getByRole("button", { name: "Save center article", exact: true }).click();
+    const reviewFile = await download;
+    assert.equal(reviewFile.suggestedFilename(), "folio-publish-a-help-center.json");
+    await reviewFile.saveAs(join(center, "articles", reviewFile.suggestedFilename()));
+
+    const next = publish();
+    assert.deepEqual(next.published, first.published);
+    assert.deepEqual(next.linkWarnings, first.linkWarnings);
+    assert.deepEqual(next.changes.articles, {
+      added: [], updated: [{ id: "folio-publish-a-help-center", path: "/publish-a-help-center" }], removed: [],
+    });
+    const publishedArticle = `${siteURL}publish-a-help-center`;
+    await site.goto(publishedArticle);
+    await expect(site.locator("main")).toContainText(sentence);
+    await search.fill(sentence);
+    await expect(searchResults.getByRole("link", { name: publishTitle, exact: true })).toBeVisible();
+  });
+});
+
+test("Publish reports the Folio sample link when its destination becomes unpublished", async () => {
+  await withPublishDirs(async (center, out) => {
+    await cp(join(root, "sample-center"), center, { recursive: true });
+    const options = ["--base", "/folio-help/"];
+    assert.deepEqual(runPublishCenter(center, out, options).linkWarnings, []);
+    const reviewPath = join(center, "articles", "folio-publish-a-help-center.json");
+    const destination = JSON.parse(await readFile(reviewPath, "utf8"));
+    await writeFile(reviewPath, JSON.stringify({ ...destination, publishable: false }));
+    const before = await publicText(out);
+    const check = runPublishCenter(center, out, [...options, "--check"]);
+    assert.deepEqual(check.changes.articles, {
+      added: [], updated: [], removed: [{ id: "folio-publish-a-help-center", path: "/publish-a-help-center" }],
+    });
+    assert.equal(await publicText(out), before);
+    const result = runPublishCenter(center, out, options);
+    assert.deepEqual(result, check);
+    assert.deepEqual(result.published.map(({ id }) => id), ["folio-save-a-draft", "folio-check-a-publish"]);
+    assert.deepEqual(result.linkWarnings, [{
+      source: {
+        id: "folio-save-a-draft",
+        path: "/save-a-draft",
+        title: "Save a draft in Minimus Folio",
+      },
+      linkText: "Publish a help center from Minimus Folio",
+      destination: "/publish-a-help-center#build-the-public-site",
+      reason: "target is not publishable",
+    }]);
+    assert.equal((await publicFiles(out)).includes("publish-a-help-center/index.html"), false);
+  });
+});
+
+test("Publish check is read-only and an approval binds the public revision", async () => {
+  await withPublishDirs(async (center, outParent) => {
+    const id = "reset-password";
+    const out = join(outParent, "nested", "site");
+    const reviewPath = join(center, "articles", `${id}.json`);
+    await writePublishableResetArticle(center);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([centerRow(id, "/help/reset")]));
+    const strict = ["--require-approval"];
+    const check = runPublishCenter(center, out, [...strict, "--check"]);
+    assert.deepEqual(check.blockers, [{ id, path: "/help/reset", reason: "revision has no approval" }]);
+    assert.deepEqual(await readdir(outParent), []);
+    const approval = spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center, "--approve", id,
+    ], { encoding: "utf8" });
+    assert.equal(approval.status, 0, approval.stderr);
+    const first = runPublishCenter(center, out, strict);
+    assert.deepEqual(first.blockers, []);
+    const lastPublished = await publicText(out);
+    const review = JSON.parse(await readFile(reviewPath, "utf8"));
+    review.notes = decisionNotes;
+    await writeFile(reviewPath, JSON.stringify(review));
+    const notesOnly = runPublishCenter(center, out, [...strict, "--check"]);
+    assert.deepEqual(notesOnly.blockers, []);
+    assert.deepEqual(notesOnly.changes.files, { added: [], updated: [], removed: [] });
+
+    const filesystem = createNodeCenterFilesystem(center);
+    const { articles: [article] } = await openCenterFolder({ filesystem });
+    const changed = await saveCenterArticle({
+      filesystem, id, title: article.title, document: centerParagraph("Revised instructions."),
+      notes: article.notes, publishable: true, expectedReviewHash: article.reviewHash, expectedCatalogRowHash: article.catalogRowHash,
+    });
+    assert.ok(changed.wrote);
+    assert.equal(changed.review.approved_revision, review.approved_revision);
+    const blocked = spawnPublishCenter(center, out);
+    assert.equal(blocked.status, 1, blocked.stderr);
+    assert.deepEqual(JSON.parse(blocked.stdout).blockers, [{ id, path: "/help/reset", reason: "approval is stale" }]);
+    assert.equal(await publicText(out), lastPublished);
+  });
+});
+
+test("Local workflow imports Markdown and images, publishes approved revisions, and protects edited articles", async () => {
+  await withCenterFixture(async (root) => {
+    const center = join(root, "center");
+    const inbox = join(root, "inbox");
+    const out = join(root, "site");
+    const config = join(root, "config.json");
+    const source = join(inbox, "getting-started.md");
+    const firstArticle = "# Getting started\n\n## Setup\n\nSee [Editor tips](editor-tips.md#tips).\n\n![Writer toolbar](toolbar.png)\n";
+    await mkdir(center);
+    await mkdir(inbox);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site", blockOnWarnings: true }));
+    await writeFile(source, firstArticle);
+    await writeFile(join(inbox, "editor-tips.md"), "# Editor tips\n\n## Tips\n\nOpen Preview.\n");
+    await writeFile(join(inbox, "toolbar.png"), ONE_PIXEL_PNG);
+    const run = (status = 0) => {
+      const result = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "run", config], { encoding: "utf8" });
+      assert.equal(result.status, status, `${result.stderr}\n${result.stdout}`);
+      return JSON.parse(result.stdout);
+    };
+    const approve = (id) => {
+      const result = spawnSync(process.execPath, [
+        resolve("scripts/publish-center.mjs"), "--center", center, "--approve", id,
+      ], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    const first = run();
+    assert.deepEqual(first.intake.articles.map(({ status }) => status), ["added", "added"]);
+    assert.deepEqual(first.publish.published, []);
+    assert.equal((await readdir(join(center, "images"))).length, 1);
+    const articlePath = join(center, "articles", "inbox-getting-started.json");
+    const imported = await readFile(articlePath, "utf8");
+    const repeat = run();
+    assert.deepEqual(repeat.intake.articles.map(({ status }) => status), ["unchanged", "unchanged"]);
+    assert.equal(await readFile(articlePath, "utf8"), imported);
+
+    approve("inbox-editor-tips");
+    approve("inbox-getting-started");
+    const live = run();
+    assert.equal(live.publish.published.length, 2);
+    assert.deepEqual(live.publish.linkWarnings, []);
+    const livePage = await readFile(join(out, "guides/getting-started/index.html"), "utf8");
+    assert.match(livePage, /href="\/guides\/editor-tips#tips"/u);
+    assert.match(livePage, /alt="Writer toolbar"/u);
+
+    await writeFile(source, firstArticle + "\nAn inbox update.\n");
+    const stale = run(1);
+    assert.equal(stale.status, "blocked");
+    assert.deepEqual(stale.publish.blockers, [{
+      id: "inbox-getting-started", path: "/guides/getting-started", reason: "approval is stale",
+    }]);
+    assert.equal(await readFile(join(out, "guides/getting-started/index.html"), "utf8"), livePage);
+    approve("inbox-getting-started");
+    assert.equal(run().publish.changes.articles.updated[0].id, "inbox-getting-started");
+
+    const edited = JSON.parse(await readFile(articlePath, "utf8"));
+    edited.document.value.content.push(...centerParagraph("An edit made in Folio.").content);
+    const editedText = JSON.stringify(edited);
+    await writeFile(articlePath, editedText);
+    await writeFile(source, firstArticle + "\nA competing inbox edit.\n");
+    const queue = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "review", config], { encoding: "utf8" });
+    assert.equal(queue.status, 0, queue.stderr);
+    assert.match(JSON.parse(queue.stdout).inboxIssues[0].reason, /edited after import/u);
+    const conflict = run(1);
+    assert.equal(conflict.intake.applied, false);
+    assert.match(conflict.intake.issues[0].reason, /edited after import/u);
+    assert.equal(await readFile(articlePath, "utf8"), editedText);
+    assert.deepEqual(JSON.parse(await readFile(join(root, "folio-run-report.json"), "utf8")), conflict);
+  });
+});
+
+test("Review queue compares against the approved snapshot and rejects approval from an outdated diff", async () => {
+  await withCenterFixture(async (root) => {
+    const center = join(root, "center");
+    const inbox = join(root, "inbox");
+    const out = join(root, "out");
+    const config = join(root, "workflow.json");
+    const id = "reset-password";
+    const articleFile = join(center, "articles", `${id}.json`);
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(inbox);
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "out" }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([centerRow(id, "/help/reset")]));
+    await writeFile(articleFile, publishReviewJSON({
+      id, title: "Reset your password", body: "Use the approved steps.",
+      notes: decisionNotes, publishable: false,
+    }));
+    const call = (command, ...args) => spawnSync(process.execPath, [
+      resolve("scripts/folio-local.mjs"), command, config, ...args,
+    ], { encoding: "utf8" });
+    const successful = (command, ...args) => {
+      const result = call(command, ...args);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      return JSON.parse(result.stdout);
+    };
+    const first = successful("review", id);
+    assert.equal(first.items[0].status, "draft");
+    assert.equal(first.selected.diff.baseline, "new");
+    assert.deepEqual((await readdir(center)).sort(), ["articles", "catalog.json"]);
+    assert.equal(call("approve", id).status, 1);
+    successful("approve", id, "--revision", first.selected.revision);
+    successful("run");
+    assert.deepEqual(successful("review").items, []);
+    const approvedPage = await readFile(join(out, "help/reset/index.html"), "utf8");
+    const approved = JSON.parse(await readFile(articleFile, "utf8"));
+    const snapshotFile = join(center, ".folio-approved", `${first.selected.revision}.json`);
+    const snapshot = await readFile(snapshotFile, "utf8");
+    assert.equal(JSON.parse(snapshot).document.content[0].content[0].text, "Use the approved steps.");
+    assert.doesNotMatch(snapshot, /comment-1|decision note/iu);
+    assert.equal((await publicFiles(out)).some((path) => path.includes(".folio-approved")), false);
+
+    const draft = (text) => JSON.stringify({
+      ...approved, document: { ...approved.document, value: centerParagraph(text) },
+    });
+    await writeFile(articleFile, draft("Use the proposed steps."));
+    const proposed = successful("review", id);
+    assert.equal(proposed.selected.status, "stale-approval");
+    assert.equal(proposed.selected.approvedRevision, first.selected.revision);
+    assert.equal(proposed.selected.diff.baseline, "approved");
+    const changes = JSON.stringify(proposed.selected.diff.comparison.changes);
+    assert.match(changes, /Use the approved steps/u);
+    assert.match(changes, /Use the proposed steps/u);
+    assert.equal(proposed.publishBlockers[0].reason, "approval is stale");
+
+    const newer = draft("Use the latest steps.");
+    await writeFile(articleFile, newer);
+    const rejected = call("approve", id, "--revision", proposed.selected.revision);
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /The review revision changed/u);
+    assert.equal(await readFile(articleFile, "utf8"), newer);
+    assert.deepEqual(await readdir(join(center, ".folio-approved")), [`${first.selected.revision}.json`]);
+    assert.equal(await readFile(join(out, "help/reset/index.html"), "utf8"), approvedPage);
+
+    const current = successful("review", id);
+    assert.notEqual(current.selected.revision, proposed.selected.revision);
+    assert.match(JSON.stringify(current.selected.diff.comparison.changes), /Use the latest steps/u);
+    successful("approve", id, "--revision", current.selected.revision);
+    assert.equal(await readFile(snapshotFile, "utf8"), snapshot);
+    assert.deepEqual(successful("review").items, []);
+    successful("run");
+    assert.match(await readFile(join(out, "help/reset/index.html"), "utf8"), /Use the latest steps/u);
+  });
+});
+
+test("Local browser verification blocks a staged search failure and preserves the previous site", async () => {
+  await withCenterFixture(async (temporary) => {
+    const center = join(temporary, "center");
+    const inbox = join(temporary, "inbox");
+    const out = join(temporary, "out");
+    const config = join(temporary, "workflow.json");
+    await cp(join(root, "sample-center"), center, { recursive: true });
+    await mkdir(inbox);
+    await writeFile(config, JSON.stringify({
+      center: "center", inbox: "inbox", out: "out", base: "/folio-help/", verifySite: true,
+    }));
+    const approve = (id) => {
+      const result = spawnSync(process.execPath, [
+        resolve("scripts/publish-center.mjs"), "--center", center, "--approve", id,
+      ], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    const run = (status, startup = []) => {
+      const result = spawnSync(process.execPath, [
+        ...startup, resolve("scripts/folio-local.mjs"), "run", config,
+      ], { encoding: "utf8" });
+      assert.equal(result.status, status, result.stderr || result.stdout);
+      return JSON.parse(result.stdout);
+    };
+    approve("folio-save-a-draft");
+    approve("folio-publish-a-help-center");
+    approve("folio-check-a-publish");
+    assert.deepEqual(run(0).publish.verification, { status: "passed", pages: 6, images: 1, headingLinks: 1, failures: [] });
+    assert.deepEqual(run(0).publish.verification, { status: "skipped", reason: "output is unchanged" });
+    const before = await publicText(out);
+
+    const id = "folio-save-a-draft";
+    const reviewPath = join(center, "articles", `${id}.json`);
+    const review = JSON.parse(await readFile(reviewPath, "utf8"));
+    const sentence = "This edit should only appear after browser verification.";
+    review.document.value.content.push(...centerParagraph(sentence).content);
+    await writeFile(reviewPath, JSON.stringify(review));
+    approve(id);
+
+    // Make the staged files pass their checksum verification while breaking search behavior.
+    const brokenSearch = publishFault(`
+      import { createHash } from "node:crypto";
+      const write = fs.writeFile;
+      const contents = "/* Search initialization is missing. */";
+      fs.writeFile = async (file, data, ...args) => {
+        if (basename(dirname(file)) === "site") {
+          if (basename(file) === "search-index.js") data = contents;
+          if (basename(file) === ".folio-publish-manifest") {
+            const manifest = JSON.parse(data);
+            manifest.files["search-index.js"] = createHash("sha256").update(contents).digest("hex");
+            data = JSON.stringify(manifest);
+          }
+        }
+        return write(file, data, ...args);
+      };
+    `);
+    const blocked = run(1, brokenSearch);
+    assert.equal(blocked.status, "blocked");
+    assert.equal(blocked.publish.verification.status, "failed");
+    assert.deepEqual(blocked.publish.verification.failures.map(({ check, page }) => ({ check, page })), [
+      { check: "search", page: "/folio-help/" },
+    ]);
+    assert.deepEqual(blocked.publish.blockers, [{ reason: "staged site browser verification failed" }]);
+    assert.deepEqual(JSON.parse(await readFile(join(temporary, "folio-run-report.json"), "utf8")), blocked);
+    assert.equal(await publicText(out), before);
+    assert.equal((await readdir(temporary)).some((name) => name.startsWith(".folio-publish-")), false);
+
+    const brokenContent = publishFault(`
+      import { createHash } from "node:crypto";
+      const write = fs.writeFile;
+      const hashes = new Map();
+      fs.writeFile = async (file, data, ...args) => {
+        const name = basename(file);
+        const folder = basename(dirname(file));
+        let relative;
+        if (folder === "images" && name.endsWith(".png")) {
+          data = "Not a PNG image.";
+          relative = "images/" + name;
+        }
+        if (folder === "publish-a-help-center" && name === "index.html") {
+          data = data.replace(' id="build-the-public-site"', "");
+          relative = folder + "/" + name;
+        }
+        if (relative) hashes.set(relative, createHash("sha256").update(data).digest("hex"));
+        if (name === ".folio-publish-manifest") {
+          const manifest = JSON.parse(data);
+          for (const [path, hash] of hashes) manifest.files[path] = hash;
+          data = JSON.stringify(manifest);
+        }
+        return write(file, data, ...args);
+      };
+    `);
+    const broken = run(1, brokenContent);
+    assert.deepEqual(broken.publish.verification.failures.map(({ check }) => check).sort(), ["heading", "heading-link", "image"]);
+    assert.equal(await publicText(out), before);
+
+    const restored = run(0);
+    assert.equal(restored.publish.verification.status, "passed");
+    assert.ok((await readFile(join(out, "save-a-draft/index.html"), "utf8")).includes(sentence));
+  });
+});
+
+const startWorkflowWatcher = (config, workflow = resolve("scripts/folio-local.mjs")) => {
+  const child = spawn(process.execPath, [workflow, "watch", config], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const closed = new Promise((done) => child.once("close", (status) => done(status)));
+  const reports = [];
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const lines = createInterface({ input: child.stdout });
+  lines.on("line", (line) => reports.push(line));
+  return {
+    reports,
+    async waitForReport(count) {
+      try {
+        await expect.poll(() => reports.length, { timeout: 12000 }).toBe(count);
+      } catch (error) {
+        throw new Error(stderr || error.message, { cause: error });
+      }
+      return JSON.parse(reports[count - 1]);
+    },
+    async stop() {
+      child.kill("SIGTERM");
+      assert.equal(await closed, 0, stderr);
+    },
+  };
+};
+
+test("Local watcher groups inbox files, publishes on approval, and resumes without repeat runs", async () => {
+  await withCenterFixture(async (root) => {
+    const center = join(root, "center");
+    const inbox = join(root, "inbox");
+    const out = join(root, "out");
+    const config = join(root, "folio-local.json");
+    const checkpoint = join(root, "folio-local.watch-state.json");
+    const source = join(inbox, "writer.md");
+    const markdown = "# Write in Folio\n\nUse Preview to check your article.\n\n![Writer toolbar](images/toolbar.png)\n";
+    await mkdir(center);
+    await mkdir(join(inbox, "images"), { recursive: true });
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    await writeFile(config, JSON.stringify({
+      center: "center", inbox: "inbox", out: "out", base: "/folio-help/", verifySite: true, blockOnWarnings: true,
+    }));
+
+    let watcher = startWorkflowWatcher(config);
+    try {
+      assert.equal((await watcher.waitForReport(1)).status, "complete");
+      await writeFile(source, markdown);
+      await delay(150);
+      await writeFile(join(inbox, "images", "toolbar.png"), ONE_PIXEL_PNG);
+      const intake = await watcher.waitForReport(2);
+      assert.deepEqual(intake.intake.articles, [{ file: "writer.md", id: "inbox-writer", status: "added" }]);
+      assert.deepEqual(intake.intake.issues, []);
+      assert.deepEqual(intake.publish.published, []);
+      await delay(1100);
+      assert.equal(watcher.reports.length, 2);
+
+      const approve = spawnSync(process.execPath, [
+        resolve("scripts/publish-center.mjs"), "--center", center, "--approve", "inbox-writer",
+      ], { encoding: "utf8" });
+      assert.equal(approve.status, 0, approve.stderr);
+      const published = await watcher.waitForReport(3);
+      assert.equal(published.publish.verification.status, "passed");
+      assert.equal(published.publish.verification.images, 1);
+      const article = join(out, "guides/writer/index.html");
+      const previousPage = await readFile(article, "utf8");
+      assert.match(previousPage, /Use Preview to check your article/u);
+      await watcher.stop();
+      watcher = null;
+
+      const saved = await readFile(checkpoint, "utf8");
+      watcher = startWorkflowWatcher(config);
+      await delay(1350);
+      assert.equal(watcher.reports.length, 0);
+      assert.equal(await readFile(checkpoint, "utf8"), saved);
+
+      await writeFile(source, markdown + "\nThis edit needs approval.\n");
+      const blocked = await watcher.waitForReport(1);
+      assert.equal(blocked.status, "blocked");
+      assert.equal(blocked.publish.blockers[0].reason, "approval is stale");
+      assert.equal(await readFile(article, "utf8"), previousPage);
+    } finally {
+      await watcher?.stop();
+    }
+  });
+});
+
+test("Local watcher processes an outside edit made during a workflow run", async () => {
+  await withCenterFixture(async (center) => {
+    const inbox = join(center, "inbox");
+    const catalog = join(center, "catalog.json");
+    const state = join(center, "watch-state.json");
+    await mkdir(inbox);
+    await writeFile(catalog, centerCatalogJSON([]));
+    const shutdown = new AbortController();
+    const reports = [];
+    await watchLocalWorkflow({
+      config: { center, inbox },
+      state,
+      signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(4000)]),
+      intervalMs: 20,
+      settleMs: 40,
+      async run(onInputWrite) {
+        if (!reports.length) {
+          const updated = centerCatalogJSON([centerRow("writer", "/writer")]);
+          await writeFile(catalog, updated);
+          onInputWrite(catalog, updated);
+          await writeFile(join(inbox, "writer.md"), "# Write in Folio\n");
+        }
+        return { status: "complete" };
+      },
+      onReport(report) {
+        reports.push(report);
+        if (reports.length === 2) shutdown.abort();
+      },
+    });
+    assert.equal(reports.length, 2);
+  });
+});
+
+test("Generated Folio release notes update one watched draft and publish after revision approval", async () => {
+  await withCenterFixture(async (temporary) => {
+    const center = join(temporary, "center");
+    const inbox = join(temporary, "inbox");
+    const config = join(temporary, "folio-local.json");
+    const source = join(temporary, "release-notes.json");
+    const initial = {
+      version: "v1.2.3",
+      summary: "1. Folio preserves literal ~~notes~~ in release text.",
+      changes: ["Inspect [Article Health] before publishing.", "Writer shows the original toolbar."],
+      relatedLinks: [{ title: "Publish a help center", href: "/publish-a-help-center#build-the-public-site" }],
+    };
+    await cp(join(root, "sample-center"), center, { recursive: true });
+    await mkdir(inbox);
+    await writeFile(config, JSON.stringify({
+      center: "center", inbox: "inbox", out: "site", base: "/folio-help/", verifySite: true, blockOnWarnings: true,
+    }));
+    await writeFile(source, JSON.stringify(initial));
+    for (const id of ["folio-save-a-draft", "folio-publish-a-help-center", "folio-check-a-publish"]) {
+      const result = spawnSync(process.execPath, [
+        resolve("scripts/publish-center.mjs"), "--center", center, "--approve", id,
+      ], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+    }
+    const call = (command, ...args) => spawnSync(process.execPath, [
+      resolve("scripts/folio-local.mjs"), command, config, ...args,
+    ], { encoding: "utf8" });
+    const successful = (command, ...args) => {
+      const result = call(command, ...args);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      return JSON.parse(result.stdout);
+    };
+    const watcher = startWorkflowWatcher(config);
+    const articleId = "inbox-folio-release-1-2-3";
+    const publicFile = join(temporary, "site", "guides", "folio-release-1-2-3", "index.html");
+    let generated;
+    try {
+      assert.equal((await watcher.waitForReport(1)).publish.verification.status, "passed");
+      generated = successful("generate-release", source);
+      assert.equal(generated.action, "created");
+      assert.equal(generated.file, "folio-release-1.2.3.md");
+      assert.equal(generated.articleId, articleId);
+      const staged = await watcher.waitForReport(2);
+      assert.deepEqual(staged.intake.articles, [{ file: generated.file, id: articleId, status: "added" }]);
+      assert.equal(staged.publish.published.some(({ id }) => id === articleId), false);
+      const first = successful("review", articleId).selected;
+      assert.equal(first.title, "Minimus Folio 1.2.3 release notes");
+      assert.equal(centerDocumentText(first.diff.current.document), initial.summary);
+      successful("approve", articleId, "--revision", first.revision);
+      assert.equal((await watcher.waitForReport(3)).publish.verification.status, "passed");
+      const before = await readFile(publicFile, "utf8");
+      assert.match(before, /Inspect \[Article Health\] before publishing\./u);
+      assert.match(before, /href="\/folio-help\/publish-a-help-center#build-the-public-site"/u);
+      assert.doesNotMatch(before, /minimus-folio-release-notes\.v1/u);
+
+      const mtime = (await stat(generated.path, { bigint: true })).mtimeNs;
+      assert.equal(successful("generate-release", source).action, "unchanged");
+      assert.equal((await stat(generated.path, { bigint: true })).mtimeNs, mtime);
+      await delay(1100);
+      assert.equal(watcher.reports.length, 3);
+
+      const amended = { ...initial, changes: [initial.changes[0], "Writer shows the updated toolbar."] };
+      await writeFile(source, JSON.stringify(amended));
+      const update = successful("generate-release", source);
+      assert.equal(update.action, "updated");
+      assert.equal(update.path, generated.path);
+      assert.equal(update.articleId, articleId);
+      const blocked = await watcher.waitForReport(4);
+      assert.deepEqual(blocked.intake.articles, [{ file: generated.file, id: articleId, status: "updated" }]);
+      assert.equal(blocked.publish.blockers[0].reason, "approval is stale");
+      assert.equal(await readFile(publicFile, "utf8"), before);
+      const current = successful("review", articleId).selected;
+      assert.notEqual(current.revision, first.revision);
+      const changes = JSON.stringify(current.diff.comparison.changes);
+      assert.match(changes, /Writer shows the original toolbar/u);
+      assert.match(changes, /Writer shows the updated toolbar/u);
+      successful("approve", articleId, "--revision", current.revision);
+      assert.equal((await watcher.waitForReport(5)).publish.verification.status, "passed");
+      assert.match(await readFile(publicFile, "utf8"), /Writer shows the updated toolbar/u);
+    } finally {
+      await watcher.stop();
+    }
+
+    const authored = (await readFile(generated.path, "utf8")) + "\nA hand-edited inbox paragraph.\n";
+    await writeFile(generated.path, authored);
+    const refused = call("generate-release", source);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /authored edits/u);
+    assert.equal(await readFile(generated.path, "utf8"), authored);
+
+    const versions = [];
+    for (const version of ["1.2.3-rc.1", "1.2.3-rc-1"]) {
+      await writeFile(source, JSON.stringify({ ...initial, version }));
+      versions.push(successful("generate-release", source));
+    }
+    assert.notEqual(versions[0].articleId, versions[1].articleId);
+  });
+});
+
+test("Section pattern reference previews approval, publishes a generated update, and queues authored changes", async () => {
+  await withCenterFixture(async (temporary) => {
+    const checkout = join(temporary, "checkout");
+    const center = join(temporary, "center");
+    const inbox = join(temporary, "inbox");
+    const config = join(temporary, "folio-local.json");
+    await Promise.all([mkdir(checkout), mkdir(inbox), mkdir(center)]);
+    const sources = (await readdir(".")).filter((name) => name.endsWith(".js") || name === "package.json");
+    await Promise.all([
+      ...sources.map((file) => cp(file, join(checkout, file))),
+      ...["scripts", "section-editor"].map((folder) => cp(folder, join(checkout, folder), { recursive: true })),
+      symlink(resolve("node_modules"), join(checkout, "node_modules"), "dir"),
+    ]);
+    const workflow = await realpath(join(checkout, "scripts/folio-local.mjs"));
+    const definitions = join(checkout, "section-editor/pattern-definitions.js");
+    const id = "inbox-section-pattern-reference";
+    const articlePath = join(center, "articles", id + ".json");
+    const publicPath = join(temporary, "site", "guides/section-pattern-reference/index.html");
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    await writeFile(join(inbox, "manual.md"), "# Manual draft\n\nThis article needs an editor.\n");
+    const setMode = (patternReference) => writeFile(config, JSON.stringify({
+      center: "center", inbox: "inbox", out: "site", patternReference,
+    }));
+    const call = (...args) => {
+      const result = spawnSync(process.execPath, [workflow, ...args], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      return JSON.parse(result.stdout);
+    };
+    await setMode("report");
+    const dryRun = call("run", config);
+    assert.equal(dryRun.patternReference.decision, "would-approve");
+    const draft = JSON.parse(await readFile(articlePath, "utf8"));
+    assert.equal(draft.publishable, false);
+    assert.equal(draft.approved_revision, undefined);
+    assert.deepEqual(dryRun.publish.published, []);
+    const current = call("review", config, id);
+    assert.equal(current.selected.revision, dryRun.patternReference.revision);
+
+    await setMode("approve");
+    const watcher = startWorkflowWatcher(config, workflow);
+    try {
+      const first = await watcher.waitForReport(1);
+      assert.equal(first.patternReference.decision, "approved");
+      assert.equal(first.publish.verification.status, "passed");
+      assert.deepEqual(first.publish.published.map((article) => article.id), [id]);
+      assert.match(await readFile(publicPath, "utf8"), /<table>.*<th><p>Pattern<\/p><\/th>.*<th><p>Description<\/p><\/th>/u);
+      const source = await readFile(definitions, "utf8");
+      const updatedDescription = "Call attention to a risk before the reader proceeds.";
+      await writeFile(definitions, source.replace("Call out a risk or required action.", updatedDescription));
+      const update = await watcher.waitForReport(2);
+      assert.equal(update.patternReference.decision, "approved");
+      assert.equal(update.publish.verification.status, "passed");
+      assert.notEqual(update.patternReference.revision, first.patternReference.revision);
+      assert.notEqual(update.patternReference.sourceFingerprint, first.patternReference.sourceFingerprint);
+      const saved = JSON.parse(await readFile(articlePath, "utf8"));
+      assert.deepEqual(saved.approval_policy, {
+        rule: update.patternReference.rule, sourceFingerprint: update.patternReference.sourceFingerprint,
+        revision: saved.approved_revision,
+      });
+      const snapshot = JSON.parse(await readFile(join(center, ".folio-approved", saved.approved_revision + ".json"), "utf8"));
+      assert.deepEqual(snapshot.approval_policy, saved.approval_policy);
+      const previousSite = await readFile(publicPath, "utf8");
+      assert.ok(previousSite.includes(updatedDescription));
+
+      saved.document.value.content.push(...centerParagraph("An editor added a separate recommendation.").content);
+      await writeFile(articlePath, JSON.stringify(saved));
+      const reviewRun = await watcher.waitForReport(3);
+      assert.equal(reviewRun.patternReference.decision, "review-required");
+      assert.equal(reviewRun.status, "blocked");
+      assert.equal(await readFile(publicPath, "utf8"), previousSite);
+      const queue = call("review", config, id);
+      assert.equal(queue.selected.status, "stale-approval");
+      assert.equal(queue.patternReference.decision, "review-required");
+      assert.match(JSON.stringify(queue.selected.diff.comparison.changes), /editor added a separate recommendation/u);
+      saved.document.value = snapshot.document;
+      saved.publishable = false;
+      delete saved.approved_revision;
+      await writeFile(articlePath, JSON.stringify(saved));
+      const unpublished = await watcher.waitForReport(4);
+      assert.match(unpublished.patternReference.reason, /unpublished and needs an explicit approval/u);
+      assert.equal(unpublished.status, "complete");
+      assert.deepEqual(unpublished.publish.published, []);
+    } finally {
+      await watcher.stop();
+    }
+  });
+});
+
+test("Publish checks rendered links and saved heading anchors within the output base", async () => {
+  await withPublishDirs(async (center, out) => {
+    const heading = (stableAnchor, text) => ({
+      type: "heading",
+      attrs: { level: 2, stableAnchor },
+      content: [{ type: "text", text }],
+    });
+    const link = (href, text, marks = []) => ({
+      type: "text", text, marks: [...marks, { type: "link", attrs: { href } }],
+    });
+    const paragraph = (...content) => ({ type: "paragraph", content });
+    const valid = [
+      link("?print=1#overview", "This section"),
+      link("#top", "Top of the page"),
+      link("#:~:text=Overview", "Highlighted text"),
+      link("../target/index.html?print=1#caf%C3%A9", "A heading on the other page"),
+      link("/manual/t%61rget/#quote%22test", "A heading with a quoted anchor"),
+      link("/?from=manual", "Home"),
+      link("/categories/guides", "Category"),
+      link("/search-index.js", "Search asset"),
+      link("../../../another-site", "Outside the mounted site"),
+      link("https://example.com/manual/elsewhere", "External page"),
+      link("mailto:help@example.com", "Email"),
+    ].map((node) => paragraph(node));
+    const source = { id: "link-source", title: "Check published links" };
+    await writeFile(join(center, "articles", "link-source.json"), publishReviewJSON({
+      ...source,
+      publishable: true,
+      document: { type: "doc", content: [
+        heading("overview", "Overview"),
+        paragraph({ type: "text", text: "Read more about café setup in the linked guide." }),
+        ...valid,
+        paragraph(link("../missing?print=1", "Missing "), link("../missing?print=1", "article", [{ type: "bold" }])),
+        paragraph(link("/manual/no-review#intro", "Article without a review file")),
+        paragraph(link("#not-here", "Removed section")),
+        paragraph(link("/manual/target#not-there", "Removed section on the other page")),
+        {
+          ...paragraph(link("/template-only-link", "Template-only link")),
+          attrs: { templateGuidance: true },
+        },
+      ] },
+    }));
+    await writeFile(join(center, "articles", "link-target.json"), publishReviewJSON({
+      id: "link-target",
+      title: "Link target",
+      publishable: true,
+      document: { type: "doc", content: [
+        heading("café", "Café setup"),
+        heading('quote"test', "Quoted anchor"),
+      ] },
+    }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow(source.id, "/manual/source", "Guides"),
+      centerRow("link-target", "/manual/target", "Guides"),
+      centerRow("missing-review", "/manual/no-review", "Guides"),
+    ]));
+    const result = runPublishCenter(center, out, ["--base", "/folio-help/"]);
+    assert.deepEqual(result.linkWarnings, [
+      ["Missing article", "../missing?print=1", "target is missing from the published site"],
+      ["Article without a review file", "/manual/no-review#intro", "target is missing from the published site"],
+      ["Removed section", "#not-here", "heading anchor is missing"],
+      ["Removed section on the other page", "/manual/target#not-there", "heading anchor is missing"],
+    ].map(([linkText, destination, reason]) => ({
+      source: { ...source, path: "/manual/source" },
+      linkText,
+      destination,
+      reason,
+    })));
+    const targetPage = await readFile(join(out, "manual/target/index.html"), "utf8");
+    assert.match(targetPage, /<h2 id="café">Café setup<\/h2>/u);
+    assert.match(targetPage, /<h2 id="quote&quot;test">Quoted anchor<\/h2>/u);
+    const search = await readFile(join(out, "search-index.js"), "utf8");
+    assert.doesNotMatch(search, /Template-only link/u);
+    const { folioSearch } = vm.runInNewContext(`${search}\nglobalThis`);
+    assert.deepEqual(Array.from(folioSearch("setup cafe").matches, ({ title }) => title), [
+      "Link target", source.title,
+    ]);
+  });
+});
+
 test("Publish the public directory loads search-index.js without fetch", async () => {
   const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
   await withPublishDirs(async (center, out) => {
@@ -3215,9 +4414,11 @@ test("Publish the public directory leaves out Storyblok and review JSON", async 
 test("Publish the public directory prefixes the article href with the base", async () => {
   await withPublishDirs(async (center, out) => {
     await writePublishableResetArticle(center);
-    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
-      centerRow("reset-password", "/help/reset-password", "Account"),
-    ]));
+    await writeFile(join(center, "catalog.json"), JSON.stringify({
+      articles: [centerRow("reset-password", "/help/reset-password", "Account")],
+      categoryDescriptions: { Account: "Access & recovery <details>" },
+      helpUrl: "/help/reset-password",
+    }));
     const report = runPublishCenter(center, out, ["--base", "/minimus-folio/"]);
     const home = await readFile(join(out, "index.html"), "utf8");
     const search = await readFile(join(out, "search-index.js"), "utf8");
@@ -3225,6 +4426,8 @@ test("Publish the public directory prefixes the article href with the base", asy
     assert.equal(report.published[0].path, "/help/reset-password");
     assert.equal(report.published[0].href, "/minimus-folio/help/reset-password");
     assert.match(home, /href="\/minimus-folio\/help\/reset-password"/);
+    assert.match(home, /href="\/minimus-folio\/help\/reset-password">Get help<\/a>/u);
+    assert.match(home, /Access &amp; recovery &lt;details&gt;/u);
     assert.match(search, /\/minimus-folio\/help\/reset-password/);
   });
 });
@@ -3279,10 +4482,6 @@ test("Publish the public directory shows a static no-match message", async () =>
       document: {
         readyState: "complete",
         addEventListener() {},
-        createElement(tag) {
-          assert.equal(tag, "a");
-          return { href: "", textContent: "" };
-        },
         querySelector(selector) {
           if (selector === "[data-center-search]") return input;
           if (selector === "[data-center-search-results]") return results;

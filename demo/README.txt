@@ -34,11 +34,31 @@ this browser.
 
 Open center folder reads a shared catalog, review files, and images. Save
 center article writes that folder back. Add to center gives a scratch draft a
-center id, path, and category. Publish is a separate command:
+center id, path, and category.
 
-  node publish-center.mjs --center <folder> --out <directory>
+Try the bundled sample-center folder. It contains the Minimus Folio Help
+Center with three published guides and one unpublished review draft. Open a copy
+of the folder to edit it. Save your changes before publishing your copy.
 
-It writes a different directory. Storyblok stays an export beside that site.
+Publish the sample using this command.
+
+  node publish-center.mjs --center sample-center --out folio-help-site
+
+Choose a new or empty output directory. Publish builds and verifies the site
+before installing it. Keep .folio-publish-manifest in the output so Folio can
+verify and replace it on later runs. Use a different directory for old output
+without a manifest or for output that contains local edits or extra files.
+Serve the output with a static web server to use its category links and
+search. Storyblok stays an export beside that site.
+Check linkWarnings in the publish report for links to missing pages,
+unpublished articles, or missing headings. The report identifies the source
+article, link text, and destination. Warnings are advisory.
+
+Add --check to inspect the publish plan and its changes in read-only mode.
+Use node publish-center.mjs --center sample-center --approve <article-id>
+to approve the saved revision. Add --revision <revision-id> to require the
+exact reviewed revision. Use --require-approval when publishing to
+require a matching revision approval for every publishable article.
 
 The Minimus Folio code is available under the MIT License in LICENSE.
 Third-party terms are in NOTICES.txt and assets/atkinson-hyperlegible-next-OFL.txt.

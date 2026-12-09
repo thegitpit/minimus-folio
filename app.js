@@ -223,8 +223,8 @@ import {
   const articleSettings = document.querySelector("[data-article-settings]");
   const articleSettingsButton = document.querySelector('[data-action="derived-details"]');
   const changelogUpdates = [{
-    version: FOLIO_PROTOTYPE_VERSION, title: "Minimus Folio — browser-local editorial workspace",
-    summary: "Publish governed documentation pipelines: draft with structured sections, check Article Health and the six writing standards, compare revisions, export portable review bundles or Storyblok JSON, and publish a local help center directory.",
+    version: FOLIO_PROTOTYPE_VERSION, title: "Review and publish help center updates",
+    summary: "Review the proposed changes, approve a specific revision, and verify the staged site before publishing. Roll back to the previous build when needed. Try the bundled Folio Help Center and search its guides by keyword or question.",
     label: "Release",
   }];
 

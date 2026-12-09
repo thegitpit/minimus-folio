@@ -1,6 +1,6 @@
 import { guidePaths } from "./routes.mjs";
 import { createServer } from "node:http";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -76,7 +76,9 @@ const parsePortArg = (argv) => {
   return 4173;
 };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+const isMain = import.meta.main ?? (process.argv[1]
+  && import.meta.url === pathToFileURL(await realpath(process.argv[1]).catch(() => resolve(process.argv[1]))).href);
+if (isMain) {
   const port = parsePortArg(process.argv);
   const server = createDemoServer();
   server.listen(port, "127.0.0.1", () => {

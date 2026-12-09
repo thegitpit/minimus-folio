@@ -65,7 +65,7 @@ import {
   storyblokExportFilename,
   validateStoryblokMapping,
 } from "./storyblok-plugin.js";
-import { validateDemoAllowlist } from "./scripts/package-demo.mjs";
+import { packageDemo, validateDemoAllowlist } from "./scripts/package-demo.mjs";
 import { createStagedSiteServer } from "./scripts/verify-staged-site.mjs";
 import { watchLocalWorkflow } from "./scripts/watch-local.mjs";
 import { backfillWriterDefinitionReceipts, patternAttributeValueEqual } from "./writer-engine.js";
@@ -131,6 +131,40 @@ test("Static package, routes, notices and exact allowlist", async () => {
       catalog.assets[0].height,
     ],
   );
+});
+
+test("Static portable archive publishes from a symlinked extraction path", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-extracted-demo-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const artifactDirectory = join(temporary, "artifacts");
+  const { archiveName, packageDirectoryName } = await packageDemo({
+    buildDirectory: root, artifactDirectory, runBuild: false,
+  });
+  const extracted = join(temporary, "fresh-extraction");
+  const alias = join(temporary, "demo-link");
+  await mkdir(extracted);
+  execFileSync("tar", ["-xzf", join(artifactDirectory, archiveName), "-C", extracted]);
+  await symlink(await realpath(join(extracted, packageDirectoryName)), alias, "dir");
+  const output = join(temporary, "help-site");
+  const publisher = (...args) => spawnSync(process.execPath, [
+    join(alias, "publish-center.mjs"), "--out", output, ...args,
+  ], { cwd: extracted, encoding: "utf8", timeout: 10000 });
+  const result = publisher("--center", join(alias, "sample-center"), "--base", "/help/");
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.trim(), "the publisher emits a report when invoked through a symlink");
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.published.length, 3);
+  assert.deepEqual(report.linkWarnings, []);
+  const search = await readFile(join(output, "search-index.js"), "utf8");
+  const { folioSearch } = vm.runInNewContext(`${search}\nglobalThis`);
+  assert.equal(folioSearch("how do I check for broken links").matches[0].href, "/help/check-a-publish");
+  const newer = publisher("--center", join(alias, "sample-center"), "--base", "/manual/");
+  assert.equal(newer.status, 0, newer.stderr);
+  const rollback = publisher("--rollback");
+  assert.equal(rollback.status, 0, rollback.stderr);
+  assert.equal(JSON.parse(rollback.stdout).operation, "rollback");
+  assert.equal(await readFile(join(output, "search-index.js"), "utf8"), search);
 });
 
 test("Local review data keeps protected source payloads in the browser", () => {
@@ -3236,14 +3270,16 @@ const publishReviewJSON = ({ id, title, body, document, notes, publishable }) =>
 
 const withPublishDirs = async (run) => {
   const center = await mkdtemp(join(tmpdir(), "minimus-folio-center-"));
-  const out = await mkdtemp(join(tmpdir(), "minimus-folio-help-site-"));
+  const workspace = await mkdtemp(join(tmpdir(), "minimus-folio-help-site-"));
+  const out = join(workspace, "output");
   try {
+    await mkdir(out);
     await mkdir(join(center, "articles"), { recursive: true });
     await mkdir(join(center, "images"), { recursive: true });
     return await run(center, out);
   } finally {
     await rm(center, { recursive: true, force: true });
-    await rm(out, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
   }
 };
 
@@ -3266,6 +3302,10 @@ const runPublishCenter = (center, out, extra = []) => {
   );
   return JSON.parse(result.stdout);
 };
+
+const spawnRollback = (out, nodeArgs = []) => spawnSync(process.execPath, [
+  ...nodeArgs, resolve("scripts/publish-center.mjs"), "--rollback", "--out", out,
+], { encoding: "utf8" });
 
 const publishFault = (code) => ["--import", `data:text/javascript,${encodeURIComponent(`
   import fs from "node:fs/promises";
@@ -3395,10 +3435,11 @@ test("Publish the public directory from publishable rows only", async () => {
   });
 });
 
-test("Publish replaces an intact Folio site and removes pages omitted from the new build", async () => {
+test("Publish retains one prior build and rollback swaps the intact sites", async () => {
   await withPublishDirs(async (center, outParent) => {
     const out = join(outParent, "nested", "site");
     const id = "reset-password";
+    const retained = join(dirname(out), ".site.folio-previous");
     await writePublishableResetArticle(center);
     const catalog = join(center, "catalog.json");
     await writeFile(catalog, centerCatalogJSON([centerRow(id, "/help/old-password-page")]));
@@ -3406,13 +3447,111 @@ test("Publish replaces an intact Folio site and removes pages omitted from the n
     const manifest = JSON.parse(await readFile(join(out, ".folio-publish-manifest"), "utf8"));
     assert.equal(manifest.format, "minimus-folio-public-site.v1");
     assert.ok(manifest.files["help/old-password-page/index.html"]);
+    const first = await publicText(out);
+    const missing = spawnRollback(out);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /No retained build/u);
 
     await writeFile(catalog, centerCatalogJSON([centerRow(id, "/help/reset-password")]));
     runPublishCenter(center, out);
+    const second = await publicText(out);
     const files = await publicFiles(out);
     assert.ok(files.includes("help/reset-password/index.html"));
     assert.ok(!files.includes("help/old-password-page/index.html"));
-    assert.deepEqual(await readdir(dirname(out)), ["site"]);
+    assert.equal(await publicText(retained), first);
+
+    await writeFile(catalog, centerCatalogJSON([centerRow(id, "/help/new-password-page")]));
+    runPublishCenter(center, out, ["--check"]);
+    assert.equal(await publicText(out), second);
+    assert.equal(await publicText(retained), first);
+    runPublishCenter(center, out, ["--base", "/manual/"]);
+    const third = await publicText(out);
+    assert.match(third, /\/manual\/help\/new-password-page/u);
+    assert.equal(await publicText(retained), second);
+    runPublishCenter(center, out, ["--base", "/manual/"]);
+    assert.equal(await publicText(retained), second);
+
+    const rollback = spawnRollback(out);
+    assert.equal(rollback.status, 0, rollback.stderr);
+    const report = JSON.parse(rollback.stdout);
+    assert.equal(report.operation, "rollback");
+    assert.deepEqual(report.changes.articles.updated, [{ id, path: "/help/reset-password" }]);
+    assert.equal(await publicText(out), second);
+    assert.equal(await publicText(retained), third);
+    assert.deepEqual(JSON.parse(await readFile(catalog, "utf8")).articles.map(({ path }) => path), ["/help/new-password-page"]);
+    const redo = spawnRollback(out);
+    assert.equal(redo.status, 0, redo.stderr);
+    assert.equal(await publicText(out), third);
+    assert.equal(await publicText(retained), second);
+    assert.deepEqual((await readdir(dirname(out))).sort(), [".site.folio-previous", "site"]);
+  });
+});
+
+test("Rollback and publish preserve both builds when validation or replacement fails", async () => {
+  await withPublishDirs(async (center, outParent) => {
+    const out = join(outParent, "site");
+    const retained = join(outParent, ".site.folio-previous");
+    const catalog = join(center, "catalog.json");
+    const setPath = (path) => writeFile(catalog, centerCatalogJSON([centerRow("reset-password", path)]));
+    await writePublishableResetArticle(center);
+    await setPath("/first");
+    runPublishCenter(center, out);
+    await setPath("/second");
+    runPublishCenter(center, out);
+    const activeText = await publicText(out);
+    const retainedText = await publicText(retained);
+
+    const retainedHome = join(retained, "index.html");
+    const savedHome = await readFile(retainedHome);
+    await writeFile(retainedHome, "Edited retained home");
+    let result = spawnRollback(out);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /retained build failed verification/u);
+    assert.equal(await readFile(retainedHome, "utf8"), "Edited retained home");
+    assert.equal(await publicText(out), activeText);
+    await setPath("/third");
+    result = spawnPublishCenter(center, out);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /retained build failed verification/u);
+    assert.equal(await readFile(retainedHome, "utf8"), "Edited retained home");
+    assert.equal(await publicText(out), activeText);
+    await writeFile(retainedHome, savedHome);
+
+    const localFile = join(out, "local.txt");
+    await writeFile(localFile, "Keep this file.");
+    result = spawnRollback(out);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /cannot replace safely/u);
+    assert.equal(await readFile(localFile, "utf8"), "Keep this file.");
+    assert.equal(await publicText(retained), retainedText);
+    await rm(localFile);
+
+    const lock = join(outParent, ".site.folio-publish-lock");
+    await mkdir(lock);
+    result = spawnRollback(out);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Another publish is active/u);
+    assert.equal(await publicText(out), activeText);
+    assert.equal(await publicText(retained), retainedText);
+    await rm(lock, { recursive: true });
+
+    const fault = publishFault(`
+      const rename = fs.rename;
+      fs.rename = async (from, to) => {
+        if (basename(from) === "previous" && basename(to) === ".site.folio-previous") {
+          throw new Error("Injected previous build retention failure");
+        }
+        return rename(from, to);
+      };
+    `);
+    for (const attempt of [() => spawnRollback(out, fault), () => spawnPublishCenter(center, out, [], fault)]) {
+      const result = attempt();
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Injected previous build retention failure/u);
+      assert.equal(await publicText(out), activeText);
+      assert.equal(await publicText(retained), retainedText);
+    }
+    assert.deepEqual((await readdir(outParent)).sort(), [".site.folio-previous", "site"]);
   });
 });
 
@@ -3503,7 +3642,7 @@ test("Publish preserves the previous site after a staging write, verification, o
     `);
     const result = spawnPublishCenter(center, out, [], restoreFailure);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /The previous site is at .*\.site\.folio-publish-lock\/previous/u);
+    assert.match(result.stderr, /recovery directory at .*\.site\.folio-publish-lock/u);
     const recovery = join(outParent, ".site.folio-publish-lock", "previous");
     assert.deepEqual(await publicFiles(recovery), previousFiles);
     assert.equal(await publicText(recovery), previousText);
@@ -4181,6 +4320,15 @@ test("Generated Folio release notes update one watched draft and publish after r
       successful("approve", articleId, "--revision", current.revision);
       assert.equal((await watcher.waitForReport(5)).publish.verification.status, "passed");
       assert.match(await readFile(publicFile, "utf8"), /Writer shows the updated toolbar/u);
+      const rollback = successful("rollback");
+      assert.equal(rollback.operation, "rollback");
+      assert.equal(await readFile(publicFile, "utf8"), before);
+      const stillApproved = successful("review", articleId).selected;
+      assert.equal(stillApproved.status, "approved");
+      assert.equal(stillApproved.revision, current.revision);
+      await delay(1150);
+      assert.equal(watcher.reports.length, 5);
+      assert.equal(await readFile(publicFile, "utf8"), before);
     } finally {
       await watcher.stop();
     }
@@ -4214,7 +4362,9 @@ test("Section pattern reference previews approval, publishes a generated update,
       ...["scripts", "section-editor"].map((folder) => cp(folder, join(checkout, folder), { recursive: true })),
       symlink(resolve("node_modules"), join(checkout, "node_modules"), "dir"),
     ]);
-    const workflow = await realpath(join(checkout, "scripts/folio-local.mjs"));
+    const checkoutAlias = join(temporary, "checkout-link");
+    await symlink(await realpath(checkout), checkoutAlias, "dir");
+    const workflow = join(checkoutAlias, "scripts/folio-local.mjs");
     const definitions = join(checkout, "section-editor/pattern-definitions.js");
     const id = "inbox-section-pattern-reference";
     const articlePath = join(center, "articles", id + ".json");
@@ -4926,7 +5076,7 @@ test("Publish refuses to delete the center folder when the public directory over
         out,
       ], { encoding: "utf8" });
       assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /The public directory must be a different directory from the center folder\./);
+      assert.match(result.stderr, /separate from the center folder/u);
       assert.deepEqual(await readFile(reviewPath), beforeReview);
       assert.deepEqual(await readFile(catalogPath), beforeCatalog);
     }

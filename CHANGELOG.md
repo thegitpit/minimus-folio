@@ -7,11 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0]
+
+Minimus Folio 1.1 adds a local workflow for reviewing and publishing help center updates. The portable demo includes a Folio Help Center you can edit and publish yourself.
+
 - Made center-folder saves safer across browser tabs, with conflict checks and a download fallback for read-only folders.
 - Added publish previews, revision-specific approvals, and publishing that preserves the previous site if staged verification fails.
+- Keep one verified prior help center build and restore it with a single rollback command.
 - Added a local Markdown intake and review queue, a filesystem watcher, release-note draft generation, and an optional automatic approval rule for the generated section pattern reference.
 - Bundled a Folio Help Center with product guides, category descriptions, breadcrumbs, a configurable help link, and ranked search with article excerpts.
 - Aligned the product description across the README and live demo, and updated the share card and product screenshots with live Writer captures.
+- Fixed focus in editorial forms opened from Article Health and made the command-line tools work through symlinked paths.
+
+If you published a help center with Folio 1.0, choose a new output directory for your first publish with 1.1. Folio uses the publish manifest to verify and replace the site on later publishes.
 
 ## [1.0.0]
 
@@ -23,5 +31,6 @@ Initial public release of **Minimus Folio** (*Publish governed documentation pip
 - **Portable exports & round-trip import**: Export HTML review reports, JSON review packages, ZIP bundles with staged images, Markdown with section markers, and Storyblok Richtext v2 or Blok JSON; re-import JSON, Markdown, and Storyblok files up to 2 MB.
 - **Shared help center & static publish**: Open and write back a shared folder (`catalog.json`, `articles/<id>.json`, `images/<sha256>`) and run `publish-center.mjs` to generate a standalone static help site with client-side search (`search-index.js`).
 
-[Unreleased]: https://github.com/thegitpit/minimus-folio/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/thegitpit/minimus-folio/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/thegitpit/minimus-folio/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/thegitpit/minimus-folio/releases/tag/v1.0.0

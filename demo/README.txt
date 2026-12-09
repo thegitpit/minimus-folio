@@ -60,6 +60,14 @@ to approve the saved revision. Add --revision <revision-id> to require the
 exact reviewed revision. Use --require-approval when publishing to
 require a matching revision approval for every publishable article.
 
+After replacing a published site, Folio keeps one prior build beside the
+output. Restore it with this command.
+
+  node publish-center.mjs --rollback --out folio-help-site
+
+Folio checks both builds against their manifests and swaps them. Run the
+command again to switch back. Center articles and approvals stay as they were.
+
 The Minimus Folio code is available under the MIT License in LICENSE.
 Third-party terms are in NOTICES.txt and assets/atkinson-hyperlegible-next-OFL.txt.
 

@@ -100,7 +100,19 @@ Use optional `categoryDescriptions` to give readers a short description of each 
 
 Choose a new or empty output directory for the first publish with this version. Folio builds and verifies the site beside that directory before installing it. Keep the generated `.folio-publish-manifest` in the local output so later publishes can verify and replace it. A previous release's unmarked output, local edits, or extra files require a different output directory.
 
-If the process stops during replacement and the destination is missing, look for the previous site at `.<output-name>.folio-publish-lock/previous` beside the destination. Once the publish process has stopped, move `previous` back to the destination and remove the empty lock directory.
+### Roll back a publish
+
+After replacing a published site, Folio keeps one intact prior build beside the output in `.<output-name>.folio-previous`. Serve the public output directory so the retained build stays outside the served site. First publishes and unchanged runs leave the retained build as it was.
+
+```sh
+node scripts/publish-center.mjs --rollback --out help-site
+```
+
+From the portable demo, use `node publish-center.mjs --rollback --out help-site`. For a configured local workflow, use `node scripts/folio-local.mjs rollback folio-local.json`.
+
+Folio checks both sites against their publish manifests, then swaps them. The report lists changed articles and files. Run rollback again to switch back. The restored build keeps its original links and publishing base. Center articles and approvals stay as they were, so a later publish can install the currently approved revisions again. A watcher with an unchanged input checkpoint leaves the restored site in place.
+
+If an interrupted replacement leaves the output missing, stop the publisher and look for `previous` inside the sibling `.<output-name>.folio-publish-lock`. Move it back to the output path. If that lock also holds `retired` and `.<output-name>.folio-previous` is missing, move `retired` to that path to restore the earlier retained build. Remove the lock directory once it is empty. If any destination already exists, keep the builds and inspect their manifests before moving anything.
 
 A row that is not publishable is skipped. A catalog id that does not match the review file, a missing review file, or two rows that share a path are skipped and do not get a new id. A missing image sidecar still publishes the article and leaves that image out. Storyblok JSON and the source review files stay out of the public directory. From the portable demo folder, run `node publish-center.mjs --center <folder> --out <directory>`.
 
@@ -232,7 +244,7 @@ Open [Minimus Folio](http://127.0.0.1:4173/). Installing dependencies can requir
 
 ### Checks and packaging
 
-The full browser test uses Chromium and a POSIX `unzip` command (available by default on macOS and most Linux distributions).
+Verification uses `tar` to extract the portable archive. The full browser test also uses Chromium and a POSIX `unzip` command.
 
 ```sh
 corepack pnpm exec playwright install chromium

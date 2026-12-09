@@ -1276,7 +1276,9 @@ export const publishCenter = async ({
   return report;
 };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+const isMain = import.meta.main ?? (process.argv[1]
+  && import.meta.url === pathToFileURL(await realpath(process.argv[1]).catch(() => resolve(process.argv[1]))).href);
+if (isMain) {
   try {
     const args = parseArgs(process.argv);
     const report = args.approve === undefined

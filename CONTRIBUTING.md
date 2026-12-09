@@ -25,7 +25,7 @@ Open http://127.0.0.1:4173/ (or pass `--port <number>`).
 
 ## Verification
 
-Before opening a pull request, run the verification suite (requires Chromium and a POSIX `unzip` binary):
+Before opening a pull request, run the verification suite (requires Chromium, `tar`, and a POSIX `unzip` binary):
 
 ```sh
 corepack pnpm exec playwright install chromium

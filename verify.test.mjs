@@ -65,7 +65,7 @@ import {
   storyblokExportFilename,
   validateStoryblokMapping,
 } from "./storyblok-plugin.js";
-import { validateDemoAllowlist } from "./scripts/package-demo.mjs";
+import { packageDemo, validateDemoAllowlist } from "./scripts/package-demo.mjs";
 import { createStagedSiteServer } from "./scripts/verify-staged-site.mjs";
 import { watchLocalWorkflow } from "./scripts/watch-local.mjs";
 import { backfillWriterDefinitionReceipts, patternAttributeValueEqual } from "./writer-engine.js";
@@ -131,6 +131,33 @@ test("Static package, routes, notices and exact allowlist", async () => {
       catalog.assets[0].height,
     ],
   );
+});
+
+test("Static portable archive publishes from a symlinked extraction path", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-extracted-demo-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const artifactDirectory = join(temporary, "artifacts");
+  const { archiveName, packageDirectoryName } = await packageDemo({
+    buildDirectory: root, artifactDirectory, runBuild: false,
+  });
+  const extracted = join(temporary, "fresh-extraction");
+  const alias = join(temporary, "demo-link");
+  await mkdir(extracted);
+  execFileSync("tar", ["-xzf", join(artifactDirectory, archiveName), "-C", extracted]);
+  await symlink(await realpath(join(extracted, packageDirectoryName)), alias, "dir");
+  const output = join(temporary, "help-site");
+  const result = spawnSync(process.execPath, [
+    join(alias, "publish-center.mjs"), "--center", join(alias, "sample-center"), "--out", output, "--base", "/help/",
+  ], { cwd: extracted, encoding: "utf8", timeout: 10000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.trim(), "the publisher emits a report when invoked through a symlink");
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.published.length, 3);
+  assert.deepEqual(report.linkWarnings, []);
+  const search = await readFile(join(output, "search-index.js"), "utf8");
+  const { folioSearch } = vm.runInNewContext(`${search}\nglobalThis`);
+  assert.equal(folioSearch("how do I check for broken links").matches[0].href, "/help/check-a-publish");
 });
 
 test("Local review data keeps protected source payloads in the browser", () => {
@@ -4214,7 +4241,9 @@ test("Section pattern reference previews approval, publishes a generated update,
       ...["scripts", "section-editor"].map((folder) => cp(folder, join(checkout, folder), { recursive: true })),
       symlink(resolve("node_modules"), join(checkout, "node_modules"), "dir"),
     ]);
-    const workflow = await realpath(join(checkout, "scripts/folio-local.mjs"));
+    const checkoutAlias = join(temporary, "checkout-link");
+    await symlink(await realpath(checkout), checkoutAlias, "dir");
+    const workflow = join(checkoutAlias, "scripts/folio-local.mjs");
     const definitions = join(checkout, "section-editor/pattern-definitions.js");
     const id = "inbox-section-pattern-reference";
     const articlePath = join(center, "articles", id + ".json");

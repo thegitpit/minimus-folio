@@ -232,7 +232,7 @@ Open [Minimus Folio](http://127.0.0.1:4173/). Installing dependencies can requir
 
 ### Checks and packaging
 
-The full browser test uses Chromium and a POSIX `unzip` command (available by default on macOS and most Linux distributions).
+Verification uses `tar` to extract the portable archive. The full browser test also uses Chromium and a POSIX `unzip` command.
 
 ```sh
 corepack pnpm exec playwright install chromium

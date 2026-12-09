@@ -405,7 +405,9 @@ export const reviewLocalWorkflow = async (configPath, id) => {
   return report;
 };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+const isMain = import.meta.main ?? (process.argv[1]
+  && import.meta.url === pathToFileURL(await realpath(process.argv[1]).catch(() => resolve(process.argv[1]))).href);
+if (isMain) {
   try {
     const [command, config, argument, revisionFlag, expectedRevision, ...extra] = process.argv.slice(2);
     let report;

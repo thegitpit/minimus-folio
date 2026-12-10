@@ -15,6 +15,8 @@ Open a sample guide, draft with reusable sections, and preview the page. Export 
 
 **[Try the live demo →](https://thegitpit.github.io/minimus-folio/)** *(runs entirely in your browser; nothing is uploaded)*
 
+**[Browse the Minimus Folio Help Center →](https://thegitpit.github.io/minimus-folio/help/)**
+
 - **Browser-local & offline-first**: Zero backend, zero accounts, zero external network requests (`connect-src 'none'`). Drafts, comments, checkpoints, and the Storyblok mapping stay in this browser.
 - **Article Health**: Checks headings, links, images, alt text, and preview freshness. Review also shows six writing standards: Answer first, Key takeaways, Question headings, Fewer richer blocks, Media earns space, and Clean handoff. Each one reads Met, Suggestion, or Needs a person. Suggestions stay advisory. The review download waits until Article Health reports no blockers.
 - **Revision Compare & checkpoints**: Inspect text, structure, and image changes against an earlier baseline, or save your own local checkpoint. **Show changes** offers five views and remembers the choice in this browser: Change list, Edits in place, Only the new words, Current beside updated, and Changes hidden.

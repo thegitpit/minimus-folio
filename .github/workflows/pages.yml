@@ -53,6 +53,31 @@ jobs:
             }
           '
 
+      - name: Install Chromium for help center verification
+        run: corepack pnpm exec playwright install --with-deps chromium
+
+      - name: Build and verify the public help center
+        run: |
+          node --input-type=module <<'NODE'
+          import { unlink } from "node:fs/promises";
+          import { publishCenter } from "./scripts/publish-center.mjs";
+          import { verifyStagedSite } from "./scripts/verify-staged-site.mjs";
+
+          const out = "dist-pages/help";
+          const report = await publishCenter({
+            center: "demo/sample-center",
+            out,
+            base: "/minimus-folio/help/",
+            blockOnWarnings: true,
+            verifyStaged: verifyStagedSite,
+          });
+          console.log(JSON.stringify(report, null, 2));
+          if (report.blockers.length || !report.published.length || report.verification?.status !== "passed") {
+            throw new Error("The help center failed verification.");
+          }
+          await unlink(`${out}/.folio-publish-manifest`);
+          NODE
+
       - name: Configure Pages
         uses: actions/configure-pages@v6
 

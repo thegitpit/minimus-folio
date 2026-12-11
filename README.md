@@ -107,6 +107,8 @@ Set an optional `title` in `catalog.json` to name the published center. The defa
 
 Use optional `categoryDescriptions` to give readers a short description of each category on the home page and category pages. Use `helpUrl` to show a **Get help** link in the site header. It accepts an HTTP, HTTPS, mailto, or root-relative URL. Folio prefixes root-relative links with the configured publishing base. Published articles and category pages include breadcrumbs.
 
+An optional `theme.json` beside `catalog.json` sets the page frame. `background`, `text`, and `link` are six-digit hex colors. `font` is `serif` or `sans`. `logo` is empty, or the hash of a PNG, JPEG, GIF, or WebP file already in `images/`. A missing theme file keeps the cream page and Georgia type. A color that is not hex, a font that is not one of those two words, or any other key is left out. The article HTML does not change.
+
 Use a fresh output directory when upgrading from Folio 1.0. Folio builds and verifies the site beside the output before installing it. Keep the generated `.folio-publish-manifest` so later publishes can verify and replace the site. Folio refuses to replace an output with local edits or extra files.
 
 The report lists published articles, skipped rows, omitted images, and link warnings. Rows with missing review files, mismatched IDs, or duplicate paths may be skipped. A missing image sidecar leaves that image out. The source review files and Storyblok exports remain outside the public directory.

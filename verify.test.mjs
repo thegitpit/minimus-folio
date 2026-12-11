@@ -3917,6 +3917,63 @@ test("Saved HTML, a Word file, and a ticket become center drafts", async () => {
   }
 });
 
+test("A theme file sets colors, type, and a logo, and a bad color stays at the built-in value", async () => {
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  await withPublishDirs(async (center, out) => {
+    await writeFile(join(center, "images", hash), ONE_PIXEL_PNG);
+    await writeFile(join(center, "articles", "reset-password.json"), publishReviewJSON({
+      id: "reset-password",
+      title: "Reset your password",
+      body: "Send a reset link.",
+      publishable: true,
+    }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password"),
+    ]));
+    const plain = runPublishCenter(center, out);
+    assert.equal(plain.theme.source, "default");
+    assert.equal(plain.theme.font, "serif");
+    assert.equal(plain.theme.logo, false);
+    const plainHome = await readFile(join(out, "index.html"), "utf8");
+    assert.match(plainHome, /--folio-background: #f2ead3/);
+    assert.match(plainHome, /Georgia/);
+    assert.doesNotMatch(plainHome, /class="site-logo"/);
+
+    await writeFile(join(center, "theme.json"), JSON.stringify({
+      version: 1,
+      background: "#112233",
+      text: "#abcdef",
+      link: "red;",
+      font: "sans",
+      logo: hash,
+      css: "body{background:url(https://evil.example)}",
+    }));
+    const themed = runPublishCenter(center, out);
+    assert.equal(themed.theme.source, "theme.json");
+    assert.equal(themed.theme.font, "sans");
+    assert.equal(themed.theme.logo, true);
+    const home = await readFile(join(out, "index.html"), "utf8");
+    const article = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    assert.match(home, /--folio-background: #112233/);
+    assert.match(home, /--folio-text: #abcdef/);
+    assert.match(home, /--folio-link: #2f6567/);
+    assert.match(home, /system-ui, sans-serif/);
+    assert.doesNotMatch(home, /evil\.example/);
+    assert.match(home, /class="site-logo"/);
+    assert.match(home, new RegExp(`src="images/${hash}\\.png"`));
+    assert.match(article, new RegExp(`src="../../images/${hash}\\.png"`));
+    assert.equal((await publicFiles(out)).includes(`images/${hash}.png`), true);
+
+    await writeFile(join(center, "theme.json"), "{");
+    const ignored = runPublishCenter(center, out);
+    assert.equal(ignored.theme.source, "default");
+    assert.match(ignored.theme.ignored, /not valid JSON/);
+    const restored = await readFile(join(out, "index.html"), "utf8");
+    assert.match(restored, /--folio-background: #f2ead3/);
+    assert.doesNotMatch(restored, /class="site-logo"/);
+  });
+});
+
 test("Publish the public directory from publishable rows only", async () => {
   const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
   await withPublishDirs(async (center, out) => {

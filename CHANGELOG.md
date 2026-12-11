@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Markdown intake walks subfolders. A docs tree keeps its path, front-matter title, and images relative to each file. Hidden folders and `node_modules` are skipped.
+- The published site includes `articles.json`, a list of public articles with title, HTML body, URL, and updated time. Drafts and review notes stay out. `catalog.json` may set `locale`.
 - Aligned the README, portable demo instructions, in-app guides, and sample help center with the v1.1 publishing workflow, including local automation and rollback.
 - Navigation procedure’s Screenshot field opens the image gallery, with Choose file next to the drop note, and asks for alt text when a new figure is inserted.
 - The HTML review file and the ZIP image handoff wait for a clear Article Health gate, and the disabled button says why.

@@ -1,10 +1,11 @@
 import { articlePlainText, canonicalJSONString, contentFingerprint, safeLinkDestination } from "./article-package.js";
+import { sectionBody, SUPPORT_PROFILE } from "./article-profile.js";
 
 export const FOLIO_ARTICLE_HEALTH_VERSION = "minimus-folio-article-health.v3";
 const definitions = [
   ["identity", "Article identity", "title_missing,article_empty,title_overlong,article_no_sections,article_trailing_empty_units"],
   ["structure", "Heading structure", "heading_empty,heading_level_unsupported,heading_starts_at_h3,heading_skips_level,heading_duplicate_text,heading_section_empty"],
-  ["content", "Content", "content_unsupported_node,content_unsupported_mark,content_empty_callout,content_steps_empty,content_steps_malformed,content_empty_list_item,content_empty_paragraph_run,template_guidance_unreplaced"],
+  ["content", "Content", "content_unsupported_node,content_unsupported_mark,content_empty_callout,content_steps_empty,content_steps_malformed,content_empty_list_item,content_empty_paragraph_run,template_guidance_unreplaced,support_issue_empty,support_resolution_empty"],
   ["links", "Links", "link_destination_missing,link_destination_unsafe,link_fragment_unresolved,link_internal_route_missing,link_internal_route_unverifiable,link_anchor_text_empty,link_authority_absent,link_status_unverifiable"],
   ["media", "Images", "image_alt_missing,image_asset_identity_missing,image_layout_unsupported,image_alt_diverges_from_catalog,image_asset_unknown,image_asset_local_only,image_alt_placeholder,image_alt_overlong"],
   ["mapping", "Mapping", "mapping_pattern_contract_pending,mapping_pattern_validation,mapping_pattern_definition_stale,mapping_callout_kind_unsupported,mapping_receipt_incomplete"],
@@ -211,7 +212,7 @@ export const linkAuthorityForDocument = ({
   sampleAuthority = { kind: "none" },
 } = {}) => (centerArticle ? linkAuthorityFromCatalog(catalog) : sampleAuthority);
 
-export const compileArticleHealth = ({ articlePackage, previewState, draftState, linkAuthority = { kind: "none" }, assetIndex, revisionSignals, unavailableReason = null } = {}) => {
+export const compileArticleHealth = ({ articlePackage, previewState, draftState, linkAuthority = { kind: "none" }, assetIndex, revisionSignals, unavailableReason = null, profile = null } = {}) => {
   const unavailable = unavailableReason || (!articlePackage?.document?.value || !articlePackage?.review || !articlePackage?.mapping_receipt ? "package_unavailable" : null);
   const content = articlePackage?.document?.value?.content || [];
   const findings = [];
@@ -434,6 +435,13 @@ export const compileArticleHealth = ({ articlePackage, previewState, draftState,
     if (draftState?.review_status === "ready" && findings.some((f) => f.severity === "blocker")) add("draft_marked_ready_with_blockers", "blocker", "draft", "This draft is marked ready but still carries blockers.", { kind: "draft" });
     if (draftState?.has_unsaved_changes === true) add("draft_unsaved_changes", "warning", "draft", "The draft has unsaved changes.", { kind: "draft" });
     if (draftState?.storage_available === false) add("draft_storage_unavailable", "warning", "draft", "Browser-local storage is unavailable.", { kind: "draft" });
+    if (profile === SUPPORT_PROFILE) {
+      if (!sectionBody(articlePackage?.document?.value, "Issue")) add("support_issue_empty", "blocker", "article.title", "A support article needs text under Issue.", { kind: "article_title", title: "Issue is empty" });
+      if (!sectionBody(articlePackage?.document?.value, "Resolution")) add("support_resolution_empty", "blocker", "article.title", "A support article needs text under Resolution.", { kind: "article_title", title: "Resolution is empty" });
+    } else {
+      unknown.set("support_issue_empty", "This check runs on a support profile.");
+      unknown.set("support_resolution_empty", "This check runs on a support profile.");
+    }
     for (const [id, field] of [["draft_marked_ready_with_blockers", "review_status"], ["draft_unsaved_changes", "has_unsaved_changes"], ["draft_storage_unavailable", "storage_available"]]) {
       if (draftState?.[field] === undefined) unknown.set(id, "The required draft signal is unavailable.");
     }
@@ -486,6 +494,8 @@ export const compileArticleHealth = ({ articlePackage, previewState, draftState,
     content_empty_list_item: hasNode("listItem"),
     content_empty_paragraph_run: hasNode("paragraph"),
     template_guidance_unreplaced: documentNodes.some((node) => node.type === "paragraph" && node.attrs?.templateGuidance === true),
+    support_issue_empty: profile === SUPPORT_PROFILE,
+    support_resolution_empty: profile === SUPPORT_PROFILE,
     link_fragment_unresolved: links.some((mark) => String(mark.attrs?.href || "").startsWith("#")),
     link_internal_route_missing: hasInternalLink,
     link_internal_route_unverifiable: hasInternalLink,

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
 import { cp, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -14,6 +15,8 @@ import { guides, related, catalog } from "./guides.js";
 import { compileRelatedLinkFinder } from "./related-link-finder.js";
 import { compileArticlePackage, serializeArticlePackage } from "./article-package.js";
 import { compileArticleHealth, FOLIO_ARTICLE_HEALTH_VERSION, EDITORIAL_HEALTH_CHECK_IDS } from "./article-health.js";
+import { sectionBody, supportDocument } from "./article-profile.js";
+import { readSavedArticleHtml, readDocx, readTicketText, readZip } from "./scripts/inbox-sources.mjs";
 import {
   FOLIO_REVIEW_BUNDLE_VERSION,
   compileLocalReviewData,
@@ -3506,6 +3509,109 @@ See [the note](../note.md).
     assert.match(body, /contentHash/);
     assert.equal(await readdir(join(center, "images")).then((names) => names.length), 1);
     assert.equal(await readFile(join(center, "articles", "inbox-node-modules-secret.json"), "utf8").catch((error) => error.code), "ENOENT");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("A new support draft names the profile and the four parts", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch({ headless: true });
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const page = await browser.newPage();
+  const errors = [];
+  const external = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+  page.on("request", (request) => {
+    const url = request.url();
+    if (!url.startsWith(origin) && !url.startsWith("data:") && !url.startsWith("blob:")) external.push(url);
+  });
+  await page.goto(origin);
+  await page.locator('[data-action="articles"]:visible').click();
+  await page.locator('[data-action="new-support-draft"]:visible').click();
+  await expect(page.locator("[data-writer-title]")).toHaveText("Support article");
+  assert.deepEqual(errors, []);
+  const editor = page.locator("[data-writer-editor] .ProseMirror");
+  await expect(editor).toContainText("Issue");
+  await expect(editor).toContainText("Environment");
+  await expect(editor).toContainText("Resolution");
+  await expect(editor).toContainText("Cause");
+  await page.locator('[data-surface="review"]').click();
+  await expect(page.locator("[data-article-profile]")).toContainText("Support profile");
+  await expect(page.locator("[data-article-profile-confidence]")).toHaveValue("work-in-progress");
+  await expect(page.locator("[data-review-publishable]")).toBeHidden();
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+});
+
+test("Saved HTML, a Word file, and a ticket become center drafts", async () => {
+  assert.equal(sectionBody(supportDocument(), "Issue"), "");
+  assert.equal(sectionBody(supportDocument({ issue: "The link expired.", resolution: "Send a new link." }), "Resolution"), "Send a new link.");
+
+  const saved = readSavedArticleHtml(`<h1 class="article-title">Reset the password</h1><section class="article-body"><p>Send a reset link.</p><img src="https://cdn.example/remote.png" alt="Remote"></section>`);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.title, "Reset the password");
+  assert.equal(readSavedArticleHtml("<p>No body</p>").ok, false);
+  const ticket = readTicketText("Password reset failed\n\nIssue\nThe link expired.\n\nResolution\nSend a new link.\n", "reset.txt");
+  assert.equal(sectionBody(ticket.document, "Issue"), "The link expired.");
+  assert.equal(sectionBody(ticket.document, "Resolution"), "Send a new link.");
+
+  const png = ONE_PIXEL_PNG;
+  const documentXml = `<?xml version="1.0"?><w:document><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Install the app</w:t></w:r></w:p><w:p><w:r><w:t>Open the installer.</w:t></w:r></w:p></w:body></w:document>`;
+  const zip = (files) => Buffer.concat(files.map(([name, content]) => {
+      const data = Buffer.from(content);
+      const compressed = deflateRawSync(data);
+      const nameBuf = Buffer.from(name);
+      const header = Buffer.alloc(30);
+      header.writeUInt32LE(0x04034b50, 0);
+      header.writeUInt16LE(20, 4);
+      header.writeUInt16LE(8, 8);
+      header.writeUInt32LE(compressed.length, 18);
+      header.writeUInt32LE(data.length, 22);
+      header.writeUInt16LE(nameBuf.length, 26);
+      return Buffer.concat([header, nameBuf, compressed]);
+    }));
+  const docx = readDocx(zip([["word/document.xml", documentXml]]));
+  assert.equal(docx.ok, true);
+  assert.equal(docx.title, "Install the app");
+  assert.equal(readZip(zip([["word/document.xml", documentXml]])).get("word/document.xml").toString("utf8"), documentXml);
+
+  const root = await mkdtemp(join(tmpdir(), "folio-saved-page-"));
+  try {
+    const center = join(root, "center");
+    const inboxDir = join(root, "inbox");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(inboxDir);
+    await writeFile(join(center, "catalog.json"), JSON.stringify({ version: 1, articles: [] }));
+    await writeFile(join(inboxDir, "shot.png"), png);
+    await writeFile(join(inboxDir, "page.html"), `<h1 class="article-title">Reset the password</h1><section class="article-body"><p>Send a reset link.</p><img src="shot.png" alt="Reset screen"><img src="https://cdn.example/remote.png" alt="Remote"></section>`);
+    await writeFile(join(inboxDir, "install.docx"), zip([["word/document.xml", documentXml]]));
+    await writeFile(join(inboxDir, "ticket.txt"), "Password reset failed\n\nIssue\nThe link expired.\n\nResolution\nSend a new link.\n");
+    await writeFile(join(root, "config.json"), JSON.stringify({ center: "center", inbox: "inbox", out: "site" }));
+    const intake = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "intake", join(root, "config.json")], { encoding: "utf8" });
+    assert.equal(intake.status, 0, intake.stderr);
+    const report = JSON.parse(intake.stdout);
+    assert.deepEqual(report.intake.issues, []);
+    const htmlArticle = JSON.parse(await readFile(join(center, "articles", "inbox-page.json"), "utf8"));
+    assert.equal(htmlArticle.article.title, "Reset the password");
+    assert.match(JSON.stringify(htmlArticle.document), /Send a reset link/);
+    assert.equal(htmlArticle.profile, "product");
+    assert.equal(report.intake.articles.find((article) => article.file === "page.html").skippedImages[0], "https://cdn.example/remote.png");
+    const word = JSON.parse(await readFile(join(center, "articles", "inbox-install.json"), "utf8"));
+    assert.equal(word.article.title, "Install the app");
+    assert.match(JSON.stringify(word.document), /Open the installer/);
+    const solved = JSON.parse(await readFile(join(center, "articles", "inbox-ticket.json"), "utf8"));
+    assert.equal(solved.profile, "support");
+    assert.equal(solved.confidence, "work-in-progress");
+    assert.notEqual(solved.publishable, true);
+    assert.equal(solved.notes.activity[0].title, "Started by");
+    assert.equal(solved.notes.activity[0].body, "Inbox · ticket.txt");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -18,7 +18,7 @@ The starter guide includes labeled sample comparison data. Media earns space
 does not run without an image, and Clean handoff does not run without a link.
 The HTML review file and the ZIP stay off until Article Health is clear.
 
-"Choose an article" opens My drafts first: New blank draft, Duplicate current,
+"Choose an article" opens My drafts first: New blank draft, New support draft, Duplicate current,
 and Import draft (.json, .md). The library keeps the 50 newest drafts and names
 any older draft it removes. The open draft stays. Importing Markdown exported
 from Minimus Folio restores its section patterns. Import accepts Minimus Folio

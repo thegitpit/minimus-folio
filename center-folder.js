@@ -1,6 +1,7 @@
 import { canonicalJSONString, compileArticlePackage, contentFingerprint } from "./article-package.js";
 import { isCenterArticleId, upsertCenterArticle } from "./center-library.js";
 import { isCustomDraftId } from "./draft-library.js";
+import { profileAllowsPublish, profileFields } from "./article-profile.js";
 import { parseImportedDraftJSON } from "./draft-portability.js";
 import { persistableWriterDocumentJSON, writerLocalImageContentHash } from "./local-image-drop.js";
 import { compileLocalReviewData, normalizeReviewNotes, reviewPublishable, serializeLocalReviewJSON } from "./review-bundle.js";
@@ -223,7 +224,7 @@ const readCatalogFile = async (filesystem) => catalogFromBytes(await filesystem.
 const skipped = (id, reason, path = "") => ({ id: String(id || ""), path: String(path || ""), reason });
 
 const centerReviewMetadata = (raw) => Object.fromEntries(
-  ["approved_revision", "approval_policy", "inbox_source"].filter((key) => raw && Object.hasOwn(raw, key)).map((key) => [key, raw[key]]),
+  ["approved_revision", "approval_policy", "inbox_source", "profile", "confidence"].filter((key) => raw && Object.hasOwn(raw, key)).map((key) => [key, raw[key]]),
 );
 
 const reviewMetadataFromBytes = (bytes) => {
@@ -544,6 +545,8 @@ const writeCenterArticle = async ({
   now,
   publishable,
   catalogRow,
+  profile,
+  confidence,
 } = {}) => {
   if (choice === "load-folder") return loadFolderCopy(filesystem, id, imageStore);
   const reviewOnDisk = await filesystem.readFile(articlePath(id));
@@ -555,8 +558,11 @@ const writeCenterArticle = async ({
   const currentReviewHash = reviewOnDisk ? await sha256(reviewOnDisk) : "";
   const diskRow = catalogFile.ok ? catalogFile.articles.find((item) => item && item.id === id) : null;
   const currentRowHash = diskRow ? await hashCatalogRow(diskRow) : "";
-  const metadata = reviewMetadataFromBytes(reviewOnDisk);
-  const review = compileCenterReview({ id, title, document, notes, publishable, metadata });
+  const metadata = { ...reviewMetadataFromBytes(reviewOnDisk), ...profileFields(profile, confidence) };
+  const nextPublishable = metadata.profile === "support" && !profileAllowsPublish(metadata.profile, metadata.confidence)
+    ? false
+    : publishable;
+  const review = compileCenterReview({ id, title, document, notes, publishable: nextPublishable, metadata });
   const reviewBytes = textEncoder.encode(serializeLocalReviewJSON(review));
   const reviewHash = await sha256(reviewBytes);
   // A previous attempt may have replaced the review but failed to write the catalog.
@@ -621,6 +627,8 @@ const writeScratchDraftToCenter = async ({
   images,
   imageStore,
   now,
+  profile,
+  confidence,
 } = {}) => {
   const catalogFile = await readCatalogFile(filesystem);
   if (!catalogFile.ok && catalogFile.error !== "The center folder has no catalog.json.") {
@@ -647,6 +655,8 @@ const writeScratchDraftToCenter = async ({
     expectedReviewHash: existingReview ? await sha256(existingReview) : "",
     expectedCatalogRowHash: "",
     now,
+    profile,
+    confidence,
     catalogRow: { id: decision.id, path: decision.path, category: decision.category },
   });
   if (!saved.ok || !saved.wrote) {

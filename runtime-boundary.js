@@ -13,6 +13,7 @@ export const DEMO_STORAGE_KINDS = new Set([
   "title",
   "revision-baseline",
   "revision-checkpoint",
+  "profile",
 ]);
 
 export const writerRuntimeMode = () => WRITER_RUNTIME_MODES.demo;

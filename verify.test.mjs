@@ -15,7 +15,7 @@ import { guides, related, catalog } from "./guides.js";
 import { compileRelatedLinkFinder } from "./related-link-finder.js";
 import { compileArticlePackage, serializeArticlePackage } from "./article-package.js";
 import { compileArticleHealth, FOLIO_ARTICLE_HEALTH_VERSION, EDITORIAL_HEALTH_CHECK_IDS } from "./article-health.js";
-import { sectionBody, supportDocument } from "./article-profile.js";
+import { intakeIdentity, sectionBody, supportDocument } from "./article-profile.js";
 import { readConfluenceZip, readOpenApi, readSavedArticleHtml, readDocx, readTicketText, readZip, readZendeskBackup, splitChangelog } from "./scripts/inbox-sources.mjs";
 import {
   FOLIO_REVIEW_BUNDLE_VERSION,
@@ -6124,4 +6124,286 @@ test("shared section: an unchanged shared record is not offered and cannot repla
     assert.equal(accepted.ok, false);
     assert.equal(local.content.find((node) => node.type === "patternBlock").attrs.message, "Local edit stays.");
   });
+});
+
+test("Intake keeps a draft profile and category, and explanation stays off the task checks", async () => {
+  assert.deepEqual(intakeIdentity("explanation"), { profile: "reference", job: "explanation" });
+  assert.deepEqual(intakeIdentity("tutorial"), { profile: "product", job: "lesson" });
+  assert.deepEqual(intakeIdentity("how-to"), { profile: "product", job: "how-to" });
+  assert.deepEqual(intakeIdentity("reference"), { profile: "reference", job: "reference" });
+  assert.deepEqual(intakeIdentity("wizard"), { profile: "product", job: "" });
+  assert.deepEqual(intakeIdentity("product", "limits"), { profile: "product", job: "limits" });
+  assert.deepEqual(intakeIdentity("troubleshooting"), {
+    profile: "support", job: "troubleshooting", confidence: "work-in-progress",
+  });
+  const explained = compileArticleHealth({
+    articlePackage: compileArticlePackage({
+      documentId: "scratch",
+      title: "Cash and accrual",
+      editorJSON: {
+        type: "doc",
+        content: [heading("The difference"), paragraph("Cash records money when it moves.")],
+      },
+    }),
+    previewState: { state: "current" },
+    draftState: { review_status: "draft", has_unsaved_changes: false, storage_available: true, prototype_version: "test" },
+    profile: intakeIdentity("explanation").profile,
+  });
+  assert.equal(explained.coverage.find((check) => check.check_id === "question-headings").verdict, "unknown");
+  assert.equal(explained.coverage.find((check) => check.check_id === "question-headings").reason, "This check runs on a task article.");
+  assert.equal(explained.coverage.find((check) => check.check_id === "reference_facts_empty").verdict, "pass");
+
+  const root = await mkdtemp(join(tmpdir(), "folio-intake-identity-"));
+  try {
+    const center = join(root, "center");
+    const inboxDir = join(root, "inbox");
+    const config = join(root, "config.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(join(inboxDir, "forecast"), { recursive: true });
+    await mkdir(join(inboxDir, "statements"), { recursive: true });
+    await mkdir(join(inboxDir, "files"), { recursive: true });
+    await mkdir(join(inboxDir, "getting-started"), { recursive: true });
+    await mkdir(join(inboxDir, "limits"), { recursive: true });
+    await writeFile(join(center, "catalog.json"), JSON.stringify({ version: 1, articles: [] }));
+    const draft = (profile, category, extra = "") => `---
+title: "A private draft"
+profile: ${profile}
+category: ${category}
+${extra}---
+
+Cash records money when it moves.
+`;
+    await writeFile(join(inboxDir, "forecast", "cash-and-accrual.md"), draft("explanation", "Forecast"));
+    await writeFile(join(inboxDir, "statements", "three-statements.md"), draft("reference", "Statements"));
+    await writeFile(join(inboxDir, "files", "save-and-export.md"), draft("how-to", "Files"));
+    await writeFile(join(inboxDir, "getting-started", "index.md"), draft("tutorial", "Getting started"));
+    await writeFile(join(inboxDir, "limits", "what-money-leaves-out.md"), draft("product", "Limits", "job: limits\n"));
+    await writeFile(join(inboxDir, "forecast", "mystery.md"), draft("wizard", "Forecast"));
+    await writeFile(join(inboxDir, "forecast", "common-questions.md"), draft("faq", "Forecast"));
+    await writeFile(config, JSON.stringify({
+      center: "center", inbox: "inbox", out: "site", category: "Money", pathPrefix: "/help",
+    }));
+    const call = () => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "intake", config], { encoding: "utf8" });
+    const first = call();
+    assert.equal(first.status, 0, first.stderr);
+    const saved = async (id) => JSON.parse(await readFile(join(center, "articles", `${id}.json`), "utf8"));
+    const catalog = () => readFile(join(center, "catalog.json"), "utf8").then((text) => JSON.parse(text));
+    const row = async (id) => (await catalog()).articles.find((item) => item.id === id);
+    const explanation = await saved("inbox-forecast-cash-and-accrual");
+    assert.equal(explanation.profile, "reference");
+    assert.equal(explanation.confidence, undefined);
+    assert.equal((await row("inbox-forecast-cash-and-accrual")).job, "explanation");
+    assert.equal((await row("inbox-forecast-cash-and-accrual")).category, "Forecast");
+    assert.equal((await saved("inbox-statements-three-statements")).profile, "reference");
+    assert.equal((await row("inbox-statements-three-statements")).job, "reference");
+    assert.equal((await row("inbox-statements-three-statements")).category, "Statements");
+    assert.equal((await saved("inbox-files-save-and-export")).profile, "product");
+    assert.equal((await row("inbox-files-save-and-export")).job, "how-to");
+    assert.equal((await row("inbox-files-save-and-export")).category, "Files");
+    assert.equal((await row("inbox-getting-started")).path, "/help/getting-started");
+    assert.equal((await row("inbox-getting-started")).job, "lesson");
+    assert.equal((await row("inbox-getting-started")).category, "Getting started");
+    assert.equal((await saved("inbox-limits-what-money-leaves-out")).profile, "product");
+    assert.equal((await row("inbox-limits-what-money-leaves-out")).job, "limits");
+    assert.equal((await saved("inbox-forecast-mystery")).profile, "product");
+    assert.equal(Object.hasOwn(await row("inbox-forecast-mystery"), "job"), false);
+    assert.equal((await row("inbox-forecast-common-questions")).job, "faq");
+    assert.equal((await catalog()).articles.every((item) => item.category !== "Money"), true);
+    const again = JSON.parse(call().stdout);
+    assert.equal(again.intake.articles.every((item) => item.status === "unchanged"), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Publish copies locale, description, canonical, sitemap, and robots, and warns when the base repeats a path", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writeFile(join(center, "articles", "cash.json"), publishReviewJSON({
+      id: "cash",
+      title: "Cash and accrual",
+      body: "Cash records money when it moves.",
+      publishable: true,
+    }));
+    await writeFile(join(center, "catalog.json"), JSON.stringify({
+      title: "Money Help",
+      locale: "fr",
+      description: "Forecast help for a small team.",
+      categoryDescriptions: { Forecast: "How a forecast is organized." },
+      articles: [centerRow("cash", "/help/cash", "Forecast")],
+    }));
+    const report = runPublishCenter(center, out, ["--base", "/docs/"]);
+    const article = await readFile(join(out, "help/cash/index.html"), "utf8");
+    const home = await readFile(join(out, "index.html"), "utf8");
+    const category = await readFile(join(out, "categories/forecast/index.html"), "utf8");
+    const sitemap = await readFile(join(out, "sitemap.xml"), "utf8");
+    const robots = await readFile(join(out, "robots.txt"), "utf8");
+    assert.deepEqual(report.baseWarnings, []);
+    assert.match(article, /<html lang="fr">/);
+    assert.match(article, /<meta name="description" content="Cash records money when it moves\.">/);
+    assert.match(article, /<link rel="canonical" href="\/docs\/help\/cash">/);
+    assert.match(article, /<meta property="og:title" content="Cash and accrual · Money Help">/);
+    assert.match(article, /<meta property="og:description" content="Cash records money when it moves\.">/);
+    assert.doesNotMatch(article, /og:image|https?:\/\//);
+    assert.match(article, /connect-src 'none'/);
+    assert.match(home, /<meta name="description" content="Forecast help for a small team\.">/);
+    assert.match(home, /<link rel="canonical" href="\/docs\/">/);
+    assert.match(category, /<meta name="description" content="How a forecast is organized\.">/);
+    assert.match(sitemap, /<loc>\/docs\/help\/cash<\/loc>/);
+    assert.match(sitemap, /<loc>\/docs\/categories\/forecast<\/loc>/);
+    assert.equal(robots, "User-agent: *\nAllow: /\n\nSitemap: /docs/sitemap.xml\n");
+
+    const doubled = runPublishCenter(center, out, ["--base", "/help/"]);
+    const rewritten = await readFile(join(out, "help/cash/index.html"), "utf8");
+    assert.equal(doubled.published[0].href, "/help/help/cash");
+    assert.deepEqual(doubled.linkWarnings, []);
+    assert.deepEqual(doubled.baseWarnings, [{
+      id: "cash",
+      path: "/help/cash",
+      href: "/help/help/cash",
+      reason: "article path already starts with the publish base",
+    }]);
+    assert.match(rewritten, /href="\/help\/help\/cash"/);
+    assert.match(rewritten, /<link rel="canonical" href="\/help\/help\/cash">/);
+  });
+});
+
+test("Publish leaves out a support article whose confidence is still work in progress", async () => {
+  await withPublishDirs(async (center, out) => {
+    const reviewPath = join(center, "articles", "funding-needed.json");
+    const review = (confidence) => `${JSON.stringify({
+      schema_version: "minimus-folio-local-review.v1",
+      article: { title: "Funding needed", local_document_id: "funding-needed" },
+      document: {
+        format: "tiptap-json",
+        value: supportDocument({
+          issue: "The forecast asks for funding.",
+          resolution: "Add cash in an earlier month.",
+        }),
+      },
+      profile: "support",
+      confidence,
+      publishable: true,
+    }, null, 2)}\n`;
+    await writeFile(reviewPath, review("work-in-progress"));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("funding-needed", "/help/troubleshooting/funding-needed", "Limits"),
+    ]));
+    const blocked = runPublishCenter(center, out);
+    assert.equal(blocked.published.length, 0);
+    assert.equal(blocked.skipped[0].reason, "support confidence is not validated");
+    assert.equal(await readFile(join(out, "help/troubleshooting/funding-needed/index.html"), "utf8").catch((error) => error.code), "ENOENT");
+    const approve = spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center, "--approve", "funding-needed",
+    ], { encoding: "utf8" });
+    assert.equal(approve.status, 1);
+    assert.match(approve.stderr, /work-in-progress/);
+    assert.match(await readFile(reviewPath, "utf8"), /"publishable": true/);
+
+    await writeFile(reviewPath, review("validated"));
+    const published = runPublishCenter(center, out);
+    assert.deepEqual(published.published.map((item) => item.id), ["funding-needed"]);
+    assert.match(await readFile(join(out, "help/troubleshooting/funding-needed/index.html"), "utf8"), /Add cash in an earlier month/);
+  });
+});
+
+test("A shared release fact updates every named article and intake does not copy the generated note", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-shared-fact-"));
+  try {
+    const center = join(temporary, "center");
+    const inbox = join(temporary, "inbox");
+    const config = join(temporary, "folio-local.json");
+    const source = join(temporary, "release-notes.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(inbox);
+    const article = (id, title, body) => `${JSON.stringify({
+      article: { local_document_id: id, title },
+      document: { value: { type: "doc", content: [paragraph(body)] } },
+      notes: { comments: [], activity: [] },
+      publishable: false,
+    }, null, 2)}\n`;
+    await writeFile(join(center, "articles", "save-and-export.json"), article(
+      "save-and-export", "Save and export", "Save the forecast file.",
+    ));
+    await writeFile(join(center, "articles", "add-subscription.json"), article(
+      "add-subscription", "Add subscription revenue", "Add a subscription line.",
+    ));
+    await writeFile(join(center, "articles", "read-a-cell.json"), article(
+      "read-a-cell", "Read a cell", "Show the math for one cell.",
+    ));
+    await writeFile(join(center, "catalog.json"), JSON.stringify({
+      version: 1,
+      articles: [
+        centerRow("save-and-export", "/help/files/save-and-export", "Files"),
+        centerRow("add-subscription", "/help/forecast/add-subscription-revenue", "Forecast"),
+        centerRow("read-a-cell", "/help/forecast/read-a-cell", "Forecast"),
+      ],
+    }, null, 2) + "\n");
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site", pathPrefix: "/help" }));
+    const call = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], { encoding: "utf8" });
+    const change = "Subscription revenue is recognized when the invoice is recorded.";
+    await writeFile(source, JSON.stringify({
+      version: "1.4.0",
+      summary: "A private test release.",
+      changes: ["The revenue rule is stated once."],
+      facts: [{ id: "revenue-rule", change, articles: ["save-and-export"] }],
+    }));
+    const refusedEarly = call("generate-release", config, source);
+    assert.equal(refusedEarly.status, 1);
+    assert.match(refusedEarly.stderr, /at least two articles/);
+    assert.doesNotMatch(await readFile(join(center, "articles", "save-and-export.json"), "utf8"), /What changed in 1\.4\.0/);
+
+    await writeFile(source, JSON.stringify({
+      version: "1.4.0",
+      summary: "A private test release.",
+      changes: ["The revenue rule is stated once."],
+      facts: [{ id: "revenue-rule", change, articles: ["save-and-export", "add-subscription"] }],
+      articles: [{ title: "Private test release note", profile: "product", summary: "This note already exists as a draft." }],
+    }));
+    const created = call("generate-release", config, source);
+    assert.equal(created.status, 0, created.stderr);
+    const report = JSON.parse(created.stdout);
+    assert.deepEqual(report.updates.map((item) => item.action), ["updated", "updated"]);
+    assert.deepEqual(report.updates.map((item) => item.fact), ["revenue-rule", "revenue-rule"]);
+    const save = JSON.parse(await readFile(join(center, "articles", "save-and-export.json"), "utf8"));
+    const subscription = JSON.parse(await readFile(join(center, "articles", "add-subscription.json"), "utf8"));
+    assert.match(JSON.stringify(save.document), /Save the forecast file/);
+    assert.match(JSON.stringify(save.document), new RegExp(change));
+    assert.match(JSON.stringify(subscription.document), /Add a subscription line/);
+    assert.match(JSON.stringify(subscription.document), new RegExp(change));
+    assert.deepEqual(save.release_notice.facts["revenue-rule"].articles, ["add-subscription", "save-and-export"]);
+    assert.deepEqual(subscription.release_notice.facts["revenue-rule"].articles, ["add-subscription", "save-and-export"]);
+    const again = JSON.parse(call("generate-release", config, source).stdout);
+    assert.deepEqual(again.updates.map((item) => item.action), ["unchanged", "unchanged"]);
+
+    const intake = call("intake", config);
+    assert.equal(intake.status, 0, intake.stderr);
+    const intakeReport = JSON.parse(intake.stdout);
+    assert.deepEqual(intakeReport.intake.articles, [{
+      file: "folio-release-1.4.0.md",
+      status: "skipped",
+      reason: "The release command already created this note.",
+    }]);
+    assert.equal(await readFile(join(center, "articles", "inbox-folio-release-1-4-0.json"), "utf8").catch((error) => error.code), "ENOENT");
+    assert.equal((await readFile(join(center, "articles", "release-1-4-0-private-test-release-note.json"), "utf8")).includes("This note already exists as a draft."), true);
+
+    const beforeSave = await readFile(join(center, "articles", "save-and-export.json"), "utf8");
+    const beforeSubscription = await readFile(join(center, "articles", "add-subscription.json"), "utf8");
+    await writeFile(source, JSON.stringify({
+      version: "1.5.0",
+      summary: "A later private test release.",
+      changes: ["The revenue rule changed again."],
+      facts: [{
+        id: "revenue-rule",
+        change: "Subscription revenue is recognized when cash arrives.",
+        articles: ["save-and-export", "read-a-cell"],
+      }],
+    }));
+    const partial = call("generate-release", config, source);
+    assert.equal(partial.status, 1);
+    assert.match(partial.stderr, /add-subscription/);
+    assert.equal(await readFile(join(center, "articles", "save-and-export.json"), "utf8"), beforeSave);
+    assert.equal(await readFile(join(center, "articles", "add-subscription.json"), "utf8"), beforeSubscription);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 });

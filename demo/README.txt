@@ -66,6 +66,12 @@ the following serves it at http://127.0.0.1:4174/.
   python3 -m http.server 4174 --bind 127.0.0.1 --directory folio-help-site
 
 For a site served at a subpath, add --base /help/ with your actual URL prefix.
+If that prefix repeats the start of an article path, the report's baseWarnings
+list says so and the page address stays as published. The HTML language follows
+locale in catalog.json. Each page has a short description and a canonical link.
+The output also includes sitemap.xml and robots.txt. Pages still do not load
+analytics or chat. A support article stays off the site while its confidence
+is work in progress.
 Use categories and breadcrumbs to browse, or search by keyword or question.
 Results show a linked article title, category, and excerpt. Try searching
 for "How do I roll back a publish?"
@@ -98,8 +104,12 @@ command again to switch back. Center articles and approvals stay as they were.
 
 The source checkout includes the local inbox, JSON review queue, watcher,
 Chromium verification, release-note drafts, and section pattern reference.
-A release JSON can add a change section to an existing article and create an
-unpublished draft. Those drafts stay off the public site until someone marks them.
+A release JSON can add a change section to an existing article, create an
+unpublished draft, or name one fact that updates every article that shares it.
+A later release of that fact has to include each of those articles. Those
+drafts stay off the public site until someone marks them. Intake does not
+create a second center article from the generated Markdown when the release
+command already created the note.
 See the "Run the local publishing workflow" guide in the sample center or
 https://github.com/thegitpit/minimus-folio/blob/main/README.md#run-the-workflow-locally
 

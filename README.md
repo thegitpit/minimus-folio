@@ -93,13 +93,13 @@ Open the folder from **Choose an article**. For a draft in **My drafts**, use **
 
 If write access is unavailable, use **Open center folder read-only**, or **Open center folder** when the browser only offers a read-only chooser. Use **Check review file** to compare the latest review file before downloading, and **Check catalog file** if you also want an updated catalog download. Choose **Save center article** and place the files where the prompt specifies. Check for intervening edits before replacing files by hand.
 
-For each article you want to publish, select **Publishable for the public site** in **Review**, then save it to the center. **Ready for review** records editorial readiness. The publishable mark controls eligibility for the public site. Pass the center folder as `--center` and a separate directory as `--out`.
+For each article you want to publish, select **Publishable for the public site** in **Review**, then save it to the center. **Ready for review** records editorial readiness. The publishable mark controls eligibility for the public site. A support article is still left out while its confidence is work in progress. Pass the center folder as `--center` and a separate directory as `--out`.
 
 ```sh
 node scripts/publish-center.mjs --center center --out help-site
 ```
 
-`--base` defaults to `/` and prefixes published links. Use `--base /minimus-folio/` when the site is hosted on a subpath. The public directory contains `index.html`, category pages, one folder per catalog path, copied images, `search-index.js`, and `articles.json`. That JSON file lists the published articles with title, HTML body, public URL, updated time, and `draft: false`. Drafts stay out of it. Set `locale` on `catalog.json`, such as `"en"`, when the list should name a language. Published pages use `connect-src 'none'` and `script-src 'self'`.
+`--base` defaults to `/` and prefixes published links. Use `--base /minimus-folio/` when the site is hosted on a subpath. If that base repeats the start of an article path, such as `--base /help/` with a path of `/help/save-and-export`, the report lists `baseWarnings` and leaves the page address unchanged. The public directory contains `index.html`, category pages, one folder per catalog path, copied images, `search-index.js`, `articles.json`, `sitemap.xml`, and `robots.txt`. `articles.json` lists the published articles with title, HTML body, public URL, updated time, and `draft: false`. Drafts stay out of it. Set `locale` on `catalog.json`, such as `"en"`, when the list and the HTML language should name a language. An optional `description` is the home page summary. Each article page uses its opening paragraph, and a category page uses its category description. Pages also get a canonical link and local `og:title` and `og:description` tags. Folio does not know the public host, so those links are the publish path. Published pages use `connect-src 'none'` and `script-src 'self'`. There is no Open Graph image and no analytics or chat script.
 
 Readers can enter keywords or a question. Search ranks published articles by how many query words they match and gives titles and headings more weight than body text. When no article matches every search term, partial matches can still appear. Results show the article title, category, and a short excerpt. Search runs in the browser using the index generated at publish time.
 
@@ -153,7 +153,7 @@ Approval covers the public article's title, document, image references, path, an
 
 Run the workflow commands from the source checkout with Node.js 24+ and [the dependencies installed](#build-from-source). The portable archive includes the standalone publisher. The intake, review queue, watcher, and generators run from the source checkout.
 
-Use a folder with a Folio `catalog.json`, such as a copy of the sample center or a new catalog with `{"version":1,"articles":[]}`. Create an inbox beside it and put Markdown in that folder, including subfolders, such as `getting-started.md` or `setup/index.md`. A saved Zendesk article (`.html` with an article body), a Word file (`.docx`), a solved ticket (`.txt` with Issue and Resolution headings), a Confluence HTML export (`.zip`), an OpenAPI file named `openapi.yaml` or `openapi.json`, a Zendesk article backup named `articles.json`, or a `CHANGELOG.md` can sit in that inbox too. A changelog splits into one draft per `##` heading. OpenAPI becomes one reference draft per operation. A Zendesk backup skips articles marked draft. A title in YAML front matter is kept. `index.md` and `README.md` inside a folder take that folder's path. Hidden folders and `node_modules` are skipped. Use standalone Markdown image lines for PNG, JPEG, GIF, or WebP files. The image path is relative to the file and must stay inside the inbox. A picture addressed with http or https is left out.
+Use a folder with a Folio `catalog.json`, such as a copy of the sample center or a new catalog with `{"version":1,"articles":[]}`. Create an inbox beside it and put Markdown in that folder, including subfolders, such as `getting-started.md` or `setup/index.md`. A saved Zendesk article (`.html` with an article body), a Word file (`.docx`), a solved ticket (`.txt` with Issue and Resolution headings), a Confluence HTML export (`.zip`), an OpenAPI file named `openapi.yaml` or `openapi.json`, a Zendesk article backup named `articles.json`, or a `CHANGELOG.md` can sit in that inbox too. A changelog splits into one draft per `##` heading. OpenAPI becomes one reference draft per operation. A Zendesk backup skips articles marked draft. A title in YAML front matter is kept, along with `profile`, `category`, and `job`. `category` is the catalog category for that file, so one config category is not applied to every draft. `profile` may be `product`, `how-to`, `reference`, `support`, `lesson`, `faq`, `limits`, `troubleshooting`, or `explanation`. `explanation` is stored as the reference profile, which keeps the task checks off. `tutorial` is kept as the lesson job. An unknown profile stays a product article and does not add a job. The catalog row records the job when the file names one: lesson, how-to, reference, explanation, faq, limits, or troubleshooting. A solved ticket stays a support article with the troubleshooting job. `index.md` and `README.md` inside a folder take that folder's path. Hidden folders and `node_modules` are skipped. Use standalone Markdown image lines for PNG, JPEG, GIF, or WebP files. The image path is relative to the file and must stay inside the inbox. A picture addressed with http or https is left out.
 
 Save a `folio-local.json` file beside the folders.
 
@@ -176,7 +176,7 @@ Paths are relative to the config file. Keep the inbox, center, output, and repor
 | --- | --- | --- |
 | `center`, `inbox`, `out` | Required | Source center, Markdown inputs, and public output directory |
 | `report` | `folio-run-report.json` | JSON report written by `intake`, `run`, and the watcher |
-| `category`, `pathPrefix` | `Guides`, `/guides` | Placement for imported drafts |
+| `category`, `pathPrefix` | `Guides`, `/guides` | Placement for imported drafts that do not name a category |
 | `base` | `/` | Published URL prefix |
 | `requireApproval` | `true` | Requires release approval for each eligible article, including guides in a sample-center copy |
 | `blockOnWarnings` | `false` | Treats link warnings and omitted images as publish blockers |
@@ -255,6 +255,13 @@ Save the source as `release-notes.json`. Use a semantic version, a plain-text su
       "profile": "reference",
       "summary": "A link check runs before the site is replaced."
     }
+  ],
+  "facts": [
+    {
+      "id": "revenue-rule",
+      "change": "Subscription revenue is recognized when the invoice is recorded.",
+      "articles": ["inbox-files-save-and-export", "inbox-forecast-add-subscription-revenue"]
+    }
   ]
 }
 ```
@@ -263,7 +270,7 @@ Save the source as `release-notes.json`. Use a semantic version, a plain-text su
 node scripts/folio-local.mjs generate-release folio-local.json release-notes.json
 ```
 
-The command writes `folio-release-1.2.3.md` into the configured inbox and reports its center article ID. The watcher stages it as a draft, or you can use `intake` to stage it on demand. Review and approve the revision through the existing queue. `updates` adds a "What changed in 1.2.3" section to an article already in the center, and leaves the rest of that article in place. The new section stays off the public site until that revision is approved. `articles` creates an unpublished draft. `profile` may be `product`, `how-to`, `reference`, or `support`. A later run with the same JSON leaves those files untouched. An edit to the generated section or the new draft has to be reconciled before the command will write it again.
+The command writes `folio-release-1.2.3.md` into the configured inbox and reports its center article ID. The watcher stages that file as a draft when this release did not already create a note, or you can use `intake` to stage it on demand. If `articles` already created the note, intake leaves the generated Markdown in the inbox and does not add another center article. Review and approve the revision through the existing queue. `updates` adds a "What changed in 1.2.3" section to an article already in the center, and leaves the rest of that article in place. The new section stays off the public site until that revision is approved. `articles` creates an unpublished draft. `profile` may be `product`, `how-to`, `reference`, or `support`. `facts` names one change that belongs on every listed article. The list needs at least two articles. A later release of the same fact has to name every article that already carries it, so one page cannot be updated while another stays on the old text. A later run with the same JSON leaves those files untouched. An edit to the generated section or the new draft has to be reconciled before the command will write it again.
 
 After editing the JSON, rerun `generate-release` to update the same Markdown draft. The watcher picks up changes to the generated Markdown in the inbox. Repeating the same input leaves the file untouched. Folio protects direct edits to the generated Markdown and reports competing center edits through the intake conflict check.
 

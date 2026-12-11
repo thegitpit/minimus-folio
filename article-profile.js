@@ -65,3 +65,29 @@ export const profileFields = (profile, confidence) => {
   if (profile === SUPPORT_PROFILE) return { profile: SUPPORT_PROFILE, confidence: normalizeConfidence(confidence) };
   return {};
 };
+
+const KNOWN_JOBS = new Set(["lesson", "how-to", "reference", "explanation", "faq", "limits", "troubleshooting"]);
+
+const jobFrom = (value) => {
+  const text = String(value || "").trim().toLowerCase();
+  if (text === "tutorial") return "lesson";
+  if (text === "support") return "troubleshooting";
+  return KNOWN_JOBS.has(text) ? text : "";
+};
+
+// explanation has no profile of its own. Reference is the closest profile
+// Article Health already runs, and that profile does not apply task checks.
+const profileFrom = (value) => {
+  const text = String(value || "").trim().toLowerCase();
+  if (text === "support" || text === "troubleshooting") return SUPPORT_PROFILE;
+  if (text === "reference" || text === "explanation") return REFERENCE_PROFILE;
+  return PRODUCT_PROFILE;
+};
+
+export const intakeIdentity = (profileValue = "", jobValue = "") => {
+  const job = jobFrom(jobValue) || jobFrom(profileValue);
+  const profile = profileFrom(profileValue || job);
+  return profile === SUPPORT_PROFILE
+    ? { profile, job, confidence: "work-in-progress" }
+    : { profile, job };
+};

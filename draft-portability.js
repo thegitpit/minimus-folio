@@ -896,12 +896,24 @@ export const parseImportedMarkdown = (rawText, { filename = "", maxBytes = IMPOR
   let normalized = rawText.replace(/\r\n?/gu, "\n");
   let title = "";
   let frontmatterTitle = "";
+  let frontmatterProfile = "";
+  let frontmatterCategory = "";
+  let frontmatterJob = "";
 
   // Optional YAML frontmatter extraction (common in docs repos / Obsidian / Hugo)
   const frontmatterMatch = /^---\n([\s\S]*?)\n---(?:\n|$)/u.exec(normalized);
   if (frontmatterMatch) {
-    const titleMatch = /^title:\s*(?:"([^"]+)"|'([^']+)'|(.+))$/mu.exec(frontmatterMatch[1]);
+    const block = frontmatterMatch[1];
+    const titleMatch = /^title:\s*(?:"([^"]+)"|'([^']+)'|(.+))$/mu.exec(block);
     if (titleMatch) frontmatterTitle = singleLine(titleMatch[1] || titleMatch[2] || titleMatch[3]).slice(0, 240);
+    const field = (key) => {
+      const match = new RegExp(`^${key}:\\s*(?:"([^"]*)"|'([^']*)'|(.*))$`, "mu").exec(block);
+      if (!match) return "";
+      return singleLine(match[1] ?? match[2] ?? match[3] ?? "");
+    };
+    frontmatterProfile = field("profile");
+    frontmatterCategory = field("category");
+    frontmatterJob = field("job");
     normalized = normalized.slice(frontmatterMatch[0].length);
   }
 
@@ -1107,6 +1119,9 @@ export const parseImportedMarkdown = (rawText, { filename = "", maxBytes = IMPOR
     title,
     documentId: null,
     document: persistableWriterDocumentJSON(doc),
+    profile: frontmatterProfile,
+    category: frontmatterCategory,
+    job: frontmatterJob,
   };
 };
 

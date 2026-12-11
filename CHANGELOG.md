@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Intake reads a Confluence HTML export, an OpenAPI file, a saved Zendesk article backup, and a changelog. Draft Zendesk articles stay out. A changelog becomes one draft per heading. OpenAPI becomes one draft per operation.
 - When Article Health is clear, Review names Open center folder, Publishable for the public site, and Save center article. An inbox article is labeled Inbox in Choose an article.
 - Intake accepts a saved Zendesk article, a Word file, and a solved ticket. Remote images are left out. A support draft asks for Issue and Resolution, and only Validated can be marked publishable.
 - Markdown intake walks subfolders. A docs tree keeps its path, front-matter title, and images relative to each file. Hidden folders and `node_modules` are skipped.

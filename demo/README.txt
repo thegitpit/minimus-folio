@@ -87,7 +87,7 @@ After replacing a published site, Folio keeps one prior build in the sibling
 Folio checks both builds against their manifests and swaps them. Run the
 command again to switch back. Center articles and approvals stay as they were.
 
-The source checkout includes the Markdown inbox, JSON review queue, watcher,
+The source checkout includes the local inbox, JSON review queue, watcher,
 Chromium verification, release-note drafts, and section pattern reference.
 See the "Run the local publishing workflow" guide in the sample center or
 https://github.com/thegitpit/minimus-folio/blob/main/README.md#run-the-workflow-locally

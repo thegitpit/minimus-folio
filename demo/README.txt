@@ -92,6 +92,8 @@ command again to switch back. Center articles and approvals stay as they were.
 
 The source checkout includes the local inbox, JSON review queue, watcher,
 Chromium verification, release-note drafts, and section pattern reference.
+A release JSON can add a change section to an existing article and create an
+unpublished draft. Those drafts stay off the public site until someone marks them.
 See the "Run the local publishing workflow" guide in the sample center or
 https://github.com/thegitpit/minimus-folio/blob/main/README.md#run-the-workflow-locally
 

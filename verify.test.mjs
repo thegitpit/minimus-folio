@@ -3603,6 +3603,9 @@ paths:
     assert.match(JSON.stringify(changelog.document), /Added folders/);
     const operation = JSON.parse(await readFile(join(center, "articles", "inbox-openapi-get-pets.json"), "utf8"));
     assert.equal(operation.article.title, "List pets");
+    assert.equal(operation.profile, "reference");
+    assert.match(JSON.stringify(operation.document), /Overview/);
+    assert.match(JSON.stringify(operation.document), /Returns the pets/);
     assert.notEqual(operation.publishable, true);
     const zendesk = JSON.parse(await readFile(join(center, "articles", "inbox-zendesk-9.json"), "utf8"));
     assert.match(JSON.stringify(zendesk.document), /Send a link/);
@@ -3714,6 +3717,100 @@ test("Review names the center folder steps when Article Health is clear", async 
   await expect(page.locator("[data-review-open-center]")).toHaveText("Open center folder");
   await expect(page.locator("[data-review-save-center]")).toHaveText("Save center article");
   await expect(page.locator("[data-review-save-center]")).toBeDisabled();
+  assert.deepEqual(errors, []);
+});
+
+test("A reference article keeps task checks quiet, and a How-to opens its empty field", async (t) => {
+  const referencePackage = compileArticlePackage({
+    documentId: "scratch",
+    title: "List pets",
+    editorJSON: {
+      type: "doc",
+      content: [heading("Parameters"), paragraph("limit (query): How many")],
+    },
+  });
+  const referenceHealth = compileArticleHealth({
+    articlePackage: referencePackage,
+    previewState: { state: "current" },
+    draftState: { review_status: "draft", has_unsaved_changes: false, storage_available: true, prototype_version: "test" },
+    profile: "reference",
+  });
+  assert.equal(referenceHealth.summary.review_readiness.gate, "clear");
+  assert.equal(referenceHealth.coverage.find((check) => check.check_id === "reference_facts_empty").verdict, "pass");
+  assert.equal(referenceHealth.coverage.find((check) => check.check_id === "question-headings").verdict, "unknown");
+  assert.equal(referenceHealth.coverage.find((check) => check.check_id === "question-headings").reason, "This check runs on a task article.");
+  const bare = compileArticleHealth({
+    articlePackage: compileArticlePackage({
+      documentId: "scratch",
+      title: "List pets",
+      editorJSON: { type: "doc", content: [paragraph("Returns the pets.")] },
+    }),
+    previewState: { state: "current" },
+    draftState: { review_status: "draft", has_unsaved_changes: false, storage_available: true, prototype_version: "test" },
+    profile: "reference",
+  });
+  assert.equal(bare.findings.some((finding) => finding.check_id === "reference_heading_missing"), true);
+  const emptyHowTo = healthFor([{
+    type: "patternBlock",
+    attrs: {
+      patternType: "summary-with-steps",
+      definitionVersion: 6,
+      patternData: {
+        summary: "Show detailed steps",
+        summaryCards: [{ heading: "Check the draft", body: "Open Review first." }],
+        steps: [{ instruction: "Open Review" }, { instruction: "" }],
+      },
+    },
+  }]);
+  const stepFinding = emptyHowTo.findings.find((finding) => finding.detail.includes("Step 2 instruction"));
+  assert.equal(stepFinding.focus.available, true);
+  assert.match(stepFinding.subject.path, /\.steps\[1\]\.instruction$/u);
+
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch({ headless: true });
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+  await page.goto(origin);
+  await page.locator('[data-action="articles"]:visible').click();
+  await page.locator("article.entry-card", { has: page.getByRole("heading", { name: "Lay out the details", exact: true }) }).getByRole("button").click();
+  await expect(page.locator("[data-writer-title]")).toHaveText("Lay out the details");
+  await page.locator('[data-surface="review"]').click();
+  await expect(page.locator("[data-article-profile]")).toContainText("Reference profile");
+  await expect(page.locator("[data-article-profile-confidence]")).toBeHidden();
+  await page.locator('[data-action="issues"]').click();
+  await expect(page.locator('[data-health-standard="question-headings"]')).toContainText("Did not run");
+  await expect(page.locator('[data-health-standard="question-headings"]')).toContainText("This check runs on a task article.");
+  await page.locator('[data-action="close-drawer"]').click();
+  await page.locator('[data-action="articles"]:visible').click();
+  await page.locator('[data-action="create-from-scratch"]:visible').click();
+  await page.locator("[data-writer-editor] .ProseMirror > p").first().click();
+  await page.locator('[data-action="insert-pattern"]').click();
+  await page.locator('[data-pattern-choice="summary-with-steps"]').click();
+  await page.locator('[data-pattern-inline-field="summary-heading"]').fill("Check the draft");
+  await page.locator('[data-pattern-inline-field="summary-body"]').fill("Open Review first.");
+  const steps = page.locator('[data-pattern-inline-field="step-instruction"]');
+  await steps.nth(0).fill("Open Review");
+  await steps.nth(1).fill("Read the findings");
+  await page.locator('[data-surface="preview"]').click();
+  const canvas = page.locator("[data-article-canvas]");
+  await expect(canvas).toContainText("Open Review");
+  await expect(canvas).toContainText("Read the findings");
+  await expect(canvas.locator("[data-mapping-evidence]")).toContainText("Mapping status");
+  await expect(canvas.locator(".preview-limitation__label")).toHaveCount(0);
+  await page.locator('[data-surface="review"]').click();
+  await page.locator('[data-action="issues"]').click();
+  const stepRow = page.locator(".article-health__finding", { hasText: "Step 3 instruction" });
+  await expect(stepRow.locator("[data-health-focus]")).toBeEnabled();
+  await stepRow.locator("[data-health-focus]").click();
+  await expect(page.locator('[data-pattern-inline-field="step-instruction"]').nth(2)).toBeFocused();
   assert.deepEqual(errors, []);
 });
 

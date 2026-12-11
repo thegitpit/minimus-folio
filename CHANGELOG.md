@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Lay out the details, and an OpenAPI draft, use a reference profile. Article Health asks for a heading with facts under it, and the task-article checks stay quiet. A How-to in Preview shows the typed steps, and an empty How-to field can be opened from its blocker.
 - Intake reads a Confluence HTML export, an OpenAPI file, a saved Zendesk article backup, and a changelog. Draft Zendesk articles stay out. A changelog becomes one draft per heading. OpenAPI becomes one draft per operation.
 - When Article Health is clear, Review names Open center folder, Publishable for the public site, and Save center article. An inbox article is labeled Inbox in Choose an article.
 - Intake accepts a saved Zendesk article, a Word file, and a solved ticket. Remote images are left out. A support draft asks for Issue and Resolution, and only Validated can be marked publishable.

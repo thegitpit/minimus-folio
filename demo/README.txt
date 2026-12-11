@@ -27,6 +27,9 @@ JSON, Tiptap JSON, Markdown, and Storyblok JSON, up to 2 MB. A Minimus Folio
 JSON file can replace the draft it was saved from after you confirm. Other files
 open as a new draft in My drafts. Templates and starters also include the other
 guides, five article goals, a blank draft, and a how-to template.
+Lay out the details is a reference article. Article Health asks for a heading
+with facts under it, and the task-article checks stay quiet. A How-to in
+Preview shows the steps that were typed.
 
 Your drafts belong to this browser profile, address, and port. Copy important
 text before clearing browser data or using "Reset current draft". An HTML

@@ -1,11 +1,11 @@
 import { articlePlainText, canonicalJSONString, contentFingerprint, safeLinkDestination } from "./article-package.js";
-import { sectionBody, SUPPORT_PROFILE } from "./article-profile.js";
+import { REFERENCE_PROFILE, sectionBody, SUPPORT_PROFILE } from "./article-profile.js";
 
 export const FOLIO_ARTICLE_HEALTH_VERSION = "minimus-folio-article-health.v3";
 const definitions = [
   ["identity", "Article identity", "title_missing,article_empty,title_overlong,article_no_sections,article_trailing_empty_units"],
   ["structure", "Heading structure", "heading_empty,heading_level_unsupported,heading_starts_at_h3,heading_skips_level,heading_duplicate_text,heading_section_empty"],
-  ["content", "Content", "content_unsupported_node,content_unsupported_mark,content_empty_callout,content_steps_empty,content_steps_malformed,content_empty_list_item,content_empty_paragraph_run,template_guidance_unreplaced,support_issue_empty,support_resolution_empty"],
+  ["content", "Content", "content_unsupported_node,content_unsupported_mark,content_empty_callout,content_steps_empty,content_steps_malformed,content_empty_list_item,content_empty_paragraph_run,template_guidance_unreplaced,support_issue_empty,support_resolution_empty,reference_heading_missing,reference_facts_empty"],
   ["links", "Links", "link_destination_missing,link_destination_unsafe,link_fragment_unresolved,link_internal_route_missing,link_internal_route_unverifiable,link_anchor_text_empty,link_authority_absent,link_status_unverifiable"],
   ["media", "Images", "image_alt_missing,image_asset_identity_missing,image_layout_unsupported,image_alt_diverges_from_catalog,image_asset_unknown,image_asset_local_only,image_alt_placeholder,image_alt_overlong"],
   ["mapping", "Mapping", "mapping_pattern_contract_pending,mapping_pattern_validation,mapping_pattern_definition_stale,mapping_callout_kind_unsupported,mapping_receipt_incomplete"],
@@ -241,7 +241,7 @@ export const compileArticleHealth = ({ articlePackage, previewState, draftState,
     visit(node, pathFor(position));
   });
   const subjectFor = (path, kind) => {
-    const basePath = path?.replace(/\.marks\[\d+\]$/u, "");
+    const basePath = path?.replace(/\.marks\[\d+\]$/u, "").replace(/\.attrs\b.*$/u, "");
     const info = nodes.get(basePath);
     const node = info?.node;
     const position = info?.position ?? null;
@@ -442,10 +442,26 @@ export const compileArticleHealth = ({ articlePackage, previewState, draftState,
       unknown.set("support_issue_empty", "This check runs on a support profile.");
       unknown.set("support_resolution_empty", "This check runs on a support profile.");
     }
+    if (profile === REFERENCE_PROFILE) {
+      const referenceDocument = articlePackage?.document?.value;
+      const referenceHeadings = (referenceDocument?.content || []).filter((node) => node.type === "heading" && Number(node.attrs?.level) === 2 && normalized(articlePlainText(node)));
+      if (!referenceHeadings.length) add("reference_heading_missing", "blocker", "document.value.content", "A reference article needs a heading.", { title: "Heading is missing" });
+      else if (!referenceHeadings.some((node) => sectionBody(referenceDocument, articlePlainText(node)))) {
+        add("reference_facts_empty", "blocker", "document.value.content", "A reference article needs facts under a heading.", { title: "Facts are missing" });
+      }
+    } else {
+      unknown.set("reference_heading_missing", "This check runs on a reference profile.");
+      unknown.set("reference_facts_empty", "This check runs on a reference profile.");
+    }
     for (const [id, field] of [["draft_marked_ready_with_blockers", "review_status"], ["draft_unsaved_changes", "has_unsaved_changes"], ["draft_storage_unavailable", "storage_available"]]) {
       if (draftState?.[field] === undefined) unknown.set(id, "The required draft signal is unavailable.");
     }
-    const editorial = assessEditorialGuidance(content, nodes);
+    const editorial = profile === REFERENCE_PROFILE
+      ? { findings: [], eligible: Object.fromEntries(EDITORIAL_HEALTH_CHECK_IDS.map((id) => [id, false])) }
+      : assessEditorialGuidance(content, nodes);
+    if (profile === REFERENCE_PROFILE) {
+      for (const id of EDITORIAL_HEALTH_CHECK_IDS) unknown.set(id, "This check runs on a task article.");
+    }
     editorialEligible = editorial.eligible;
     for (const item of editorial.findings) {
       add(item.checkId, "suggestion", item.path, item.detail, { confidence: "heuristic", title: item.title });
@@ -496,6 +512,8 @@ export const compileArticleHealth = ({ articlePackage, previewState, draftState,
     template_guidance_unreplaced: documentNodes.some((node) => node.type === "paragraph" && node.attrs?.templateGuidance === true),
     support_issue_empty: profile === SUPPORT_PROFILE,
     support_resolution_empty: profile === SUPPORT_PROFILE,
+    reference_heading_missing: profile === REFERENCE_PROFILE,
+    reference_facts_empty: profile === REFERENCE_PROFILE,
     link_fragment_unresolved: links.some((mark) => String(mark.attrs?.href || "").startsWith("#")),
     link_internal_route_missing: hasInternalLink,
     link_internal_route_unverifiable: hasInternalLink,

@@ -431,6 +431,9 @@ const operationArticles = (spec) => {
         }
       }
       if (!blocks.length) blocks.push({ type: "paragraph", text: summary });
+      if (!blocks.some((block) => block.type === "heading")) {
+        blocks.unshift({ type: "heading", level: 2, text: "Overview" });
+      }
       articles.push({
         title: summary.slice(0, 240),
         slug: `${method}-${String(route).replace(/[{}]/gu, "")}`,

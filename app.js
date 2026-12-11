@@ -2316,6 +2316,48 @@ import {
     });
     profileRow.append(profileLabel, document.createTextNode(" "), confidence);
     publishableRow.before(profileRow);
+    const folderSteps = document.createElement("section");
+    folderSteps.className = "review-dialog__group";
+    folderSteps.dataset.reviewFolderSteps = "";
+    folderSteps.hidden = true;
+    const folderTitle = document.createElement("h3");
+    folderTitle.textContent = "Share the draft";
+    const folderNote = document.createElement("p");
+    folderNote.className = "review-dialog__group-note";
+    folderNote.textContent = "When Article Health is clear, open the center folder, mark the article publishable, and save it. Another person opens that same folder.";
+    const steps = document.createElement("ol");
+    steps.className = "review-folder-steps";
+    const openItem = document.createElement("li");
+    const openCenter = document.createElement("button");
+    openCenter.type = "button";
+    openCenter.className = "quiet-button";
+    openCenter.dataset.reviewOpenCenter = "";
+    openCenter.textContent = "Open center folder";
+    openCenter.addEventListener("click", () => { void openCenterFolderFromEditor(); });
+    openItem.append(openCenter);
+    const publishItem = document.createElement("li");
+    const publishHint = document.createElement("span");
+    publishHint.dataset.reviewPublishHint = "";
+    publishHint.textContent = "Publishable for the public site, after this article is open from the center folder.";
+    publishItem.append(publishHint, publishableRow);
+    const saveItem = document.createElement("li");
+    const saveCenter = document.createElement("button");
+    saveCenter.type = "button";
+    saveCenter.className = "quiet-button";
+    saveCenter.dataset.reviewSaveCenter = "";
+    saveCenter.textContent = "Save center article";
+    saveCenter.addEventListener("click", async () => {
+      saveCenter.disabled = true;
+      try {
+        await saveCenterArticleFromEditor();
+      } finally {
+        saveCenter.disabled = !isCenterArticleId(currentDocumentId);
+      }
+    });
+    saveItem.append(saveCenter);
+    steps.append(openItem, publishItem, saveItem);
+    folderSteps.append(folderTitle, folderNote, steps);
+    reviewDialog.querySelector("[data-review-ready-note]").before(folderSteps);
   }
 
   const updateReviewUI = (health = healthReportMemo?.value) => {
@@ -2368,10 +2410,17 @@ import {
         if (label) label.textContent = profileRecord ? supportProfileLabel(profileRecord.confidence) : "";
         if (confidenceSelect && profileRecord) confidenceSelect.value = profileRecord.confidence;
       }
+      const folderSteps = reviewDialog.querySelector("[data-review-folder-steps]");
+      const healthClear = health?.summary?.review_readiness?.gate === "clear";
+      if (folderSteps) folderSteps.hidden = !healthClear;
+      const saveCenter = reviewDialog.querySelector("[data-review-save-center]");
+      if (saveCenter) saveCenter.disabled = !isCenterArticleId(currentDocumentId);
       if (publishableRow) {
         const centerArticle = isCenterArticleId(currentDocumentId);
         const allowed = !profileRecord || profileAllowsPublish(profileRecord.profile, profileRecord.confidence);
         publishableRow.hidden = !centerArticle;
+        const publishHint = reviewDialog.querySelector("[data-review-publish-hint]");
+        if (publishHint) publishHint.hidden = centerArticle;
         const input = publishableRow.querySelector("[data-review-publishable-input]");
         if (input) {
           input.checked = centerArticle && allowed && notedPublishable(currentDocumentId) === true;
@@ -2982,9 +3031,12 @@ import {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "quiet-button";
+      const label = article.title || article.id;
+      const fromInbox = article.metadata?.inbox_source?.file;
       button.textContent = article.needsConfirm
-        ? `${article.title || article.id} (folder differs)`
-        : (article.title || article.id);
+        ? `${label} (folder differs)`
+        : (fromInbox ? `${label} · Inbox` : label);
+      if (fromInbox) button.dataset.inboxArticle = article.id;
       button.addEventListener("click", () => { void acceptPendingCenterArticle(article.id); });
       centerArticlesList.append(button);
     }

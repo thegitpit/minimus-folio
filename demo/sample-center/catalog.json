@@ -37,6 +37,12 @@
       "path": "/review-a-draft",
       "category": "Writing",
       "updated": "2026-12-08T00:00:00.000Z"
+    },
+    {
+      "id": "folio-share-a-draft",
+      "path": "/share-a-draft",
+      "category": "Writing",
+      "updated": "2026-12-11T00:00:00.000Z"
     }
   ],
   "helpUrl": "https://github.com/thegitpit/minimus-folio/issues",

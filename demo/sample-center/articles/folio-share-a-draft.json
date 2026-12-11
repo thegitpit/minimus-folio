@@ -1,0 +1,108 @@
+{
+  "schema_version": "minimus-folio-local-review.v1",
+  "article": {
+    "local_document_id": "folio-share-a-draft",
+    "entry_mode": "folio-share-a-draft",
+    "title": "Share a draft between two people",
+    "breadcrumb": "Minimus Folio › Help Center",
+    "kicker": "Help Center",
+    "meta": "Draft"
+  },
+  "document": {
+    "format": "tiptap-json",
+    "editor_version": "3.35.1",
+    "value": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "One center folder is the draft two people can open. Start in Writer, or drop a Markdown file in the inbox."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "open-the-article"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Open the article"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "In Writer, choose Open center folder. An article that came from the inbox is labeled Inbox. Opening it shows the document, the section patterns, the images, the Started by note, and Article Health."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2,
+            "stableAnchor": "mark-it-ready"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Mark it ready"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "When Article Health is clear, Review names Open center folder, Publishable for the public site, and Save center article. Ready for review records that a person has looked. Publish still uses the publisher, and it stays off until the article is marked publishable."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "review": {
+    "status": "draft",
+    "blockers": [],
+    "warnings": []
+  },
+  "publishable": false,
+  "notes": {
+    "comments": [],
+    "activity": [
+      {
+        "id": "activity-started-by",
+        "kind": "decision",
+        "title": "Started by",
+        "body": "Inbox · share-a-draft.md",
+        "createdAt": "2026-12-11T16:00:00.000Z"
+      }
+    ]
+  },
+  "checks": {
+    "schema_version": "minimus-folio-local-review-checks.v1",
+    "article": {
+      "local_document_id": "folio-share-a-draft",
+      "title": "Share a draft between two people"
+    },
+    "validation": {
+      "status": "valid",
+      "reason": null,
+      "valid_instance_count": 0,
+      "instance_count": 0
+    },
+    "pattern_instances": [],
+    "stale_pattern_warnings": [],
+    "blocks_added": [],
+    "source_blocks_preserved": []
+  }
+}

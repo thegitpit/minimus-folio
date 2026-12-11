@@ -2420,6 +2420,7 @@ test("Center theme form: save writes theme.json and drops a bad color, a missing
       text: "#111111",
       link: "#222222",
       font: "comic",
+      layout: "canvas",
       logo: "not-a-hash",
       css: "body{color:red}",
     }));
@@ -2427,6 +2428,8 @@ test("Center theme form: save writes theme.json and drops a bad color, a missing
     const read = await readCenterTheme(filesystem);
     assert.equal(read.values.background, "red");
     assert.equal(read.values.font, "serif");
+    assert.equal(read.values.layout, "stack");
+    assert.match(read.notes.join(" "), /Layout stayed stack/);
     assert.match(read.notes.join(" "), /Background is not a six-digit hex color/);
     assert.match(read.notes.join(" "), /Other theme settings are left out/);
     const saved = await saveCenterTheme({
@@ -2436,6 +2439,7 @@ test("Center theme form: save writes theme.json and drops a bad color, a missing
       link: "#222222",
       font: "sans",
       logo: hash.toUpperCase(),
+      layout: "sidebar",
     });
     assert.equal(saved.ok, true);
     assert.equal(saved.wrote, true);
@@ -2447,6 +2451,7 @@ test("Center theme form: save writes theme.json and drops a bad color, a missing
       text: "#111111",
       link: "#222222",
       font: "sans",
+      layout: "sidebar",
       logo: hash,
     });
     const cleared = await saveCenterTheme({
@@ -2458,6 +2463,7 @@ test("Center theme form: save writes theme.json and drops a bad color, a missing
       logo: "a".repeat(64),
     });
     assert.equal(cleared.theme.background, "#f2ead3");
+    assert.equal(cleared.theme.layout, "stack");
     assert.equal(cleared.theme.logo, "");
     assert.match(cleared.notes.join(" "), /Background was not a six-digit hex color/);
     assert.match(cleared.notes.join(" "), /Logo was left empty because that image is not in this folder/);
@@ -2473,8 +2479,10 @@ test("Center theme form: save writes theme.json and drops a bad color, a missing
     assert.equal(readOnly.wrote, false);
     assert.match(readOnly.error, /read-only/);
     assert.equal(JSON.parse(new TextDecoder().decode(readOnly.bytes)).logo, hash);
-    const compiled = compileCenterTheme({ background: "#abcdef", text: "#111111", link: "#222222", font: "serif", logo: "", imageHashes: [] });
+    const compiled = compileCenterTheme({ background: "#abcdef", text: "#111111", link: "#222222", font: "serif", layout: "canvas", logo: "", imageHashes: [] });
     assert.equal(compiled.theme.logo, "");
+    assert.equal(compiled.theme.layout, "stack");
+    assert.match(compiled.notes.join(" "), /Layout stayed stack/);
   });
 });
 
@@ -2540,6 +2548,7 @@ test("Browser center theme: Published page saves colors, type, and a logo hash",
   await expect(themeSection.locator("[data-center-theme-status]")).toContainText("Other theme settings are left out");
   await themeSection.locator("[data-center-theme-background]").fill("#abcdef");
   await themeSection.locator("[data-center-theme-font]").selectOption("sans");
+  await themeSection.locator("[data-center-theme-layout]").selectOption("sidebar");
   await themeSection.locator("[data-center-theme-logo]").fill(hash);
   await themeSection.getByRole("button", { name: "Save theme", exact: true }).click();
   await expect(page.locator("[data-toast]")).toHaveText("Saved theme.json to the Test center folder.");
@@ -2559,6 +2568,7 @@ test("Browser center theme: Published page saves colors, type, and a logo hash",
     text: "#111111",
     link: "#222222",
     font: "sans",
+    layout: "sidebar",
     logo: hash,
   });
   await themeSection.locator("[data-center-theme-logo]").fill("not-a-hash");
@@ -4094,10 +4104,12 @@ test("A theme file sets colors, type, and a logo, and a bad color stays at the b
     const plain = runPublishCenter(center, out);
     assert.equal(plain.theme.source, "default");
     assert.equal(plain.theme.font, "serif");
+    assert.equal(plain.theme.layout, "stack");
     assert.equal(plain.theme.logo, false);
     const plainHome = await readFile(join(out, "index.html"), "utf8");
     assert.match(plainHome, /--folio-background: #f2ead3/);
     assert.match(plainHome, /Georgia/);
+    assert.match(plainHome, /class="layout-stack"/);
     assert.doesNotMatch(plainHome, /class="site-logo"/);
 
     await writeFile(join(center, "theme.json"), JSON.stringify({
@@ -4132,6 +4144,47 @@ test("A theme file sets colors, type, and a logo, and a bad color stays at the b
     const restored = await readFile(join(out, "index.html"), "utf8");
     assert.match(restored, /--folio-background: #f2ead3/);
     assert.doesNotMatch(restored, /class="site-logo"/);
+
+    await writeFile(join(center, "theme.json"), JSON.stringify({
+      layout: "sidebar",
+      background: "#112233",
+      text: "#abcdef",
+      link: "#2f6567",
+      font: "serif",
+    }));
+    const sidebar = runPublishCenter(center, out);
+    assert.equal(sidebar.theme.layout, "sidebar");
+    const sideHome = await readFile(join(out, "index.html"), "utf8");
+    const sideArticle = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    assert.match(sideHome, /class="layout-sidebar"/);
+    assert.match(sideHome, /grid-template-columns: 12rem minmax\(0, 40rem\)/);
+    assert.match(sideHome, /aria-label="Categories"/);
+    assert.match(sideArticle, /Send a reset link\./);
+    assert.match(sideArticle, /class="layout-sidebar"/);
+    const layoutBrowser = await chromium.launch({ headless: true });
+    try {
+      const layoutPage = await layoutBrowser.newPage({ viewport: { width: 1100, height: 800 } });
+      await layoutPage.setContent(sideHome.replace(/<script\b[^>]*>[\s\S]*?<\/script>/u, ""));
+      const beside = async () => {
+        const nav = await layoutPage.locator("nav").boundingBox();
+        const article = await layoutPage.locator("main").boundingBox();
+        assert.ok(nav && article);
+        assert.ok(nav.x + nav.width <= article.x + 1);
+        assert.ok(article.y < nav.y + nav.height);
+      };
+      await beside();
+      await layoutPage.setViewportSize({ width: 400, height: 800 });
+      const nav = await layoutPage.locator("nav").boundingBox();
+      const article = await layoutPage.locator("main").boundingBox();
+      assert.ok(nav && article);
+      assert.ok(article.y >= nav.y + nav.height - 1);
+    } finally {
+      await layoutBrowser.close();
+    }
+    await writeFile(join(center, "theme.json"), JSON.stringify({ layout: "canvas" }));
+    const namedOnly = runPublishCenter(center, out);
+    assert.equal(namedOnly.theme.layout, "stack");
+    assert.match(await readFile(join(out, "index.html"), "utf8"), /class="layout-stack"/);
   });
 });
 

@@ -566,6 +566,7 @@ const DEFAULT_THEME = Object.freeze({
   text: "#323631",
   link: "#2f6567",
   font: "serif",
+  layout: "stack",
   logo: "",
 });
 
@@ -595,6 +596,7 @@ const readTheme = async (centerRoot) => {
     text: themeColor(raw.text, DEFAULT_THEME.text),
     link: themeColor(raw.link, DEFAULT_THEME.link),
     font: raw.font === "sans" || raw.font === "serif" ? raw.font : DEFAULT_THEME.font,
+    layout: raw.layout === "sidebar" ? "sidebar" : "stack",
     logo: typeof raw.logo === "string" && (raw.logo.trim() === "" || IMAGE_HASH.test(raw.logo.trim()))
       ? raw.logo.trim()
       : "",
@@ -741,6 +743,7 @@ const renderPage = ({
   const logo = logoFile
     ? `<img class="site-logo" src="${escapeHTML(siteRelative(pageFile, logoFile))}" alt="">`
     : "";
+  const layout = theme.layout === "sidebar" ? "sidebar" : "stack";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -751,7 +754,9 @@ const renderPage = ({
 <style>
   :root { --folio-background: ${theme.background}; --folio-text: ${theme.text}; --folio-link: ${theme.link}; --folio-font: ${themeFont(theme.font)}; }
   body { margin: 0; background: var(--folio-background); color: var(--folio-text); font: 1.05rem/1.5 var(--folio-font); }
-  header, main { max-width: 40rem; margin: 0 auto; padding: 1.25rem 1.5rem; }
+  header, .site-columns { max-width: 40rem; margin: 0 auto; padding: 0 1.5rem; }
+  header { padding-top: 1.25rem; }
+  .site-columns { padding-bottom: 1.25rem; }
   a { color: var(--folio-link); }
   nav { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0.75rem 0; }
   form { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .5rem; margin: .75rem 0 0; }
@@ -773,27 +778,37 @@ const renderPage = ({
   [data-center-search-results] span { display: block; font-size: .85rem; }
   [data-center-search-results] p { margin: .2rem 0 0; font-size: .95rem; }
   [data-center-search-status] { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  body.layout-sidebar header, body.layout-sidebar .site-columns { max-width: 56rem; }
+  body.layout-sidebar .site-columns { display: grid; grid-template-columns: 12rem minmax(0, 40rem); column-gap: 1.5rem; align-items: start; }
+  body.layout-sidebar .site-columns > nav { flex-direction: column; align-items: flex-start; gap: .35rem; margin: .75rem 0 0; }
+  @media (max-width: 720px) {
+    body.layout-sidebar header, body.layout-sidebar .site-columns { max-width: 40rem; }
+    body.layout-sidebar .site-columns { display: block; }
+    body.layout-sidebar .site-columns > nav { flex-direction: row; }
+  }
 </style>
 </head>
-<body>
+<body class="layout-${layout}">
 <header>
   <div class="site-heading">
     <a class="site-name" href="${escapeHTML(homeHref)}">${logo}<span>${escapeHTML(siteTitle)}</span></a>
     ${helpHref ? `<a href="${escapeHTML(helpHref)}">Get help</a>` : ""}
   </div>
-  <nav aria-label="Categories">${categoryLinks}</nav>
-  <form role="search">
-    <label>Search <input type="search" data-center-search></label>
-    <button type="submit">Search</button>
-  </form>
-  <div data-center-search-status role="status"></div>
-  <p data-center-search-empty hidden>${NO_MATCH_MESSAGE}</p>
-  <ul data-center-search-results aria-label="Search results" role="list"></ul>
 </header>
-<main>
+<div class="site-columns">
+  <nav aria-label="Categories">${categoryLinks}</nav>
+  <main>
+    <form role="search">
+      <label>Search <input type="search" data-center-search></label>
+      <button type="submit">Search</button>
+    </form>
+    <div data-center-search-status role="status"></div>
+    <p data-center-search-empty hidden>${NO_MATCH_MESSAGE}</p>
+    <ul data-center-search-results aria-label="Search results" role="list"></ul>
 ${renderBreadcrumbs(crumbs)}
 ${main}
-</main>
+  </main>
+</div>
 <script src="${escapeHTML(searchSrc)}"></script>
 </body>
 </html>
@@ -1368,6 +1383,7 @@ export const publishCenter = async ({
     theme: {
       source: theme.source,
       font: theme.font,
+      layout: theme.layout === "sidebar" ? "sidebar" : "stack",
       logo: Boolean(logoFile),
       ...(theme.ignored ? { ignored: theme.ignored } : {}),
     },

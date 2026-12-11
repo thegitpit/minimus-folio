@@ -36,7 +36,7 @@ export const guides = [
       ],
       [
         "What if the preview is stale?",
-        "Return to Write to change the wording. Open Preview again after editing. Use Refresh preview if needed. Preview stays in this browser. For a public site, save the article to a center folder and run the local publisher. The portable demo includes a sample-center folder and publishing instructions in README.txt. The published site has categories, breadcrumbs, and search by keyword or question. Open Choose an article, open the center folder, and use Published page to save theme.json. It sets hex colors, a serif or sans font, and a logo from the center images. Republish to see it. Without that file, the page stays cream with Georgia type.",
+        "Return to Write to change the wording. Open Preview again after editing. Use Refresh preview if needed. Preview stays in this browser. For a public site, save the article to a center folder and run the local publisher. The portable demo includes a sample-center folder and publishing instructions in README.txt. The published site has categories, breadcrumbs, and search by keyword or question. Open Choose an article, open the center folder, and use Published page to save theme.json. It sets hex colors, a serif or sans font, a stack or sidebar layout, and a logo from the center images. Sidebar places the category links beside the article. Republish to see it. Without that file, the page stays a cream stack with Georgia type.",
       ],
     ],
   },

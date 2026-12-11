@@ -43,7 +43,7 @@ The editor opens **Create and save your first draft**. Change the opening paragr
 
 ![Revision compare in Edits in place shows the original and edited opening paragraph](docs/revision-compare.png)
 
-**Choose an article** opens **My drafts** first. **New blank draft** and **Duplicate current** keep extra copies in this browser. The library keeps the 50 newest and names any older draft it removes. The open draft stays. **Import draft (.json, .md)** reads Minimus Folio JSON, Tiptap JSON, Markdown (`.md` or `.markdown`), or Storyblok JSON. Files larger than 2 MB are refused. A Minimus Folio JSON file can replace the starter or My drafts entry it was saved from, after you confirm. Comments and decision notes in that JSON come back with the draft. Markdown, Storyblok JSON, Tiptap JSON, and any other file open as a new draft in My drafts.
+**Choose an article** opens **My drafts** first. **New blank draft**, **New support draft**, and **Duplicate current** keep extra copies in this browser. A support draft starts with Issue, Environment, Resolution, and Cause. It can be marked publishable only when its confidence is Validated. The library keeps the 50 newest and names any older draft it removes. The open draft stays. **Import draft (.json, .md)** reads Minimus Folio JSON, Tiptap JSON, Markdown (`.md` or `.markdown`), or Storyblok JSON. Files larger than 2 MB are refused. A Minimus Folio JSON file can replace the starter or My drafts entry it was saved from, after you confirm. Comments and decision notes in that JSON come back with the draft. Markdown, Storyblok JSON, Tiptap JSON, and any other file open as a new draft in My drafts.
 
 **Templates and starters** keeps a separate draft for each of these:
 
@@ -149,7 +149,7 @@ Approval covers the public article's title, document, image references, path, an
 
 Run the workflow commands from the source checkout with Node.js 24+ and [the dependencies installed](#build-from-source). The portable archive includes the standalone publisher. The intake, review queue, watcher, and generators run from the source checkout.
 
-Use a folder with a Folio `catalog.json`, such as a copy of the sample center or a new catalog with `{"version":1,"articles":[]}`. Create an inbox beside it and put Markdown in that folder, including subfolders, such as `getting-started.md` or `setup/index.md`. A title in YAML front matter is kept. `index.md` and `README.md` inside a folder take that folder's path. Hidden folders and `node_modules` are skipped. Use standalone Markdown image lines for PNG, JPEG, GIF, or WebP files. The image path is relative to the Markdown file and must stay inside the inbox.
+Use a folder with a Folio `catalog.json`, such as a copy of the sample center or a new catalog with `{"version":1,"articles":[]}`. Create an inbox beside it and put Markdown in that folder, including subfolders, such as `getting-started.md` or `setup/index.md`. A saved Zendesk article (`.html` with an article body), a Word file (`.docx`), or a solved ticket (`.txt` with Issue and Resolution headings) can sit in that inbox too. A title in YAML front matter is kept. `index.md` and `README.md` inside a folder take that folder's path. Hidden folders and `node_modules` are skipped. Use standalone Markdown image lines for PNG, JPEG, GIF, or WebP files. The image path is relative to the file and must stay inside the inbox. A picture addressed with http or https is left out.
 
 Save a `folio-local.json` file beside the folders.
 

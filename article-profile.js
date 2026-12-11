@@ -1,0 +1,55 @@
+export const PRODUCT_PROFILE = "product";
+export const SUPPORT_PROFILE = "support";
+export const SUPPORT_CONFIDENCE = Object.freeze([
+  ["work-in-progress", "Work in progress"],
+  ["not-validated", "Not validated"],
+  ["validated", "Validated"],
+  ["archived", "Archived"],
+]);
+const CONFIDENCE_IDS = new Set(SUPPORT_CONFIDENCE.map(([id]) => id));
+const PARTS = ["Issue", "Environment", "Resolution", "Cause"];
+
+export const confidenceLabel = (id) => SUPPORT_CONFIDENCE.find(([value]) => value === id)?.[1] || "Work in progress";
+
+export const normalizeProfile = (value) => (value === SUPPORT_PROFILE ? SUPPORT_PROFILE : PRODUCT_PROFILE);
+
+export const normalizeConfidence = (value) => (CONFIDENCE_IDS.has(value) ? value : "work-in-progress");
+
+export const profileAllowsPublish = (profile, confidence) => (
+  normalizeProfile(profile) !== SUPPORT_PROFILE || normalizeConfidence(confidence) === "validated"
+);
+
+export const supportProfileLabel = (confidence) => `Support profile · ${confidenceLabel(confidence)}`;
+
+const text = (value) => ({ type: "text", text: value });
+
+export const supportDocument = (sections = {}) => ({
+  type: "doc",
+  content: PARTS.flatMap((part) => {
+    const body = String(sections[part.toLowerCase()] || "").trim();
+    return [
+      { type: "heading", attrs: { level: 2 }, content: [text(part)] },
+      { type: "paragraph", content: body ? [text(body)] : [] },
+    ];
+  }),
+});
+
+export const sectionBody = (document, part) => {
+  const content = Array.isArray(document?.content) ? document.content : [];
+  const start = content.findIndex((node) => node?.type === "heading" && node.content?.map((item) => item.text || "").join("").trim().toLowerCase() === part.toLowerCase());
+  if (start < 0) return "";
+  const chunks = [];
+  for (let index = start + 1; index < content.length; index += 1) {
+    const node = content[index];
+    if (node?.type === "heading") break;
+    const value = (node?.content || []).map((item) => item.text || "").join("").trim();
+    if (value) chunks.push(value);
+  }
+  return chunks.join(" ").replace(/\s+/gu, " ").trim();
+};
+
+export const profileFields = (profile, confidence) => {
+  if (profile !== SUPPORT_PROFILE && profile !== PRODUCT_PROFILE) return {};
+  if (profile === PRODUCT_PROFILE) return { profile: PRODUCT_PROFILE };
+  return { profile: SUPPORT_PROFILE, confidence: normalizeConfidence(confidence) };
+};

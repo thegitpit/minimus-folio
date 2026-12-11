@@ -1,6 +1,7 @@
 import { guides, guideHTML, earlierRevision, related, catalog, SAMPLE_COMPARISON_ORIGIN } from "./guides.js";
 import { createDraftSummary, writeDraftSummary, removeDraftSummary, readDraftSummary, TEMPLATE_DOCUMENT_IDS } from "./draft-summary.js";
 import { compileArticleHealth, linkAuthorityForDocument } from "./article-health.js";
+import { profileAllowsPublish, supportDocument, supportProfileLabel, SUPPORT_CONFIDENCE, SUPPORT_PROFILE } from "./article-profile.js";
 import { createAssetUI } from "./ui/asset-ui.js";
 import { createReviewDrawers } from "./ui/review-drawers.js";
 import { ARTICLE_HEALTH_LINK_AUTHORITY } from "./article-health-link-authority.js";
@@ -128,6 +129,29 @@ import {
   }
   const storageKey = (documentId) => demoStorageKey(documentId, "html");
   const workflowStorageKey = (documentId) => demoStorageKey(documentId, "workflow");
+  const profileStorageKey = (documentId) => demoStorageKey(documentId, "profile");
+  const readArticleProfile = (id) => {
+    try {
+      const raw = demoStorage?.getItem(profileStorageKey(id));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed?.profile !== SUPPORT_PROFILE) return null;
+      return { profile: SUPPORT_PROFILE, confidence: parsed.confidence || "work-in-progress" };
+    } catch {
+      return null;
+    }
+  };
+  const storeArticleProfile = (id, record) => {
+    if (!demoStorage || !id) return;
+    if (!record || record.profile !== SUPPORT_PROFILE) {
+      demoStorage.removeItem(profileStorageKey(id));
+      return;
+    }
+    demoStorage.setItem(profileStorageKey(id), JSON.stringify({
+      profile: SUPPORT_PROFILE,
+      confidence: record.confidence || "work-in-progress",
+    }));
+  };
   const writerStorageKey = (documentId) => demoStorageKey(documentId, "tiptap-v1");
   const titleStorageKey = (documentId) => demoStorageKey(documentId, "title");
   const revisionBaselineStorageKey = (documentId) => demoStorageKey(documentId, "revision-baseline");
@@ -1784,10 +1808,12 @@ import {
         sampleAuthority: ARTICLE_HEALTH_LINK_AUTHORITY,
       });
       const authorityKey = `${linkAuthority.kind}\n${(linkAuthority.navigable_routes || []).join("\n")}\n${(linkAuthority.routes || []).join("\n")}`;
-      const key = `${packageKey}\n${JSON.stringify(signals)}\n${authorityKey}`;
+      const articleProfile = readArticleProfile(currentDocumentId);
+      const key = `${packageKey}\n${JSON.stringify(signals)}\n${authorityKey}\n${articleProfile?.profile || ""}\n${articleProfile?.confidence || ""}`;
       if (healthReportMemo?.key !== key) healthReportMemo = { key, value: compileArticleHealth({
         articlePackage: healthPackageMemo.value, ...signals, linkAuthority,
         assetIndex: Object.fromEntries(assets.map((asset) => [asset.id, asset])),
+        profile: articleProfile?.profile || null,
       }) };
       drawer.dataset.healthCompiles = String(healthCompileCount);
       drawer.dataset.healthMemoHits = String(healthMemoHits);
@@ -2212,6 +2238,10 @@ import {
     getAssetCatalog: () => assetCatalog,
     getOpenCommentCount: () => openCommentCount(),
     getWorkflow: () => workflow,
+    getArticleProfile: () => {
+      const record = readArticleProfile(currentDocumentId);
+      return record ? { label: supportProfileLabel(record.confidence) } : null;
+    },
     getPreviewBuildState: () => previewBuildState(),
     isHealthReportDirty: () => healthReportDirty,
     clipboardWrite: (text) => clipboardWrite(text),
@@ -2252,13 +2282,38 @@ import {
     );
     const markCenterPublishable = (checked) => {
       if (!isCenterArticleId(currentDocumentId)) return;
-      notePublishable(currentDocumentId, checked === true);
+      const record = readArticleProfile(currentDocumentId);
+      const allowed = !record || profileAllowsPublish(record.profile, record.confidence);
+      notePublishable(currentDocumentId, checked === true && allowed);
       updateReviewUI();
     };
     publishableInput.addEventListener("change", () => {
       markCenterPublishable(publishableInput.checked);
     });
     reviewDialog.querySelector("[data-review-ready-note]").before(publishableRow);
+    const profileRow = document.createElement("p");
+    profileRow.className = "review-dialog__ready-note";
+    profileRow.dataset.articleProfile = "";
+    profileRow.hidden = true;
+    const profileLabel = document.createElement("span");
+    profileLabel.dataset.articleProfileLabel = "";
+    const confidence = document.createElement("select");
+    confidence.dataset.articleProfileConfidence = "";
+    for (const [id, label] of SUPPORT_CONFIDENCE) {
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = label;
+      confidence.append(option);
+    }
+    confidence.addEventListener("change", () => {
+      const current = readArticleProfile(currentDocumentId);
+      if (!current) return;
+      storeArticleProfile(currentDocumentId, { profile: SUPPORT_PROFILE, confidence: confidence.value });
+      if (!profileAllowsPublish(SUPPORT_PROFILE, confidence.value)) notePublishable(currentDocumentId, false);
+      updateReviewUI();
+    });
+    profileRow.append(profileLabel, document.createTextNode(" "), confidence);
+    publishableRow.before(profileRow);
   }
 
   const updateReviewUI = (health = healthReportMemo?.value) => {
@@ -2302,11 +2357,24 @@ import {
       markReady.disabled = alreadyReady;
       markReady.dataset.status = alreadyReady ? "ready" : "draft";
       const publishableRow = reviewDialog.querySelector("[data-review-publishable]");
+      const profileRecord = readArticleProfile(currentDocumentId);
+      const profileRow = reviewDialog.querySelector("[data-article-profile]");
+      if (profileRow) {
+        profileRow.hidden = !profileRecord;
+        const label = profileRow.querySelector("[data-article-profile-label]");
+        const confidenceSelect = profileRow.querySelector("[data-article-profile-confidence]");
+        if (label) label.textContent = profileRecord ? supportProfileLabel(profileRecord.confidence) : "";
+        if (confidenceSelect && profileRecord) confidenceSelect.value = profileRecord.confidence;
+      }
       if (publishableRow) {
         const centerArticle = isCenterArticleId(currentDocumentId);
+        const allowed = !profileRecord || profileAllowsPublish(profileRecord.profile, profileRecord.confidence);
         publishableRow.hidden = !centerArticle;
         const input = publishableRow.querySelector("[data-review-publishable-input]");
-        if (input) input.checked = centerArticle && notedPublishable(currentDocumentId) === true;
+        if (input) {
+          input.checked = centerArticle && allowed && notedPublishable(currentDocumentId) === true;
+          input.disabled = !allowed;
+        }
       }
     }
   };
@@ -2486,11 +2554,12 @@ import {
     return dropped;
   };
 
-  const createNewCustomDraft = async ({ title = "", documentJSON = null, announce = true } = {}) => {
+  const createNewCustomDraft = async ({ title = "", documentJSON = null, announce = true, profile = null } = {}) => {
     const entry = createCustomDraftEntry(readDraftLibrary(draftSummaryStorage), { title });
     registerCustomDraftConfig(entry);
     const dropped = storeCustomDraft(entry);
     await switchDocument(entry.id, { hydrateWriter: true, forceFreshState: true });
+    if (profile?.profile === SUPPORT_PROFILE) storeArticleProfile(entry.id, profile);
     if (title) {
       currentTitle = entry.title;
       writerTitle.textContent = currentTitle;
@@ -2526,6 +2595,7 @@ import {
       title: copyTitle,
       documentJSON: source.document,
       announce: false,
+      profile: readArticleProfile(sourceId),
     });
     showToast(`Duplicated "${baseTitle}" into a new draft.${draftLimitNotice(dropped)}`);
   };
@@ -2535,6 +2605,7 @@ import {
     const label = articleConfigs[id]?.title || "Untitled article";
     if (!window.confirm(`Delete saved draft "${label}" from this browser?`)) return;
     deleteCustomDraftEntry(draftSummaryStorage, demoStorage, id);
+    demoStorage?.removeItem(profileStorageKey(id));
     delete articleConfigs[id];
     documentStates.delete(id);
     savedTimes.delete(id);
@@ -2865,6 +2936,10 @@ import {
       updateArticleChrome(article.id, currentTitle);
     }
     if (article.document) mountWriter(await hydrateLocalWriterDocument(article.document));
+    storeArticleProfile(article.id, article.metadata?.profile === SUPPORT_PROFILE ? {
+      profile: SUPPORT_PROFILE,
+      confidence: article.metadata.confidence,
+    } : null);
     if (article.notes) {
       workflow = normalizeWorkflow(browserWorkflowFromReviewImport({ reviewNotes: article.notes }, workflow));
       commentCounter = workflow.comments.reduce((highest, comment) => {
@@ -3074,6 +3149,8 @@ import {
         images,
         publishable,
         now: new Date().toISOString(),
+        profile: readArticleProfile(id)?.profile,
+        confidence: readArticleProfile(id)?.confidence,
       },
     };
   };
@@ -3151,6 +3228,8 @@ import {
         notes: hasNotes ? notes : undefined,
         images,
         now: new Date().toISOString(),
+        profile: readArticleProfile(scratchId)?.profile,
+        confidence: readArticleProfile(scratchId)?.confidence,
       });
     } catch {
       showImportError("This draft was not added to the center.");
@@ -4327,6 +4406,13 @@ import {
     }
     if (action === "create-from-scratch") switchDocument("scratch");
     if (action === "new-custom-draft") void createNewCustomDraft();
+    if (action === "new-support-draft") {
+      void createNewCustomDraft({
+        title: "Support article",
+        documentJSON: supportDocument(),
+        profile: { profile: SUPPORT_PROFILE, confidence: "work-in-progress" },
+      });
+    }
     if (action === "duplicate-current-draft") void duplicateDraft(currentDocumentId);
     if (action === "undo") undo();
     if (action === "redo") redo();

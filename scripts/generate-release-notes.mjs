@@ -10,9 +10,16 @@ import { replaceCenterInput } from "./publish-center.mjs";
 
 const VERSION = /^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/u;
 const RECEIPT = /^<!-- minimus-folio-release-notes\.v1 version=([0-9A-Za-z.+-]+) sha256=([a-f0-9]{64}) -->\n/u;
-
-export const releaseNoteVersion = (text) => RECEIPT.exec(String(text ?? ""))?.[1] || "";
 const digest = (text) => createHash("sha256").update(text).digest("hex");
+
+// The version a generated release note names, and whether its body is still
+// exactly what the release command wrote.
+export const releaseNoteReceipt = (text) => {
+  const value = String(text ?? "");
+  const receipt = RECEIPT.exec(value);
+  if (!receipt) return null;
+  return { version: receipt[1], intact: receipt[2] === digest(value.slice(receipt[0].length)) };
+};
 
 const plainText = (value, field) => {
   const text = typeof value === "string" ? value.replace(/\s+/gu, " ").trim() : "";

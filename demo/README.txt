@@ -69,7 +69,8 @@ For a site served at a subpath, add --base /help/ with your actual URL prefix.
 If that prefix repeats the start of an article path, the report's baseWarnings
 list says so and the page address stays as published. The HTML language follows
 locale in catalog.json. Each page has a short description and a canonical link.
-The output also includes sitemap.xml and robots.txt. Pages still do not load
+Set siteOrigin in catalog.json, such as https://help.example.com, to add
+sitemap.xml with full addresses (and robots.txt at base /). Pages still do not load
 analytics or chat. A support article stays off the site while its confidence
 is work in progress.
 Use categories and breadcrumbs to browse, or search by keyword or question.

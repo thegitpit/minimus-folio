@@ -84,7 +84,10 @@ const profileFrom = (value) => {
   return PRODUCT_PROFILE;
 };
 
+// A file that names neither a profile nor a job returns no profile, so the
+// profile a writer chose in Writer stays on a re-imported article.
 export const intakeIdentity = (profileValue = "", jobValue = "") => {
+  if (!String(profileValue || "").trim() && !String(jobValue || "").trim()) return { profile: "", job: "" };
   const job = jobFrom(jobValue) || jobFrom(profileValue);
   const profile = profileFrom(profileValue || job);
   return profile === SUPPORT_PROFILE

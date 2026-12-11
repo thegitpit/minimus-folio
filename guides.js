@@ -32,7 +32,7 @@ export const guides = [
       ],
       [
         "What will readers see?",
-        "Choose Preview. Check that the warning sits beside the instruction it explains. Switch between Desktop and Narrow to check line breaks and image placement. Follow the reading links at the end of this guide in Preview. A published page uses the catalog language, a short description, and a canonical link. The site includes a sitemap and robots.txt, and it still does not load analytics or chat.",
+        "Choose Preview. Check that the warning sits beside the instruction it explains. Switch between Desktop and Narrow to check line breaks and image placement. Follow the reading links at the end of this guide in Preview. A published page uses the catalog language, a short description, and a canonical link. With a site origin in the catalog, the site includes a sitemap. It still does not load analytics or chat.",
       ],
       [
         "What if the preview is stale?",

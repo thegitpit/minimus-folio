@@ -6216,7 +6216,7 @@ Cash records money when it moves.
   }
 });
 
-test("Publish copies locale, description, canonical, sitemap, and robots, and warns when the base repeats a path", async () => {
+test("Publish copies locale, description, and canonical, and warns when the base repeats a path", async () => {
   await withPublishDirs(async (center, out) => {
     await writeFile(join(center, "articles", "cash.json"), publishReviewJSON({
       id: "cash",
@@ -6235,8 +6235,6 @@ test("Publish copies locale, description, canonical, sitemap, and robots, and wa
     const article = await readFile(join(out, "help/cash/index.html"), "utf8");
     const home = await readFile(join(out, "index.html"), "utf8");
     const category = await readFile(join(out, "categories/forecast/index.html"), "utf8");
-    const sitemap = await readFile(join(out, "sitemap.xml"), "utf8");
-    const robots = await readFile(join(out, "robots.txt"), "utf8");
     assert.deepEqual(report.baseWarnings, []);
     assert.match(article, /<html lang="fr">/);
     assert.match(article, /<meta name="description" content="Cash records money when it moves\.">/);
@@ -6248,9 +6246,9 @@ test("Publish copies locale, description, canonical, sitemap, and robots, and wa
     assert.match(home, /<meta name="description" content="Forecast help for a small team\.">/);
     assert.match(home, /<link rel="canonical" href="\/docs\/">/);
     assert.match(category, /<meta name="description" content="How a forecast is organized\.">/);
-    assert.match(sitemap, /<loc>\/docs\/help\/cash<\/loc>/);
-    assert.match(sitemap, /<loc>\/docs\/categories\/forecast<\/loc>/);
-    assert.equal(robots, "User-agent: *\nAllow: /\n\nSitemap: /docs/sitemap.xml\n");
+    // Without siteOrigin there is no full address, so no sitemap or robots.txt.
+    assert.equal(await readFile(join(out, "sitemap.xml"), "utf8").catch((error) => error.code), "ENOENT");
+    assert.equal(await readFile(join(out, "robots.txt"), "utf8").catch((error) => error.code), "ENOENT");
 
     const doubled = runPublishCenter(center, out, ["--base", "/help/"]);
     const rewritten = await readFile(join(out, "help/cash/index.html"), "utf8");
@@ -6405,5 +6403,123 @@ test("A shared release fact updates every named article and intake does not copy
     assert.equal(await readFile(join(center, "articles", "add-subscription.json"), "utf8"), beforeSubscription);
   } finally {
     await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("A siteOrigin gives full addresses to the canonical link, og:url, sitemap, and robots.txt", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writeFile(join(center, "articles", "cash.json"), publishReviewJSON({
+      id: "cash",
+      title: "Cash and accrual",
+      body: "Cash records money when it moves.",
+      publishable: true,
+    }));
+    const catalog = (siteOrigin) => JSON.stringify({
+      title: "Money Help",
+      siteOrigin,
+      articles: [centerRow("cash", "/help/cash", "Forecast")],
+    });
+    await writeFile(join(center, "catalog.json"), catalog("https://help.example.com/"));
+    runPublishCenter(center, out, ["--base", "/docs/"]);
+    const article = await readFile(join(out, "help/cash/index.html"), "utf8");
+    const sitemap = await readFile(join(out, "sitemap.xml"), "utf8");
+    assert.match(article, /<link rel="canonical" href="https:\/\/help\.example\.com\/docs\/help\/cash">/);
+    assert.match(article, /<meta property="og:url" content="https:\/\/help\.example\.com\/docs\/help\/cash">/);
+    assert.match(sitemap, /<loc>https:\/\/help\.example\.com\/docs\/<\/loc>/);
+    assert.match(sitemap, /<loc>https:\/\/help\.example\.com\/docs\/help\/cash<\/loc>/);
+    assert.match(sitemap, /<loc>https:\/\/help\.example\.com\/docs\/categories\/forecast<\/loc>/);
+    assert.doesNotMatch(sitemap, /<loc>\//);
+    // Crawlers only read robots.txt at the root of a host.
+    assert.equal(await readFile(join(out, "robots.txt"), "utf8").catch((error) => error.code), "ENOENT");
+
+    runPublishCenter(center, out);
+    assert.equal(
+      await readFile(join(out, "robots.txt"), "utf8"),
+      "User-agent: *\nAllow: /\n\nSitemap: https://help.example.com/sitemap.xml\n",
+    );
+
+    for (const bad of ["https://help.example.com/docs", "help.example.com", "ftp://help.example.com", "https://help.example.com/?a=1"]) {
+      await writeFile(join(center, "catalog.json"), catalog(bad));
+      const refused = spawnPublishCenter(center, out);
+      assert.equal(refused.status, 1, bad);
+      assert.match(refused.stderr, /siteOrigin must be a scheme and host only/, bad);
+    }
+  });
+});
+
+test("With approval required, an unfinished support article is left out and does not block the publish", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writePublishableResetArticle(center);
+    await writeFile(join(center, "articles", "funding-needed.json"), `${JSON.stringify({
+      schema_version: "minimus-folio-local-review.v1",
+      article: { title: "Funding needed", local_document_id: "funding-needed" },
+      document: {
+        format: "tiptap-json",
+        value: supportDocument({ issue: "The forecast asks for funding.", resolution: "Add cash in an earlier month." }),
+      },
+      profile: "support",
+      confidence: "work-in-progress",
+      publishable: true,
+    }, null, 2)}\n`);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset"),
+      centerRow("funding-needed", "/help/troubleshooting/funding-needed", "Limits"),
+    ]));
+    const approval = spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center, "--approve", "reset-password",
+    ], { encoding: "utf8" });
+    assert.equal(approval.status, 0, approval.stderr);
+    const report = runPublishCenter(center, out, ["--require-approval"]);
+    assert.deepEqual(report.blockers, []);
+    assert.deepEqual(report.published.map((item) => item.id), ["reset-password"]);
+    assert.deepEqual(report.skipped.map((item) => [item.id, item.reason]), [
+      ["funding-needed", "support confidence is not validated"],
+    ]);
+  });
+});
+
+test("Intake keeps the profile chosen in Writer when the file names none, and refuses an edited release note", async () => {
+  assert.deepEqual(intakeIdentity("", ""), { profile: "", job: "" });
+  const root = await mkdtemp(join(tmpdir(), "folio-intake-keeps-profile-"));
+  try {
+    const center = join(root, "center");
+    const inboxDir = join(root, "inbox");
+    const config = join(root, "config.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(inboxDir);
+    await writeFile(join(center, "catalog.json"), JSON.stringify({ version: 1, articles: [] }));
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site", category: "Money", pathPrefix: "/help" }));
+    const call = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], { encoding: "utf8" });
+    const file = join(inboxDir, "cash-and-accrual.md");
+    await writeFile(file, "# Cash and accrual\n\nCash records money when it moves.\n");
+    assert.equal(call("intake", config).status, 0);
+    const reviewPath = join(center, "articles", "inbox-cash-and-accrual.json");
+    const review = JSON.parse(await readFile(reviewPath, "utf8"));
+    assert.equal(review.profile, undefined);
+    review.profile = "reference";
+    await writeFile(reviewPath, `${JSON.stringify(review, null, 2)}\n`);
+
+    await writeFile(file, "# Cash and accrual\n\nCash records money when it moves. Accrual records it when it is earned.\n");
+    const updated = call("intake", config);
+    assert.equal(updated.status, 0, updated.stderr);
+    const after = JSON.parse(await readFile(reviewPath, "utf8"));
+    assert.equal(after.profile, "reference");
+    assert.match(JSON.stringify(after.document), /when it is earned/);
+
+    const source = join(root, "release-notes.json");
+    await writeFile(source, JSON.stringify({
+      version: "2.0.0",
+      summary: "A private test release.",
+      changes: ["The forecast saves faster."],
+      articles: [{ title: "Private release draft", profile: "product", summary: "A new draft." }],
+    }));
+    assert.equal(call("generate-release", config, source).status, 0);
+    const notePath = join(inboxDir, "folio-release-2.0.0.md");
+    await writeFile(notePath, `${await readFile(notePath, "utf8")}\nAn edit after generation.\n`);
+    const refused = JSON.parse(call("intake", config).stdout);
+    assert.deepEqual(refused.intake.issues.map((item) => item.file), ["folio-release-2.0.0.md"]);
+    assert.match(refused.intake.issues[0].reason, /edited after that/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

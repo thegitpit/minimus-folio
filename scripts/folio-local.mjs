@@ -10,7 +10,7 @@ import { parseImportedMarkdown } from "../draft-portability.js";
 import { readConfluenceZip, readDocx, readOpenApi, readSavedArticleHtml, readTicketText, readZendeskBackup, splitChangelog } from "./inbox-sources.mjs";
 import { inspectWriterLocalImageFile, writerLocalImageAssetId } from "../local-image-drop.js";
 import { compileRevisionComparison } from "../revision-compare.js";
-import { generateReleaseNotes, releaseNoteVersion } from "./generate-release-notes.mjs";
+import { generateReleaseNotes, releaseNoteReceipt } from "./generate-release-notes.mjs";
 import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
 import { watchLocalWorkflow } from "./watch-local.mjs";
 import {
@@ -401,8 +401,11 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
   for (const file of names) {
     try {
       const bytes = await readFile(join(inbox, file));
-      const releaseVersion = releaseNoteVersion(bytes.toString("utf8"));
-      if (releaseVersion && catalogOwnsReleaseNote(catalog, releaseVersion)) {
+      const release = releaseNoteReceipt(bytes.toString("utf8"));
+      if (release && catalogOwnsReleaseNote(catalog, release.version)) {
+        if (!release.intact) {
+          throw new Error(`The release command already created the ${release.version} note, and this file was edited after that. Make the change in the center article.`);
+        }
         articles.push({ file, status: "skipped", reason: "The release command already created this note." });
         continue;
       }
@@ -441,9 +444,11 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
         else delete next.job;
         return next;
       };
+      // Profile and job join the digest only when the file names them, so a
+      // receipt from before front matter was read still matches the same file.
+      const named = prepared.profile || prepared.job ? [prepared.profile || "", prepared.job || ""] : [];
       const input = digest(JSON.stringify([
-        bytes.toString("utf8"), document, Array.from(images.keys()), nextCategory, path,
-        prepared.profile || "", prepared.job || "",
+        bytes.toString("utf8"), document, Array.from(images.keys()), nextCategory, path, ...named,
       ]));
       if (receipt?.input === input) {
         const recovered = !row || Date.parse(receipt.updated) > Date.parse(row.updated || 0);
@@ -460,15 +465,15 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
         throw new Error("The center article was edited after import. Reconcile the inbox file and the center article first.");
       }
       const profile = profileFields(prepared.profile, prepared.confidence);
-      const support = profile.profile === "support";
       const metadata = { ...previous, ...profile };
+      const support = metadata.profile === "support";
       if (!support) delete metadata.confidence;
       const notes = previous
         ? previous.notes
         : notesWithStartedBy(null, startedByNote({ source: "Inbox", filename: file }));
       const review = compileCenterReview({
         id, title, document, notes,
-        publishable: previous?.publishable === true && (!support || profile.confidence === "validated"),
+        publishable: previous?.publishable === true && (!support || metadata.confidence === "validated"),
         metadata,
       });
       const updated = new Date().toISOString();

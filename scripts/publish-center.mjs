@@ -46,6 +46,7 @@ const repeatedBase = (base, catalogPath) => {
   return catalogPath === prefix || catalogPath.startsWith(`${prefix}/`);
 };
 
+const SUPPORT_NOT_VALIDATED = "support confidence is not validated";
 const supportConfidenceBlocksPublish = (raw) => raw?.profile === "support" && raw?.confidence !== "validated";
 
 const clipDescription = (value) => {
@@ -73,6 +74,22 @@ const articleLead = (document) => {
     if (text) return clipDescription(text);
   }
   return "";
+};
+
+// A sitemap, robots.txt, and og:url need full addresses, so they are written
+// only when catalog.json names the scheme and host the site is served from.
+const readSiteOrigin = (value) => {
+  if (value === undefined || value === "") return "";
+  let url;
+  try {
+    url = typeof value === "string" && /^https?:\/\//iu.test(value) ? new URL(value) : null;
+  } catch {
+    url = null;
+  }
+  if (!url || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("catalog.json siteOrigin must be a scheme and host only, such as https://help.example.com.");
+  }
+  return url.origin;
 };
 
 const normalizeCatalogPath = (value) => {
@@ -421,11 +438,13 @@ const readCenterCatalog = async (centerRoot) => {
     ? catalog.locale
     : "";
   const description = typeof catalog.description === "string" ? clipDescription(catalog.description) : "";
+  const siteOrigin = readSiteOrigin(catalog.siteOrigin);
   return {
     articles: catalog.articles,
     title: title || "Help Center",
     locale,
     description,
+    siteOrigin,
     categoryDescriptions: new Map(
       Object.entries(descriptions || {}).map(([name, value]) => [name.replace(/\s+/gu, " ").trim(), value.trim()]),
     ),
@@ -497,7 +516,7 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
       continue;
     }
     if (supportConfidenceBlocksPublish(raw) && !includeDrafts && id !== approvalId) {
-      skipped.push({ id, path, reason: "support confidence is not validated" });
+      skipped.push({ id, path, reason: SUPPORT_NOT_VALIDATED });
       continue;
     }
     const category = String(entry.row.category ?? "").replace(/\s+/gu, " ").trim();
@@ -782,17 +801,19 @@ const themeFont = (font) => (
 const renderPage = ({
   title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, crumbs = [],
   pageFile = "index.html", theme = DEFAULT_THEME, logoFile = "",
-  lang = "en", description = "", canonical = "",
+  lang = "en", description = "", canonical = "", siteOrigin = "",
 }) => {
   const logo = logoFile
     ? `<img class="site-logo" src="${escapeHTML(siteRelative(pageFile, logoFile))}" alt="">`
     : "";
   const layout = theme.layout === "sidebar" ? "sidebar" : "stack";
   const descriptionTag = description ? `<meta name="description" content="${escapeHTML(description)}">\n` : "";
-  const canonicalTag = canonical ? `<link rel="canonical" href="${escapeHTML(canonical)}">\n` : "";
+  const canonicalHref = canonical && siteOrigin ? `${siteOrigin}${canonical}` : canonical;
+  const canonicalTag = canonicalHref ? `<link rel="canonical" href="${escapeHTML(canonicalHref)}">\n` : "";
   const openGraph = [
     `<meta property="og:title" content="${escapeHTML(title)}">`,
     description ? `<meta property="og:description" content="${escapeHTML(description)}">` : "",
+    canonical && siteOrigin ? `<meta property="og:url" content="${escapeHTML(canonicalHref)}">` : "",
   ].filter(Boolean).join("\n");
   return `<!doctype html>
 <html lang="${escapeHTML(lang)}">
@@ -1186,7 +1207,7 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
   for (const { article, anchors } of articleReferences) pages.set(article.path, anchors);
   const assets = new Set(["/search-index.js", ...Array.from(imageFiles.values(), (image) => `/${image.file}`)]);
   const unpublished = new Set(skipped.filter((row) => (
-    row.reason === "not publishable" || row.reason === "support confidence is not validated"
+    row.reason === "not publishable" || row.reason === SUPPORT_NOT_VALIDATED
   )).map((row) => row.path));
   const warnings = [];
   for (const { article, links } of articleReferences) {
@@ -1222,7 +1243,7 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
 
 const renderPublicSite = ({
   published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, locale = "",
-  description = "", theme = DEFAULT_THEME, logoFile = "",
+  description = "", siteOrigin = "", theme = DEFAULT_THEME, logoFile = "",
 }) => {
   const files = new Map();
   const articleReferences = [];
@@ -1290,6 +1311,7 @@ ${body}`;
       theme,
       logoFile,
       lang,
+      siteOrigin,
       description: articleLead(article.document),
       canonical: article.href,
     }));
@@ -1313,6 +1335,7 @@ ${body}`;
       theme,
       logoFile,
       lang,
+      siteOrigin,
       description: clipDescription(categoryDescriptions.get(name) || ""),
       canonical: joinBase(base, `/categories/${slug}`),
     }));
@@ -1341,18 +1364,22 @@ ${body}`;
     theme,
     logoFile,
     lang,
+    siteOrigin,
     description,
     canonical: homeHref,
   }));
   add("search-index.js", renderSearchScript(published));
-  const sitemapLocs = [
-    homeHref,
-    ...[...slugFor.values()].map((slug) => joinBase(base, `/categories/${slug}`)),
-    ...published.map((article) => article.href),
-  ];
-  const sitemapBody = sitemapLocs.map((loc) => `  <url><loc>${escapeHTML(loc)}</loc></url>`).join("\n");
-  add("sitemap.xml", `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapBody}\n</urlset>\n`);
-  add("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${joinBase(base, "/sitemap.xml")}\n`);
+  if (siteOrigin) {
+    const sitemapLocs = [
+      homeHref,
+      ...[...slugFor.values()].map((slug) => joinBase(base, `/categories/${slug}`)),
+      ...published.map((article) => article.href),
+    ];
+    const sitemapBody = sitemapLocs.map((loc) => `  <url><loc>${escapeHTML(`${siteOrigin}${loc}`)}</loc></url>`).join("\n");
+    add("sitemap.xml", `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapBody}\n</urlset>\n`);
+    // Crawlers read robots.txt only at the root of a host.
+    if (base === "/") add("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${siteOrigin}/sitemap.xml\n`);
+  }
   add("articles.json", `${JSON.stringify({
     format: "minimus-folio-public-articles.v1",
     articles: publicArticles,
@@ -1393,7 +1420,7 @@ export const publishCenter = async ({
     throw new Error("The public directory and its retained build and recovery paths must be separate from the center folder.");
   }
   const baseline = await readOutput(outRoot);
-  const { articles, title: siteTitle, categoryDescriptions, helpUrl, locale, description } = await readCenterCatalog(centerRoot);
+  const { articles, title: siteTitle, categoryDescriptions, helpUrl, locale, description, siteOrigin } = await readCenterCatalog(centerRoot);
   const theme = await readTheme(centerRoot);
   const { skipped, accepted } = await classifyRows(centerRoot, articles);
   const slugFor = assignCategoryPaths(accepted);
@@ -1421,6 +1448,7 @@ export const publishCenter = async ({
     helpHref: publishedLink(helpUrl, normalizedBase),
     locale,
     description,
+    siteOrigin,
     theme,
     logoFile,
   });
@@ -1449,7 +1477,8 @@ export const publishCenter = async ({
     blockers.push({ reason: "publish base repeats an article path" });
   }
   if (requireApproval) {
-    blockers.push(...skipped.filter(({ reason }) => reason !== "not publishable"));
+    // An unfinished support article is left out on purpose, like a draft.
+    blockers.push(...skipped.filter(({ reason }) => reason !== "not publishable" && reason !== SUPPORT_NOT_VALIDATED));
   }
   const manifest = {
     format: SITE_FORMAT,

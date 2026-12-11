@@ -4909,6 +4909,100 @@ test("Generated Folio release notes update one watched draft and publish after r
   });
 });
 
+test("A release notice updates a named article and creates unpublished drafts", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-release-notice-"));
+  try {
+    const center = join(temporary, "center");
+    const inbox = join(temporary, "inbox");
+    const config = join(temporary, "folio-local.json");
+    const source = join(temporary, "release-notes.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(inbox);
+    const original = {
+      article: { local_document_id: "reset", title: "Reset a password" },
+      document: {
+        value: {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "Send a reset link." }] },
+            { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Open the screen" }] },
+            { type: "paragraph", content: [{ type: "text", text: "Choose Reset." }] },
+          ],
+        },
+      },
+      notes: { comments: [], activity: [] },
+      publishable: true,
+    };
+    await writeFile(join(center, "articles", "reset.json"), JSON.stringify(original, null, 2) + "\n");
+    await writeFile(join(center, "catalog.json"), JSON.stringify({
+      version: 1,
+      articles: [{ id: "reset", path: "/guides/reset", category: "Guides", updated: "2026-12-08T00:00:00.000Z" }],
+    }, null, 2) + "\n");
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site" }));
+    const release = {
+      version: "1.2.3",
+      summary: "This release adds a reset check.",
+      changes: ["Check the reset link before publishing."],
+      updates: [{ id: "reset", change: "The reset link now expires in one hour." }],
+      articles: [
+        { title: "Check a link", profile: "reference", summary: "A link check runs before the site is replaced." },
+        { title: "Walk through reset", profile: "how-to", summary: "Open the reset screen and send a new link." },
+      ],
+    };
+    await writeFile(source, JSON.stringify(release));
+    const call = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], { encoding: "utf8" });
+    const first = call("generate-release", config, source);
+    assert.equal(first.status, 0, first.stderr || first.stdout);
+    const created = JSON.parse(first.stdout);
+    assert.equal(created.action, "created");
+    assert.deepEqual(created.updates, [{ id: "reset", action: "updated" }]);
+    assert.deepEqual(created.articles.map((article) => article.profile), ["reference", "product"]);
+    assert.deepEqual(created.articles.map((article) => article.action), ["created", "created"]);
+    const reset = JSON.parse(await readFile(join(center, "articles", "reset.json"), "utf8"));
+    assert.equal(reset.publishable, true);
+    assert.match(JSON.stringify(reset.document), /Send a reset link/);
+    assert.match(JSON.stringify(reset.document), /Choose Reset/);
+    assert.match(JSON.stringify(reset.document), /What changed in 1\.2\.3/);
+    assert.match(JSON.stringify(reset.document), /expires in one hour/);
+    const reference = JSON.parse(await readFile(join(center, "articles", "release-1-2-3-check-a-link.json"), "utf8"));
+    assert.equal(reference.publishable, false);
+    assert.equal(reference.profile, "reference");
+    assert.match(JSON.stringify(reference.document), /The details/);
+    assert.match(JSON.stringify(reference.notes.activity[0].body), /Release · release-notes\.json/);
+    const steps = JSON.parse(await readFile(join(center, "articles", "release-1-2-3-walk-through-reset.json"), "utf8"));
+    assert.equal(steps.profile, "product");
+    assert.match(JSON.stringify(steps.document), /Steps/);
+    const resetMtime = (await stat(join(center, "articles", "reset.json"), { bigint: true })).mtimeNs;
+    const again = JSON.parse(call("generate-release", config, source).stdout);
+    assert.equal(again.action, "unchanged");
+    assert.equal(again.updates[0].action, "unchanged");
+    assert.equal(again.articles[0].action, "unchanged");
+    assert.equal((await stat(join(center, "articles", "reset.json"), { bigint: true })).mtimeNs, resetMtime);
+
+    await writeFile(source, JSON.stringify({
+      ...release,
+      updates: [{ id: "reset", change: "The reset link now expires in two hours." }],
+    }));
+    const amended = JSON.parse(call("generate-release", config, source).stdout);
+    assert.equal(amended.updates[0].action, "updated");
+    const amendedReset = JSON.parse(await readFile(join(center, "articles", "reset.json"), "utf8"));
+    assert.match(JSON.stringify(amendedReset.document), /two hours/);
+    assert.doesNotMatch(JSON.stringify(amendedReset.document), /one hour/);
+    assert.match(JSON.stringify(amendedReset.document), /Choose Reset/);
+
+    amendedReset.document.value.content.at(-1).content[0].text = "A person rewrote this change.";
+    const editedPath = join(center, "articles", "reset.json");
+    const edited = JSON.stringify(amendedReset, null, 2) + "\n";
+    await writeFile(editedPath, edited);
+    const refused = call("generate-release", config, source);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /edited after the 1\.2\.3 release notice/);
+    assert.equal(await readFile(editedPath, "utf8"), edited);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
 test("Section pattern reference previews approval, publishes a generated update, and queues authored changes", async () => {
   await withCenterFixture(async (temporary) => {
     const checkout = join(temporary, "checkout");

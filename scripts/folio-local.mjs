@@ -716,8 +716,14 @@ if (isMain) {
       const { center, out } = await readConfig(config);
       report = await withLocalCenterLock(center, () => rollbackCenter({ out }));
     } else if (config && command === "generate-release" && argument && revisionFlag === undefined) {
-      const { inbox } = await readConfig(config);
-      const generated = await generateReleaseNotes({ inbox, source: resolve(argument) });
+      const settings = await readConfig(config);
+      const generated = await withLocalCenterLock(settings.center, () => generateReleaseNotes({
+        inbox: settings.inbox,
+        center: settings.center,
+        pathPrefix: settings.pathPrefix,
+        category: settings.category,
+        source: resolve(argument),
+      }));
       report = { ...generated, articleId: `inbox-${slug(basename(generated.file, extname(generated.file)))}` };
     } else if (config && command === "review" && revisionFlag === undefined) {
       report = await reviewLocalWorkflow(config, argument);

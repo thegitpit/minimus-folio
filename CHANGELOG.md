@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A release JSON can name an existing article to update and a new article to create. The update adds one section and leaves the rest of the article in place. New drafts stay unpublished, and a reference or how-to profile can be set on them.
 - Lay out the details, and an OpenAPI draft, use a reference profile. Article Health asks for a heading with facts under it, and the task-article checks stay quiet. A How-to in Preview shows the typed steps, and an empty How-to field can be opened from its blocker.
 - Intake reads a Confluence HTML export, an OpenAPI file, a saved Zendesk article backup, and a changelog. Draft Zendesk articles stay out. A changelog becomes one draft per heading. OpenAPI becomes one draft per operation.
 - When Article Health is clear, Review names Open center folder, Publishable for the public site, and Save center article. An inbox article is labeled Inbox in Choose an article.

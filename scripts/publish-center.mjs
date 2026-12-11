@@ -40,6 +40,41 @@ const joinBase = (base, catalogPath) => {
   return `${prefix}${suffix}`;
 };
 
+const repeatedBase = (base, catalogPath) => {
+  if (base === "/") return false;
+  const prefix = base.slice(0, -1);
+  return catalogPath === prefix || catalogPath.startsWith(`${prefix}/`);
+};
+
+const supportConfidenceBlocksPublish = (raw) => raw?.profile === "support" && raw?.confidence !== "validated";
+
+const clipDescription = (value) => {
+  const text = String(value || "").replace(/\s+/gu, " ").trim();
+  if (!text || /[\u0000-\u001f\u007f]/u.test(text)) return "";
+  if (text.length <= 160) return text;
+  const sliced = text.slice(0, 157);
+  const space = sliced.lastIndexOf(" ");
+  const cut = space >= 80 ? sliced.slice(0, space) : sliced;
+  return `${cut.trimEnd()}...`;
+};
+
+const plainNode = (node) => {
+  if (!node || typeof node !== "object") return "";
+  if (node.type === "text") return String(node.text || "");
+  if (node.type === "hardBreak") return " ";
+  return (Array.isArray(node.content) ? node.content : []).map(plainNode).join(node.type === "paragraph" ? "" : " ");
+};
+
+const articleLead = (document) => {
+  const content = Array.isArray(document?.content) ? document.content : [];
+  for (const node of content) {
+    if (!node || node.type === "heading" || node.attrs?.templateGuidance === true) continue;
+    const text = plainNode(node).replace(/\s+/gu, " ").trim();
+    if (text) return clipDescription(text);
+  }
+  return "";
+};
+
 const normalizeCatalogPath = (value) => {
   const path = String(value ?? "").trim().replace(/\/+$/u, "");
   return CATALOG_PATH.test(path) ? path : "";
@@ -385,10 +420,12 @@ const readCenterCatalog = async (centerRoot) => {
   const locale = typeof catalog.locale === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u.test(catalog.locale)
     ? catalog.locale
     : "";
+  const description = typeof catalog.description === "string" ? clipDescription(catalog.description) : "";
   return {
     articles: catalog.articles,
     title: title || "Help Center",
     locale,
+    description,
     categoryDescriptions: new Map(
       Object.entries(descriptions || {}).map(([name, value]) => [name.replace(/\s+/gu, " ").trim(), value.trim()]),
     ),
@@ -459,6 +496,10 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
       skipped.push({ id, path, reason: "not publishable" });
       continue;
     }
+    if (supportConfidenceBlocksPublish(raw) && !includeDrafts && id !== approvalId) {
+      skipped.push({ id, path, reason: "support confidence is not validated" });
+      continue;
+    }
     const category = String(entry.row.category ?? "").replace(/\s+/gu, " ").trim();
     accepted.push({
       id,
@@ -468,6 +509,8 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
       updated: updatedStamp(entry.row.updated),
       document: raw?.document?.value && typeof raw.document.value === "object" ? raw.document.value : { type: "doc", content: [] },
       publishable: raw.publishable === true,
+      profile: raw.profile,
+      confidence: raw.confidence,
       approvedRevision: raw.approved_revision,
       approvalPolicy: raw.approval_policy,
       ...(id === approvalId ? { reviewText } : {}),
@@ -739,18 +782,26 @@ const themeFont = (font) => (
 const renderPage = ({
   title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, crumbs = [],
   pageFile = "index.html", theme = DEFAULT_THEME, logoFile = "",
+  lang = "en", description = "", canonical = "",
 }) => {
   const logo = logoFile
     ? `<img class="site-logo" src="${escapeHTML(siteRelative(pageFile, logoFile))}" alt="">`
     : "";
   const layout = theme.layout === "sidebar" ? "sidebar" : "stack";
+  const descriptionTag = description ? `<meta name="description" content="${escapeHTML(description)}">\n` : "";
+  const canonicalTag = canonical ? `<link rel="canonical" href="${escapeHTML(canonical)}">\n` : "";
+  const openGraph = [
+    `<meta property="og:title" content="${escapeHTML(title)}">`,
+    description ? `<meta property="og:description" content="${escapeHTML(description)}">` : "",
+  ].filter(Boolean).join("\n");
   return `<!doctype html>
-<html lang="en">
+<html lang="${escapeHTML(lang)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
 <title>${escapeHTML(title)}</title>
+${descriptionTag}${canonicalTag}${openGraph}
 <style>
   :root { --folio-background: ${theme.background}; --folio-text: ${theme.text}; --folio-link: ${theme.link}; --folio-font: ${themeFont(theme.font)}; }
   body { margin: 0; background: var(--folio-background); color: var(--folio-text); font: 1.05rem/1.5 var(--folio-font); }
@@ -917,6 +968,9 @@ export const approveLockedCenterArticle = async ({ root, id, expectedRevision, p
   const { accepted } = await classifyRows(root, articles, { approvalId: id });
   const article = accepted.find((entry) => entry.id === id);
   if (!article) throw new Error(`No consistent center article with id ${id}.`);
+  if (supportConfidenceBlocksPublish(article)) {
+    throw new Error(`The support article ${id} is still ${article.confidence || "work in progress"}, so it cannot be approved for the public site.`);
+  }
   const approvedRevision = publicationRevision(article);
   if (expectedRevision !== undefined && expectedRevision !== approvedRevision) {
     throw new Error(`The review revision changed for ${id}. Current revision: ${approvedRevision}. Open the diff again before approving.`);
@@ -1131,7 +1185,9 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
   for (const slug of slugFor.values()) pages.set(`/categories/${slug}`, new Set());
   for (const { article, anchors } of articleReferences) pages.set(article.path, anchors);
   const assets = new Set(["/search-index.js", ...Array.from(imageFiles.values(), (image) => `/${image.file}`)]);
-  const unpublished = new Set(skipped.filter((row) => row.reason === "not publishable").map((row) => row.path));
+  const unpublished = new Set(skipped.filter((row) => (
+    row.reason === "not publishable" || row.reason === "support confidence is not validated"
+  )).map((row) => row.path));
   const warnings = [];
   for (const { article, links } of articleReferences) {
     const sourceURL = new URL(`${article.href}/`, origin);
@@ -1166,7 +1222,7 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
 
 const renderPublicSite = ({
   published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, locale = "",
-  theme = DEFAULT_THEME, logoFile = "",
+  description = "", theme = DEFAULT_THEME, logoFile = "",
 }) => {
   const files = new Map();
   const articleReferences = [];
@@ -1177,6 +1233,7 @@ const renderPublicSite = ({
   };
   for (const image of imageFiles.values()) add(image.file, image.bytes);
   const homeHref = base;
+  const lang = locale || "en";
   const categoryLinks = [...slugFor.entries()].map(([name, slug]) => (
     `<a href="${escapeHTML(joinBase(base, `/categories/${slug}`))}">${escapeHTML(name)}</a>`
   )).join("");
@@ -1232,6 +1289,9 @@ ${body}`;
       pageFile: article.file,
       theme,
       logoFile,
+      lang,
+      description: articleLead(article.document),
+      canonical: article.href,
     }));
   }
   for (const [name, slug] of slugFor.entries()) {
@@ -1252,6 +1312,9 @@ ${body}`;
       pageFile: file,
       theme,
       logoFile,
+      lang,
+      description: clipDescription(categoryDescriptions.get(name) || ""),
+      canonical: joinBase(base, `/categories/${slug}`),
     }));
   }
   const grouped = [...slugFor].map(([name, slug]) => {
@@ -1277,8 +1340,19 @@ ${body}`;
     pageFile: "index.html",
     theme,
     logoFile,
+    lang,
+    description,
+    canonical: homeHref,
   }));
   add("search-index.js", renderSearchScript(published));
+  const sitemapLocs = [
+    homeHref,
+    ...[...slugFor.values()].map((slug) => joinBase(base, `/categories/${slug}`)),
+    ...published.map((article) => article.href),
+  ];
+  const sitemapBody = sitemapLocs.map((loc) => `  <url><loc>${escapeHTML(loc)}</loc></url>`).join("\n");
+  add("sitemap.xml", `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapBody}\n</urlset>\n`);
+  add("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${joinBase(base, "/sitemap.xml")}\n`);
   add("articles.json", `${JSON.stringify({
     format: "minimus-folio-public-articles.v1",
     articles: publicArticles,
@@ -1319,7 +1393,7 @@ export const publishCenter = async ({
     throw new Error("The public directory and its retained build and recovery paths must be separate from the center folder.");
   }
   const baseline = await readOutput(outRoot);
-  const { articles, title: siteTitle, categoryDescriptions, helpUrl, locale } = await readCenterCatalog(centerRoot);
+  const { articles, title: siteTitle, categoryDescriptions, helpUrl, locale, description } = await readCenterCatalog(centerRoot);
   const theme = await readTheme(centerRoot);
   const { skipped, accepted } = await classifyRows(centerRoot, articles);
   const slugFor = assignCategoryPaths(accepted);
@@ -1346,10 +1420,16 @@ export const publishCenter = async ({
     published, slugFor, imageFiles, base: normalizedBase, siteTitle, categoryDescriptions,
     helpHref: publishedLink(helpUrl, normalizedBase),
     locale,
+    description,
     theme,
     logoFile,
   });
   const linkWarnings = checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped });
+  const baseWarnings = published
+    .filter((article) => repeatedBase(normalizedBase, article.path))
+    .map(({ id, path, href }) => ({
+      id, path, href, reason: "article path already starts with the publish base",
+    }));
   const blockers = [];
   const manifestArticles = published.map((article) => {
     const { id, path, approvedRevision } = article;
@@ -1365,6 +1445,9 @@ export const publishCenter = async ({
   if (blockOnWarnings && (omittedImages.length || linkWarnings.length)) {
     blockers.push({ reason: "publish policy blocks link or image warnings" });
   }
+  if (blockOnWarnings && baseWarnings.length) {
+    blockers.push({ reason: "publish base repeats an article path" });
+  }
   if (requireApproval) {
     blockers.push(...skipped.filter(({ reason }) => reason !== "not publishable"));
   }
@@ -1379,6 +1462,7 @@ export const publishCenter = async ({
     skipped,
     omittedImages,
     linkWarnings,
+    baseWarnings,
     blockers,
     theme: {
       source: theme.source,

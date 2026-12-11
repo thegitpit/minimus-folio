@@ -3,14 +3,14 @@ import { lstat, mkdir, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { articlePlainText } from "../article-package.js";
-import { profileFields } from "../article-profile.js";
+import { intakeIdentity, profileFields } from "../article-profile.js";
 import { compileCenterReview } from "../center-folder.js";
 import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
 import { parseImportedMarkdown } from "../draft-portability.js";
 import { readConfluenceZip, readDocx, readOpenApi, readSavedArticleHtml, readTicketText, readZendeskBackup, splitChangelog } from "./inbox-sources.mjs";
 import { inspectWriterLocalImageFile, writerLocalImageAssetId } from "../local-image-drop.js";
 import { compileRevisionComparison } from "../revision-compare.js";
-import { generateReleaseNotes } from "./generate-release-notes.mjs";
+import { generateReleaseNotes, releaseNoteVersion } from "./generate-release-notes.mjs";
 import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
 import { watchLocalWorkflow } from "./watch-local.mjs";
 import {
@@ -70,6 +70,20 @@ const listMarkdownInbox = async (inbox) => {
   return files;
 };
 
+const categoryFromFrontMatter = (value) => {
+  const text = String(value || "").replace(/\s+/gu, " ").trim();
+  if (!text) return "";
+  if (text.length > 80 || /[\u0000-\u001f]/u.test(text)) {
+    throw new Error("Use a short category name in front matter.");
+  }
+  return text;
+};
+
+const catalogOwnsReleaseNote = (catalog, version) => {
+  const prefix = `release-${slug(version)}-`;
+  return catalog.articles.some((row) => typeof row?.id === "string" && row.id.startsWith(prefix));
+};
+
 const articlePathFor = (relativeFile, pathPrefix) => {
   const parts = relativeFile.replace(/\.(?:md|markdown|html|docx|txt)$/iu, "").split("/");
   if (/^(?:index|readme)$/iu.test(parts.at(-1) || "")) parts.pop();
@@ -82,6 +96,8 @@ const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
   const parsed = parseImportedMarkdown(raw, { filename: source });
   if (!parsed.ok) throw new Error(parsed.error);
   const { document, title } = parsed;
+  const identity = intakeIdentity(parsed.profile, parsed.job);
+  const namedCategory = categoryFromFrontMatter(parsed.category);
   setHeadingAnchors(document);
   const images = new Map();
   const visit = async (node) => {
@@ -134,7 +150,7 @@ const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
     for (const child of node.content || []) await visit(child);
   };
   await visit(document);
-  return { document, title, images };
+  return { document, title, images, ...identity, category: namedCategory };
 };
 
 const textBlock = (text) => ({ type: "paragraph", content: text ? [{ type: "text", text }] : [] });
@@ -367,6 +383,7 @@ const prepareTicket = (source, raw) => {
     skippedImages: [],
     profile: "support",
     confidence: "work-in-progress",
+    job: "troubleshooting",
   };
 };
 
@@ -384,6 +401,11 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
   for (const file of names) {
     try {
       const bytes = await readFile(join(inbox, file));
+      const releaseVersion = releaseNoteVersion(bytes.toString("utf8"));
+      if (releaseVersion && catalogOwnsReleaseNote(catalog, releaseVersion)) {
+        articles.push({ file, status: "skipped", reason: "The release command already created this note." });
+        continue;
+      }
       units.push(...(await expandInboxFile(file, bytes, inbox, sourcePaths, pathPrefix)).map((item) => ({ file, bytes, ...item })));
     } catch (error) {
       issues.push({ file, reason: error.message });
@@ -410,38 +432,50 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
         throw new Error(`An existing article or catalog row already uses ${id}.`);
       }
       const { images, document, title } = prepared;
-      const nextCategory = row?.category ?? category;
-      const input = digest(JSON.stringify([bytes.toString("utf8"), document, Array.from(images.keys()), nextCategory, path]));
+      const sourceCategory = prepared.category || "";
+      const storedCategory = typeof row?.category === "string" && row.category.trim() ? row.category : category;
+      const nextCategory = sourceCategory || storedCategory;
+      const placedRow = (stamp) => {
+        const next = { ...row, id, path, category: nextCategory, updated: stamp };
+        if (prepared.job) next.job = prepared.job;
+        else delete next.job;
+        return next;
+      };
+      const input = digest(JSON.stringify([
+        bytes.toString("utf8"), document, Array.from(images.keys()), nextCategory, path,
+        prepared.profile || "", prepared.job || "",
+      ]));
       if (receipt?.input === input) {
         const recovered = !row || Date.parse(receipt.updated) > Date.parse(row.updated || 0);
         articles.push({
           file, id, status: recovered ? "recovered" : "unchanged",
           ...(prepared.skippedImages?.length ? { skippedImages: prepared.skippedImages } : {}),
         });
-        const current = recovered ? { ...row, id, path, category: nextCategory, updated: receipt.updated } : row;
-        planned.push({ row: current, images });
+        planned.push({ row: recovered ? placedRow(receipt.updated) : row, images });
         continue;
       }
       if (previous && receipt.revision !== publicationRevision({
-        id, path, category: nextCategory, title: previous.article.title, document: previous.document?.value,
+        id, path, category: storedCategory, title: previous.article.title, document: previous.document?.value,
       })) {
         throw new Error("The center article was edited after import. Reconcile the inbox file and the center article first.");
       }
       const profile = profileFields(prepared.profile, prepared.confidence);
       const support = profile.profile === "support";
+      const metadata = { ...previous, ...profile };
+      if (!support) delete metadata.confidence;
       const notes = previous
         ? previous.notes
         : notesWithStartedBy(null, startedByNote({ source: "Inbox", filename: file }));
       const review = compileCenterReview({
         id, title, document, notes,
         publishable: previous?.publishable === true && (!support || profile.confidence === "validated"),
-        metadata: { ...previous, ...profile },
+        metadata,
       });
       const updated = new Date().toISOString();
       const revision = publicationRevision({ id, path, category: nextCategory, title: review.article.title, document: review.document.value });
       review.inbox_source = { file, input, revision, updated };
       planned.push({
-        row: { ...row, id, path, category: nextCategory, updated },
+        row: placedRow(updated),
         reviewPath, reviewText, review, images,
       });
       articles.push({

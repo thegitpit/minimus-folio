@@ -32,7 +32,7 @@ export const guides = [
       ],
       [
         "What will readers see?",
-        "Choose Preview. Check that the warning sits beside the instruction it explains. Switch between Desktop and Narrow to check line breaks and image placement. Follow the reading links at the end of this guide in Preview.",
+        "Choose Preview. Check that the warning sits beside the instruction it explains. Switch between Desktop and Narrow to check line breaks and image placement. Follow the reading links at the end of this guide in Preview. A published page uses the catalog language, a short description, and a canonical link. The site includes a sitemap and robots.txt, and it still does not load analytics or chat.",
       ],
       [
         "What if the preview is stale?",
@@ -60,7 +60,7 @@ export const guides = [
       ],
       [
         "How do I prepare an article to publish?",
-        "Ready for review records editorial readiness. When Article Health is clear, Review names Open center folder, Publishable for the public site, and Save center article, in that order. An article that came from the inbox is labeled Inbox in Choose an article. Use the publisher to check the proposed changes. If your workflow requires approval, review and approve the saved revision before publishing. See Share a draft between two people in the portable sample center.",
+        "Ready for review records editorial readiness. When Article Health is clear, Review names Open center folder, Publishable for the public site, and Save center article, in that order. An article that came from the inbox is labeled Inbox in Choose an article. A support article stays off the public site while its confidence is work in progress. If the publish base repeats the start of an article path, the report warns and does not rewrite that path. Use the publisher to check the proposed changes. If your workflow requires approval, review and approve the saved revision before publishing. See Share a draft between two people in the portable sample center.",
       ],
     ],
   },

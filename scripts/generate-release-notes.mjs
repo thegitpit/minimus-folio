@@ -10,6 +10,8 @@ import { replaceCenterInput } from "./publish-center.mjs";
 
 const VERSION = /^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/u;
 const RECEIPT = /^<!-- minimus-folio-release-notes\.v1 version=([0-9A-Za-z.+-]+) sha256=([a-f0-9]{64}) -->\n/u;
+
+export const releaseNoteVersion = (text) => RECEIPT.exec(String(text ?? ""))?.[1] || "";
 const digest = (text) => createHash("sha256").update(text).digest("hex");
 
 const plainText = (value, field) => {
@@ -134,21 +136,59 @@ const readCenterJson = async (path) => {
   }
 };
 
+const namedArticle = (item, field) => {
+  if (typeof item === "string") {
+    const id = item.trim();
+    if (!id) throw new Error(`Name ${field} by id or by path.`);
+    return { id, path: "" };
+  }
+  const id = typeof item?.id === "string" ? item.id.trim() : "";
+  const path = typeof item?.path === "string" ? item.path.trim() : "";
+  if (!id === !path) throw new Error(`Name ${field} by id or by path.`);
+  return { id, path };
+};
+
+const factIdFor = (value, field) => {
+  const text = plainText(value, field).toLowerCase();
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(text) || text.length > 80) {
+    throw new Error(`Use a short id such as revenue-rule for ${field}.`);
+  }
+  return text;
+};
+
 const noticePlan = (source, version) => {
   const updates = source.updates ?? [];
   const articles = source.articles ?? [];
+  const facts = source.facts ?? [];
   if (!Array.isArray(updates)) throw new Error("Supply updates as an array of article ids and changes.");
   if (!Array.isArray(articles)) throw new Error("Supply articles as an array of new drafts.");
+  if (!Array.isArray(facts)) throw new Error("Supply facts as an array of shared changes.");
   const seen = new Set();
+  const claim = (key) => {
+    if (seen.has(key)) throw new Error(`Name ${key} once in this release.`);
+    seen.add(key);
+  };
   return {
+    facts: facts.map((fact, index) => {
+      const id = factIdFor(fact?.id, `facts[${index}].id`);
+      claim(`fact:${id}`);
+      const change = plainText(fact?.change, `facts[${index}].change`);
+      if (!Array.isArray(fact?.articles) || fact.articles.length < 2) {
+        throw new Error(`Name at least two articles for facts[${index}].`);
+      }
+      const targets = fact.articles.map((item, articleIndex) => {
+        const named = namedArticle(item, `facts[${index}].articles[${articleIndex}]`);
+        claim(named.id || named.path);
+        return named;
+      });
+      return { id, change, targets };
+    }),
     updates: updates.map((item, index) => {
       const id = typeof item?.id === "string" ? item.id.trim() : "";
       const path = typeof item?.path === "string" ? item.path.trim() : "";
       if (!id === !path) throw new Error(`Name updates[${index}] by id or by path.`);
       const change = plainText(item?.change, `updates[${index}].change`);
-      const key = id || path;
-      if (seen.has(key)) throw new Error(`Name ${key} once in this release.`);
-      seen.add(key);
+      claim(id || path);
       return { id, path, change };
     }),
     articles: articles.map((item, index) => {
@@ -171,7 +211,7 @@ const noticePlan = (source, version) => {
 };
 
 const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, version, plan }) => {
-  if (!plan.updates.length && !plan.articles.length) return { updates: [], articles: [] };
+  if (!plan.updates.length && !plan.articles.length && !plan.facts.length) return { updates: [], articles: [] };
   if (!center) throw new Error("Set a center folder before a release notice names articles.");
   const catalogPath = join(center, "catalog.json");
   const catalogFile = await readCenterJson(catalogPath);
@@ -179,10 +219,47 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
   if (!catalog || !Array.isArray(catalog.articles)) throw new Error("The center must contain a catalog.json with an articles array.");
   const rows = catalog.articles.map((row) => ({ ...row }));
   const findRow = (id, path) => rows.filter((row) => (id && row?.id === id) || (path && String(row?.path || "").replace(/\/+$/u, "") === path.replace(/\/+$/u, "")));
+  const articleCache = new Map();
+  const readArticle = async (row) => {
+    if (articleCache.has(row.id)) return articleCache.get(row.id);
+    const current = await readCenterJson(join(center, "articles", `${row.id}.json`));
+    articleCache.set(row.id, current);
+    return current;
+  };
+  const sharedUpdates = [];
+  for (const fact of plan.facts) {
+    const matched = fact.targets.map((target) => {
+      const found = findRow(target.id, target.path);
+      if (found.length !== 1) throw new Error(`No single center article matches ${target.id || target.path}.`);
+      return found[0];
+    });
+    const ids = matched.map((row) => row.id);
+    if (new Set(ids).size !== ids.length) throw new Error(`Name each article once for ${fact.id}.`);
+    const named = new Set(ids);
+    const missing = [];
+    for (const row of rows) {
+      if (!row?.id || named.has(row.id)) continue;
+      const current = await readArticle(row);
+      const recorded = current.value?.release_notice?.facts?.[fact.id]?.articles;
+      if (Array.isArray(recorded) && recorded.includes(row.id)) missing.push(row.id);
+    }
+    if (missing.length) {
+      throw new Error(`The fact ${fact.id} is also on ${missing.sort().join(", ")}. Include each article in this release.`);
+    }
+    const articlesForFact = [...ids].sort();
+    for (const row of matched) {
+      sharedUpdates.push({
+        id: row.id,
+        path: "",
+        change: fact.change,
+        fact: { id: fact.id, articles: articlesForFact },
+      });
+    }
+  }
   const updates = [];
   const articles = [];
   const writes = [];
-  for (const item of plan.updates) {
+  for (const item of [...sharedUpdates, ...plan.updates]) {
     const matches = findRow(item.id, item.path);
     if (matches.length !== 1) throw new Error(`No single center article matches ${item.id || item.path}.`);
     const row = matches[0];
@@ -192,8 +269,12 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
     const content = current.value.document.value.content || [];
     const present = sectionText(content, version);
     const owned = current.value.release_notice?.updates?.[version];
-    if (present === item.change) {
-      updates.push({ id: row.id, action: "unchanged" });
+    const recordedFact = item.fact ? current.value.release_notice?.facts?.[item.fact.id] : null;
+    const factMatches = !item.fact
+      || (recordedFact?.version === version && JSON.stringify(recordedFact.articles) === JSON.stringify(item.fact.articles));
+    const noted = item.fact ? { fact: item.fact.id } : {};
+    if (present === item.change && factMatches) {
+      updates.push({ id: row.id, action: "unchanged", ...noted });
       continue;
     }
     if (present === null && owned) throw new Error(`The center article ${row.id} no longer has the ${version} change. Reconcile it before regenerating.`);
@@ -201,23 +282,27 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
       throw new Error(`The center article ${row.id} was edited after the ${version} release notice. Reconcile it before regenerating.`);
     }
     const document = { ...current.value.document.value, content: withChangeSection(content, version, item.change) };
+    const releaseNotice = {
+      ...(current.value.release_notice || {}),
+      updates: { ...(current.value.release_notice?.updates || {}), [version]: digest(item.change) },
+    };
+    if (item.fact) {
+      releaseNotice.facts = {
+        ...(current.value.release_notice?.facts || {}),
+        [item.fact.id]: { version, articles: item.fact.articles },
+      };
+    }
     const review = compileCenterReview({
       id: row.id,
       title: current.value.article?.title || row.id,
       document,
       notes: current.value.notes,
       publishable: current.value.publishable,
-      metadata: {
-        ...current.value,
-        release_notice: {
-          ...(current.value.release_notice || {}),
-          updates: { ...(current.value.release_notice?.updates || {}), [version]: digest(item.change) },
-        },
-      },
+      metadata: { ...current.value, release_notice: releaseNotice },
     });
     writes.push({ path: articlePath, previous: current.text, next: json(review) });
     row.updated = new Date().toISOString();
-    updates.push({ id: row.id, action: "updated" });
+    updates.push({ id: row.id, action: "updated", ...noted });
   }
   const filename = basename(sourcePath);
   for (const item of plan.articles) {

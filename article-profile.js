@@ -1,5 +1,6 @@
 export const PRODUCT_PROFILE = "product";
 export const SUPPORT_PROFILE = "support";
+export const REFERENCE_PROFILE = "reference";
 export const SUPPORT_CONFIDENCE = Object.freeze([
   ["work-in-progress", "Work in progress"],
   ["not-validated", "Not validated"],
@@ -11,7 +12,11 @@ const PARTS = ["Issue", "Environment", "Resolution", "Cause"];
 
 export const confidenceLabel = (id) => SUPPORT_CONFIDENCE.find(([value]) => value === id)?.[1] || "Work in progress";
 
-export const normalizeProfile = (value) => (value === SUPPORT_PROFILE ? SUPPORT_PROFILE : PRODUCT_PROFILE);
+export const normalizeProfile = (value) => (
+  value === SUPPORT_PROFILE ? SUPPORT_PROFILE
+    : value === REFERENCE_PROFILE ? REFERENCE_PROFILE
+      : PRODUCT_PROFILE
+);
 
 export const normalizeConfidence = (value) => (CONFIDENCE_IDS.has(value) ? value : "work-in-progress");
 
@@ -20,6 +25,12 @@ export const profileAllowsPublish = (profile, confidence) => (
 );
 
 export const supportProfileLabel = (confidence) => `Support profile · ${confidenceLabel(confidence)}`;
+
+export const profileLabel = (record) => {
+  if (record?.profile === SUPPORT_PROFILE) return supportProfileLabel(record.confidence);
+  if (record?.profile === REFERENCE_PROFILE) return "Reference profile";
+  return "";
+};
 
 const text = (value) => ({ type: "text", text: value });
 
@@ -49,7 +60,8 @@ export const sectionBody = (document, part) => {
 };
 
 export const profileFields = (profile, confidence) => {
-  if (profile !== SUPPORT_PROFILE && profile !== PRODUCT_PROFILE) return {};
+  if (profile === REFERENCE_PROFILE) return { profile: REFERENCE_PROFILE };
   if (profile === PRODUCT_PROFILE) return { profile: PRODUCT_PROFILE };
-  return { profile: SUPPORT_PROFILE, confidence: normalizeConfidence(confidence) };
+  if (profile === SUPPORT_PROFILE) return { profile: SUPPORT_PROFILE, confidence: normalizeConfidence(confidence) };
+  return {};
 };

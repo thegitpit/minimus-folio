@@ -215,6 +215,17 @@ export const createReviewDrawers = ({
     keyTakeawaysAnchorLabel = "";
   };
 
+  const patternFieldTarget = (path, root) => {
+    if (!(root instanceof Element)) return null;
+    const step = /\.steps\[(\d+)\]\.instruction$/u.exec(String(path || ""));
+    if (/\.summaryCards\[\d+\]\.heading$/u.test(path)) return root.querySelector('[data-pattern-inline-field="summary-heading"]');
+    if (/\.summaryCards\[\d+\]\.body$/u.test(path)) return root.querySelector('[data-pattern-inline-field="summary-body"]');
+    if (step) {
+      return root.querySelectorAll("[data-pattern-step]")[Number(step[1])]?.querySelector('[data-pattern-inline-field="step-instruction"]') || null;
+    }
+    return null;
+  };
+
   const focusWriterFinding = (finding) => {
     const writerEditor = getWriterEditor();
     const indices = [...String(finding.subject.path || "").matchAll(/\.content\[(\d+)\]/gu)]
@@ -240,7 +251,13 @@ export const createReviewDrawers = ({
     if (!selected) return null;
     writerEditor.view.focus();
     const targetNode = writerEditor.view.nodeDOM(position);
-    return { target: targetNode instanceof Element ? targetNode : targetNode?.parentElement || null };
+    const target = targetNode instanceof Element ? targetNode : targetNode?.parentElement || null;
+    const field = patternFieldTarget(finding.subject.path, target);
+    if (field instanceof HTMLElement) {
+      field.focus();
+      return { target: field };
+    }
+    return { target };
   };
 
   const writerContentInsertPosition = (index) => {
@@ -415,11 +432,13 @@ export const createReviewDrawers = ({
       for (const id of EDITORIAL_HEALTH_CHECK_IDS) {
         const row = report.coverage.find((check) => check.check_id === id);
         const ran = report.eligible_check_ids?.includes(id) && row?.verdict !== "unknown";
-        const didNotRunDetail = id === "media-proof"
-          ? "This check did not run because the draft has no image."
-          : id === "relative-link-handoff"
-            ? "This check did not run because the draft has no link."
-            : "This check did not run.";
+        const didNotRunDetail = row?.verdict === "unknown" && row.reason
+          ? row.reason
+          : id === "media-proof"
+            ? "This check did not run because the draft has no image."
+            : id === "relative-link-handoff"
+              ? "This check did not run because the draft has no link."
+              : "This check did not run.";
         const statusWord = !ran ? "Did not run" : row.verdict === "fail" ? "Suggestion" : "Met";
         const item = el("li");
         item.dataset.healthStandard = id;

@@ -1302,7 +1302,8 @@ const reviewPatternElement = (source) => {
   block.tabIndex = 0;
   const content = document.createElement("div");
   content.className = "pattern-block__content";
-  if (!isApprovedCallout && !locallyRenderedMacro) {
+  const showLimitationBanner = !isApprovedCallout && !locallyRenderedMacro && type !== "summary-with-steps";
+  if (showLimitationBanner) {
     const limitation = document.createElement("p");
     limitation.className = "preview-limitation__label";
     limitation.textContent = `Preview limitation · ${previewLimitationText(patternContractDefinition(type, block.dataset.patternDefinitionVersion))}`;
@@ -1373,7 +1374,7 @@ const reviewPatternElement = (source) => {
   } else if (type === "summary-with-steps") {
     const summaryCards = Array.isArray(data.summaryCards) && data.summaryCards.length
       ? data.summaryCards.slice(0, 2)
-      : [{ heading: "Summary", body: "Add summary text." }];
+      : [{ heading: "", body: "" }];
     const summaryStack = document.createElement("div");
     summaryStack.className = "pattern-block__summary-stack";
     const sourceCards = [...source.querySelectorAll(".writer-pattern__summary-card")];
@@ -1382,9 +1383,9 @@ const reviewPatternElement = (source) => {
       layout.className = "pattern-block__summary-card";
       const copy = document.createElement("div");
       const title = document.createElement("h4");
-      title.textContent = String(card?.heading || "Summary");
+      title.textContent = String(card?.heading || "");
       const body = document.createElement("p");
-      body.textContent = String(card?.body || "Add summary text.");
+      body.textContent = String(card?.body || "");
       copy.append(title, body);
       const sourceImage = sourceCards[index]?.querySelector(".writer-pattern__inline-media img, .writer-pattern__media img");
       if (sourceImage) {
@@ -1409,12 +1410,12 @@ const reviewPatternElement = (source) => {
     summary.textContent = String(data.summary || "Show step-by-step instructions");
     const list = document.createElement("ol");
     list.className = "pattern-block__steps";
-    const steps = Array.isArray(data.steps) && data.steps.length ? data.steps : [{ instruction: "Add an instruction." }];
+    const steps = Array.isArray(data.steps) && data.steps.length ? data.steps : [{ instruction: "" }];
     const sourceSteps = [...source.querySelectorAll(".writer-pattern__steps > li")];
     steps.forEach((step, index) => {
       const item = document.createElement("li");
       const copy = document.createElement("span");
-      copy.textContent = String(step?.instruction || "Add an instruction.");
+      copy.textContent = String(step?.instruction || "");
       item.append(copy);
       const sourceImage = sourceSteps[index]?.querySelector(".writer-pattern__inline-step-media img, .writer-pattern__step-media");
       if (sourceImage) {
@@ -1432,7 +1433,15 @@ const reviewPatternElement = (source) => {
       list.append(item);
     });
     details.append(summary, list);
-    content.append(summaryStack, details);
+    const evidence = document.createElement("details");
+    evidence.className = "pattern-block__details";
+    evidence.dataset.mappingEvidence = "";
+    const evidenceSummary = document.createElement("summary");
+    evidenceSummary.textContent = "Mapping status";
+    const evidenceNote = document.createElement("p");
+    evidenceNote.textContent = previewLimitationText(patternContractDefinition(type, block.dataset.patternDefinitionVersion));
+    evidence.append(evidenceSummary, evidenceNote);
+    content.append(summaryStack, details, evidence);
   } else {
     const title = document.createElement("h4");
     title.textContent = patternTypeLabel(type);

@@ -23,10 +23,12 @@ import {
 } from "./article-package.js";
 import { FOLIO_PROTOTYPE_VERSION } from "./version.js";
 import {
+  hasStartedByNote,
   normalizeReviewNotes,
   projectReviewTruth,
   reviewAttentionLabel,
   reviewFindingsLabel,
+  STARTED_BY_TITLE,
 } from "./review-bundle.js";
 import {
   FOLIO_REVISION_COMPARE_VERSION,
@@ -2771,6 +2773,7 @@ import {
           ? `Imported Markdown "${parsed.title || filename}" into My drafts.`
           : `Imported "${parsed.title || filename}" into this browser.`;
     showToast(`${importedNotice}${parsed.droppedDraftNotice || ""}`);
+    offerStartedBy();
     return { ok: true, documentId: targetDocumentId };
   };
 
@@ -4196,6 +4199,39 @@ import {
     return true;
   };
 
+  const startedByForm = document.querySelector("[data-started-by]");
+  const startedByName = startedByForm?.querySelector("[data-started-by-name]");
+  const draftAsksWhoStarted = (documentId) => isCustomDraftId(documentId)
+    || documentId === "scratch"
+    || templateDocument(documentId);
+  const offerStartedBy = () => {
+    if (!startedByForm) return;
+    const show = draftAsksWhoStarted(currentDocumentId) && !hasStartedByNote(workflow);
+    startedByForm.hidden = !show;
+  };
+  const writeStartedBy = (name) => {
+    if (!draftAsksWhoStarted(currentDocumentId) || hasStartedByNote(workflow)) {
+      if (startedByForm) startedByForm.hidden = true;
+      return;
+    }
+    const clean = String(name || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    recordActivity({
+      kind: "decision",
+      title: STARTED_BY_TITLE,
+      body: clean ? `${clean} · Writer` : "Writer",
+    });
+    if (startedByForm) startedByForm.hidden = true;
+    updateReviewUI();
+    saveLocal({ announce: false });
+    captureDocumentState();
+    showToast(clean ? `Started by ${clean}.` : "Saved this draft as started in Writer.");
+  };
+  startedByForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    writeStartedBy(startedByName?.value || "");
+  });
+  startedByForm?.querySelector("[data-started-by-skip]")?.addEventListener("click", () => writeStartedBy(""));
+
   const switchDocument = (documentId, { hydrateWriter = true, forceFreshState = false, closeArticles = true } = {}) => {
     if (!articleConfigs[documentId]) return;
     flushAutoSave();
@@ -4244,6 +4280,7 @@ import {
       if (closeArticles && articlesDialog.open) articlesDialog.close();
       captureDocumentState();
       if (isBlankLikeDocument(documentId) && !state.title) writerTitle.focus();
+      offerStartedBy();
     };
     if (hydrateWriter && state.writerHasSavedDraft && state.writerContent) {
       return hydrateLocalWriterDocument(state.writerContent).then((hydrated) => {

@@ -123,6 +123,30 @@ textarea:focus-visible,
   display: none !important;
 }
 
+.started-by {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.started-by[hidden] {
+  display: none;
+}
+
+.started-by p,
+.started-by label {
+  margin: 0;
+}
+
+.started-by input {
+  margin-left: var(--space-2);
+}
+
 .concept-boundary {
   position: fixed;
   z-index: 180;

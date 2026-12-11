@@ -23,7 +23,7 @@ const THEME_PATH = "theme.json";
 const THEME_TEMP_PATH = "theme.json.tmp";
 const THEME_COLOR = /^#[0-9A-Fa-f]{6}$/u;
 const THEME_IMAGE_HASH = /^[a-f0-9]{64}$/u;
-const THEME_KEYS = new Set(["version", "background", "text", "link", "font", "logo"]);
+const THEME_KEYS = new Set(["version", "background", "text", "link", "font", "layout", "logo"]);
 const articlePath = (id) => `articles/${id}.json`;
 const imagePath = (hash) => `images/${hash}`;
 const reviewTempPath = (id) => `articles/${id}.json.tmp`;
@@ -181,6 +181,7 @@ export const CENTER_THEME_DEFAULTS = Object.freeze({
   text: "#323631",
   link: "#2f6567",
   font: "serif",
+  layout: "stack",
   logo: "",
 });
 
@@ -218,6 +219,8 @@ export const readCenterTheme = async (filesystem) => {
   };
   const font = raw.font === "sans" || raw.font === "serif" ? raw.font : CENTER_THEME_DEFAULTS.font;
   if (raw.font != null && raw.font !== "" && font !== raw.font) notes.push("Font stayed serif.");
+  const layout = raw.layout === "sidebar" || raw.layout === "stack" ? raw.layout : CENTER_THEME_DEFAULTS.layout;
+  if (raw.layout != null && raw.layout !== "" && layout !== raw.layout) notes.push("Layout stayed stack.");
   return {
     source: "theme.json",
     values: {
@@ -225,6 +228,7 @@ export const readCenterTheme = async (filesystem) => {
       text: colorValue("Text", raw.text, CENTER_THEME_DEFAULTS.text),
       link: colorValue("Link", raw.link, CENTER_THEME_DEFAULTS.link),
       font,
+      layout,
       logo: typeof raw.logo === "string" ? raw.logo.trim() : "",
     },
     notes,
@@ -249,11 +253,15 @@ const themeColorOrDefault = (label, value, fallback, notes) => {
   return fallback;
 };
 
-export const compileCenterTheme = ({ background, text, link, font, logo, imageHashes } = {}) => {
+export const compileCenterTheme = ({ background, text, link, font, layout, logo, imageHashes } = {}) => {
   const notes = [];
   const nextFont = font === "sans" ? "sans" : "serif";
   if (font != null && font !== "" && font !== "sans" && font !== "serif") {
     notes.push("Font stayed serif.");
+  }
+  const nextLayout = layout === "sidebar" ? "sidebar" : "stack";
+  if (layout != null && layout !== "" && layout !== "sidebar" && layout !== "stack") {
+    notes.push("Layout stayed stack.");
   }
   let nextLogo = String(logo ?? "").trim().toLowerCase();
   if (!nextLogo) nextLogo = "";
@@ -270,6 +278,7 @@ export const compileCenterTheme = ({ background, text, link, font, logo, imageHa
     text: themeColorOrDefault("Text", text, CENTER_THEME_DEFAULTS.text, notes),
     link: themeColorOrDefault("Link", link, CENTER_THEME_DEFAULTS.link, notes),
     font: nextFont,
+    layout: nextLayout,
     logo: nextLogo,
   };
   return {

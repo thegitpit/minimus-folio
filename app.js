@@ -3129,7 +3129,7 @@ import {
   const showCenterTheme = (values, notes, writable) => {
     if (!centerThemeSection) return;
     centerThemeSection.hidden = false;
-    for (const name of ["background", "text", "link", "font", "logo"]) {
+    for (const name of ["background", "text", "link", "font", "layout", "logo"]) {
       const field = centerThemeField(name);
       if (field) field.value = values[name] ?? "";
     }
@@ -3159,7 +3159,7 @@ import {
       theme = await readCenterTheme(filesystem);
     } catch {
       theme = {
-        values: { background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", logo: "" },
+        values: { background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "" },
         notes: ["theme.json could not be read, so these are the built-in colors."],
       };
     }
@@ -3189,6 +3189,7 @@ import {
         text: centerThemeField("text")?.value,
         link: centerThemeField("link")?.value,
         font: centerThemeField("font")?.value,
+        layout: centerThemeField("layout")?.value,
         logo: centerThemeField("logo")?.value,
       };
       saveTheme.disabled = true;

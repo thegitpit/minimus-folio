@@ -44,7 +44,18 @@ const fingerprintRecord = (value) => Object.freeze({
 });
 
 const normalizedText = (value) => String(value || "").replace(/\s+/gu, " ").trim();
-const excerpt = (node) => articlePlainText(node).slice(0, 120) || null;
+const EXCERPT_LIMIT = 120;
+// Keep a word whole when the cut allows it, and always mark a shortened excerpt.
+const markedExcerpt = (value) => {
+  const text = normalizedText(value);
+  if (!text) return null;
+  if (text.length <= EXCERPT_LIMIT) return text;
+  const window = text.slice(0, EXCERPT_LIMIT);
+  const lastSpace = window.lastIndexOf(" ");
+  const cut = lastSpace >= 40 ? lastSpace : EXCERPT_LIMIT;
+  return `${text.slice(0, cut).trimEnd()}…`;
+};
+const excerpt = (node) => markedExcerpt(articlePlainText(node));
 const displayValue = (value) => value === null || value === undefined ? null : String(value);
 const pathFor = (index, suffix = "") => `doc.content[${index}]${suffix}`;
 
@@ -566,8 +577,8 @@ const titleMetadataChange = (baseline, current, baselineMetadata, currentMetadat
     identity: { strategy: "position", value: "title_metadata" },
     detail: fields,
     excerpt: {
-      baseline: normalizedText(baseline.title).slice(0, 120) || null,
-      current: normalizedText(current.title).slice(0, 120) || null,
+      baseline: markedExcerpt(baseline.title),
+      current: markedExcerpt(current.title),
     },
     protected: false,
   };

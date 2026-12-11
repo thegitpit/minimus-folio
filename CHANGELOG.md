@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Aligned the README, portable demo instructions, in-app guides, and sample help center with the v1.1 publishing workflow, including local automation and rollback.
+- Navigation procedure’s Screenshot field opens the image gallery, with Choose file next to the drop note, and asks for alt text when a new figure is inserted.
+- The HTML review file and the ZIP image handoff wait for a clear Article Health gate, and the disabled button says why.
+- Media earns space and Clean handoff say they did not run, and why, when the draft has no image or no link. A check that did not run is not labeled Needs a person.
+- The first Revision compare stays empty until the draft changes or a checkpoint is saved. Sample comparison data on the starter guide keeps its own origin, and shortened excerpts are marked.
 
 ## [1.1.0]
 

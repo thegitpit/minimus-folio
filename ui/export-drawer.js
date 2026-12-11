@@ -206,6 +206,16 @@ const summaryEl = (text) => {
   return el;
 };
 
+const articleHealthDownloadReason = (health) => {
+  if (health && health.status !== "unavailable" && health.summary?.review_readiness?.gate === "clear") return "";
+  if (health?.status === "unavailable") return "Article Health could not run, so this download stays off.";
+  const count = health?.summary?.blocker;
+  if (Number.isInteger(count) && count > 0) {
+    return `${count} blocker${count === 1 ? "" : "s"} must be fixed before this download.`;
+  }
+  return "Article Health must be clear before this download.";
+};
+
 export const createExportController = ({
   drawerBody,
   reviewDialog,
@@ -440,17 +450,23 @@ export const createExportController = ({
     cancel.className = "quiet-button";
     cancel.dataset.drawerCancel = "";
     cancel.textContent = "Close";
+    const downloadReason = articleHealthDownloadReason(health);
     const download = document.createElement("button");
     download.type = "button";
     download.className = "quiet-button";
     download.dataset.packageDownload = "";
     download.disabled = downloadBlocked;
-    download.textContent = "Download review data (JSON)";
+    download.textContent = downloadBlocked
+      ? `Download review data (JSON) — ${downloadReason}`
+      : "Download review data (JSON)";
     const handoff = document.createElement("button");
     handoff.type = "button";
     handoff.className = "review-button";
     handoff.dataset.imageHandoffDownload = "";
-    handoff.textContent = "Download review file with images (.zip)";
+    handoff.disabled = downloadBlocked;
+    handoff.textContent = downloadBlocked
+      ? `Download review file with images (.zip) — ${downloadReason}`
+      : "Download review file with images (.zip)";
     actions.append(handoff, cancel);
     if (downloadBlocked && !blockers.length) {
       const explainHealth = document.createElement("button");
@@ -543,6 +559,15 @@ export const createExportController = ({
   };
 
   const prepareImageHandoff = async (button) => {
+    const downloadReason = articleHealthDownloadReason(flushIssues());
+    if (downloadReason) {
+      if (button) {
+        button.disabled = true;
+        button.textContent = `Download review file with images (.zip) — ${downloadReason}`;
+      }
+      showToast(downloadReason);
+      return;
+    }
     if (button?.disabled) return;
     const status = drawerBody.querySelector("[data-image-handoff-status]");
     const originalLabel = button?.textContent || "Download review file with images (.zip)";
@@ -649,6 +674,13 @@ export const createExportController = ({
   };
 
   const downloadReadableReviewBundle = async () => {
+    const downloadReason = articleHealthDownloadReason(flushIssues());
+    if (downloadReason) {
+      reviewBundleControl.disabled = true;
+      reviewBundleHint.textContent = downloadReason;
+      showToast(downloadReason);
+      return;
+    }
     const { filename, blob } = await readableReviewFile();
     downloadBlob(blob, filename);
     showToast(`Downloaded ${filename}. Local review evidence only.`);
@@ -719,6 +751,12 @@ export const createExportController = ({
     try {
       if (isHealthReportDirty()) await new Promise((resolve) => window.setTimeout(resolve, 300));
       if (request !== reviewFilePreparation || !reviewDialog.open) return;
+      const downloadReason = articleHealthDownloadReason(flushIssues());
+      if (request !== reviewFilePreparation || !reviewDialog.open) return;
+      if (downloadReason) {
+        reviewBundleHint.textContent = downloadReason;
+        return;
+      }
       const { blob, imageCount } = await readableReviewFile(null, null, false);
       if (request !== reviewFilePreparation) return;
       reviewBundleHint.textContent = `For the reviewer: what changed, ${imageCount} ${imageCount === 1 ? "image" : "images"}, blockers and unknowns · ${(blob.size / 1024).toFixed(1)} KB (${blob.size.toLocaleString()} bytes)`;

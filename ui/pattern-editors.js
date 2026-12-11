@@ -41,6 +41,42 @@ const el = (tag, text, className) => {
   return element;
 };
 
+const macroAssetField = ({ key, label, value = "", path = key, asset = null, onChoose }) => {
+  const wrapper = el("div", undefined, "macro-field macro-field--asset");
+  const id = `macro-field-${path.replace(/[^a-z0-9]+/giu, "-")}`;
+  const labelElement = el("label", label);
+  labelElement.id = `${id}-label`;
+  const hidden = document.createElement("input");
+  hidden.type = "hidden";
+  hidden.id = id;
+  hidden.value = value || "";
+  hidden.dataset.macroField = key;
+  hidden.dataset.macroFieldPath = path;
+  const preview = el("div", undefined, "macro-asset");
+  preview.dataset.macroAsset = key;
+  if (asset?.src) {
+    const image = document.createElement("img");
+    image.src = asset.src;
+    image.alt = "";
+    preview.append(image, el("span", asset.alt ? `${asset.title || asset.filename || "Image"} · ${asset.alt}` : `${asset.title || asset.filename || "Image"} · alt text missing`));
+  } else {
+    preview.append(el("span", "No screenshot chosen. Pick one from the image gallery."));
+  }
+  const choose = el("button", asset?.src ? "Change image" : "Choose image", "review-button");
+  choose.type = "button";
+  choose.dataset.macroChooseAsset = key;
+  choose.setAttribute("aria-labelledby", `${id}-label`);
+  choose.addEventListener("click", () => onChoose?.());
+  wrapper.append(labelElement, preview, hidden, choose);
+  const error = el("p", "", "field-error");
+  error.id = `${id}-error`;
+  error.dataset.macroErrorFor = path;
+  error.dataset.fieldError = "";
+  error.hidden = true;
+  wrapper.append(error);
+  return wrapper;
+};
+
 const macroInput = ({ key, label, type, value = "", path = key }) => {
   const wrapper = el("div", undefined, "macro-field");
   const id = `macro-field-${path.replace(/[^a-z0-9]+/giu, "-")}`;
@@ -149,6 +185,8 @@ export const createPatternEditors = ({
   getCenterFilesystem = () => null,
   getArticleDocument = () => null,
   applyPatternInstance = () => false,
+  assetById = () => null,
+  openAssetPicker = () => {},
 }) => {
   let editingPattern = null;
   let activePatternType = null;
@@ -555,7 +593,7 @@ export const createPatternEditors = ({
   const showMacroPatternEditor = (block, type, stagedValues = null, insertionOrigin = null) => {
     const insertedVersion = Number(block?.dataset.patternDefinitionVersion);
     const definition = (insertedVersion && macroDefinitionAtVersion(type, insertedVersion)) || patternDefinition(type);
-    const data = !block && stagedValues ? stagedValues : readPatternData(block);
+    const data = stagedValues || readPatternData(block);
     openDrawer("Section pattern", block ? `Edit ${definition.label}` : `Insert ${definition.label}`, "macro-pattern-editor");
     const form = el("form", undefined, "focused-form macro-pattern-form");
     form.dataset.macroPatternForm = type;
@@ -600,10 +638,34 @@ export const createPatternEditors = ({
       add.dataset.addFaqEntry = "";
       form.append(list, add);
     } else {
+      const openFieldGallery = (fieldKey) => {
+        const values = Object.fromEntries(
+          [...form.querySelectorAll("[data-macro-field]")].map((input) => [input.dataset.macroField, input.value]),
+        );
+        openAssetPicker({
+          kind: "screenshot",
+          field: fieldKey,
+          values,
+          type,
+          instanceId: block?.dataset.instanceId || null,
+          insertionOrigin: insertionOrigin || form.dataset.patternInsertionOrigin || null,
+        });
+      };
       definition.fields.forEach((field) => {
+        const label = `${field.label}${field.required ? " · required" : " · optional"}`;
+        if (field.type === "asset") {
+          form.append(macroAssetField({
+            key: field.key,
+            label,
+            value: data[field.key] || "",
+            asset: assetById(data[field.key]),
+            onChoose: () => openFieldGallery(field.key),
+          }));
+          return;
+        }
         form.append(macroInput({
           key: field.key,
-          label: `${field.label}${field.required ? " · required" : " · optional"}`,
+          label,
           type: field.type === "textarea" ? "textarea" : "text",
           value: data[field.key] || "",
         }));
@@ -622,7 +684,7 @@ export const createPatternEditors = ({
     });
     renumberFaqEntries();
     presentSharedSection(block?.dataset.instanceId || null);
-    form.querySelector("[data-macro-field]")?.focus();
+    form.querySelector("textarea, input:not([type='hidden'])")?.focus();
   };
 
   const explicitlyUpdatePattern = (instanceId) => {

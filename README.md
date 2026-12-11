@@ -18,7 +18,7 @@ Open a sample guide, draft with reusable sections, and preview the page. Export 
 **[Browse the Minimus Folio Help Center →](https://thegitpit.github.io/minimus-folio/help/)**
 
 - **Browser-local & offline-first**: Zero backend, zero accounts, zero external network requests (`connect-src 'none'`). Drafts, comments, checkpoints, and the Storyblok mapping stay in this browser.
-- **Article Health**: Checks headings, links, images, alt text, and preview freshness. Review also shows six writing standards: Answer first, Key takeaways, Question headings, Fewer richer blocks, Media earns space, and Clean handoff. Each one reads Met, Suggestion, or Needs a person. Suggestions stay advisory. The review download waits until Article Health reports no blockers.
+- **Article Health**: Checks headings, links, images, alt text, and preview freshness. Review also shows six writing standards: Answer first, Key takeaways, Question headings, Fewer richer blocks, Media earns space, and Clean handoff. Each one reads Met, Suggestion, or Did not run. Media earns space does not run when the draft has no image, and Clean handoff does not run when the draft has no link. A check that did not run is not labeled Needs a person. Suggestions stay advisory. The HTML review file, the ZIP image handoff, and the JSON download wait until Article Health is clear. A disabled download says why.
 - **Revision Compare & checkpoints**: Inspect text, structure, and image changes against an earlier baseline, or save your own local checkpoint. **Show changes** offers five views and remembers the choice in this browser: Change list, Edits in place, Only the new words, Current beside updated, and Changes hidden.
 - **Files you can carry**: Copy or download Markdown, download an HTML review report, or export JSON and a ZIP that includes available images. The HTML report and review JSON include comments and decision notes. From **Choose an article**, import Minimus Folio JSON, Tiptap JSON, Markdown, or Storyblok JSON. Importing review JSON restores those notes on the draft the file belongs to. Markdown does not include them. Files larger than 2 MB are refused. Review can also export Storyblok Richtext v2, or Blok JSON from a component mapping stored in this browser.
 - **Shared help center**: Save articles to a center folder and publish a static site with categories, breadcrumbs, and ranked search. Preview the changes, approve revisions, and roll back to the previous build. [Publish a public directory](#publish-a-public-directory)
@@ -39,7 +39,7 @@ The portable demo runs offline with Node.js 24+. The walkthrough is tested in Ch
 
 ## Try it with a sample draft
 
-The editor opens **Create and save your first draft**. Change the opening paragraph, wait for **Saved in this browser**, and reload to see it persist. Open **Preview** to read the draft. In **Review**, try **Revision compare** against the earlier sample and download a review file.
+The editor opens **Create and save your first draft**. Change the opening paragraph, wait for **Saved in this browser**, and reload to see it persist. Open **Preview** to read the draft. In **Review**, **Revision compare** stays empty until you change the draft or save a checkpoint. The starter guide also shows labeled sample comparison data, with its own origin rather than the time you opened the page. Download a review file after Article Health is clear.
 
 ![Revision compare in Edits in place shows the original and edited opening paragraph](docs/revision-compare.png)
 

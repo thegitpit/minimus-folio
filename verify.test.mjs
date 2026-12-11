@@ -606,7 +606,11 @@ test("Fresh browser walkthrough and exported files", async (t) => {
   await expect(p.locator("[data-writer-title]")).toHaveText(guides[0].title);
   await surface("review");
   await action("revision-compare");
-  await expect(drawer).toContainText("1 change since the earlier guide");
+  await expect(drawer.locator(".revision-compare__status")).toContainText("No changes since the starting guide");
+  await expect(drawer.locator("[data-revision-sample]")).toContainText("Sample comparison data");
+  await expect(drawer.locator("[data-revision-sample]")).toContainText("Start typing in Writer");
+  await expect(drawer.locator("[data-revision-sample]")).toContainText("2026-12-05T00:00:00Z");
+  await expect(drawer.locator(".revision-change")).toHaveCount(0);
   await action("close-drawer");
   const marker = "Local walkthrough edit";
   const commentText = "Carry this comment in the review file";
@@ -640,8 +644,11 @@ test("Fresh browser walkthrough and exported files", async (t) => {
   await expect(drawer).toContainText("0 blockers");
   await action("back-to-review");
   await action("revision-compare");
-  await expect(drawer).toContainText("Start typing in Writer");
-  await expect(drawer).toContainText(marker);
+  await expect(drawer.locator(".revision-compare__status")).toContainText("since the starting guide");
+  await expect(drawer.locator("[data-revision-sample]")).toContainText("Sample comparison data");
+  await expect(drawer.locator("[data-revision-sample]")).toContainText("Start typing in Writer");
+  await expect(drawer.locator(".revision-change--changed")).toContainText(marker);
+  await expect(drawer.locator(".revision-change--changed")).not.toContainText("Start typing in Writer");
   await action("back-to-review");
   const html = await download("[data-review-bundle-download]", "review.html");
   const mdPath = await download("[data-markdown-download]", "draft.md");
@@ -661,7 +668,7 @@ test("Fresh browser walkthrough and exported files", async (t) => {
     marker,
     "What changed",
     "Article Health",
-    "Start typing in Writer",
+    "Make a change in the opening",
     "Comments and decisions",
     commentText,
     decisionText,
@@ -881,11 +888,19 @@ test("Review file badges, section kinds, and article goal summaries", async () =
   assert.equal(EDITORIAL_HEALTH_CHECK_IDS.includes("title_missing"), false);
   const metFile = renderReviewBundle(compileReviewBundle({ title: "Met", articleHealth: met }));
   assert.match(coverageRow(metFile, "answer-first"), /class="badge pass">pass</);
-  assert.doesNotMatch(coverageRow(metFile, "answer-first"), /Needs a person/);
-  assert.match(coverageRow(metFile, "key-takeaways"), /Needs a person/);
+  assert.doesNotMatch(coverageRow(metFile, "answer-first"), /Needs a person|Did not run/);
+  assert.match(coverageRow(metFile, "key-takeaways"), /Did not run/);
+  assert.doesNotMatch(coverageRow(metFile, "key-takeaways"), /Needs a person/);
   assert.equal(compileReviewBundle({ articleHealth: met }).article_health.coverage
     .find((check) => check.check_id === "key-takeaways").verdict, "pass");
-  assert.match(coverageRow(metFile, "image_alt_missing"), /Needs a person/);
+  assert.match(coverageRow(metFile, "image_alt_missing"), /Did not run/);
+  assert.doesNotMatch(coverageRow(metFile, "image_alt_missing"), /Needs a person/);
+  assert.match(coverageRow(metFile, "media-proof"), /Did not run/);
+  assert.match(coverageRow(metFile, "media-proof"), /no image/);
+  assert.doesNotMatch(coverageRow(metFile, "media-proof"), /Needs a person/);
+  assert.match(coverageRow(metFile, "relative-link-handoff"), /Did not run/);
+  assert.match(coverageRow(metFile, "relative-link-handoff"), /no link/);
+  assert.doesNotMatch(coverageRow(metFile, "relative-link-handoff"), /Needs a person/);
   assert.match(coverageRow(metFile, "title_missing"), /class="badge pass">pass</);
 
   const suggested = healthFor([
@@ -994,6 +1009,34 @@ test("Review file badges, section kinds, and article goal summaries", async () =
   }
 });
 
+test("Revision excerpts mark a shortened cut and keep a word whole", () => {
+  const words = `${"alpha ".repeat(30)}omega`;
+  const token = "x".repeat(140);
+  const compared = (text) => compileRevisionComparison({
+    baseline: {
+      title: "Titled draft",
+      immutable: true,
+      source_kind: "imported_source",
+      captured_at: "2026-12-05T00:00:00Z",
+      document: { type: "doc", content: [paragraph("Short baseline sentence.")] },
+    },
+    current: {
+      title: "Titled draft",
+      document: { type: "doc", content: [paragraph(text)] },
+    },
+    generatedFrom: { entry_mode: "existing", local_document_id: "excerpt", prototype_version: "test" },
+  });
+  const wordCut = compared(words).changes.find((change) => change.excerpt?.current)?.excerpt.current;
+  assert.ok(wordCut.endsWith("…"));
+  const body = wordCut.slice(0, -1);
+  assert.ok(body.length <= 120);
+  assert.equal(words.startsWith(body), true);
+  assert.equal(words[body.length], " ");
+  assert.match(body, /\S$/u);
+  const hardCut = compared(token).changes.find((change) => change.excerpt?.current)?.excerpt.current;
+  assert.equal(hardCut, `${"x".repeat(120)}…`);
+});
+
 test("Editorial standards, compare display, article goals, and review file", async (t) => {
   const server = createDemoServer();
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -1023,15 +1066,28 @@ test("Editorial standards, compare display, article goals, and review file", asy
   const drawer = p.locator("[data-drawer]");
   const canvas = p.locator("[data-article-canvas]");
   await p.goto(origin + "/");
+  await action("insert-pattern");
+  await click("[data-pattern-choice='navigation-procedure']");
+  await expect(drawer.locator("[data-macro-choose-asset='screenshot']")).toBeVisible();
+  await expect(drawer.locator("input[data-macro-field='screenshot']")).toHaveAttribute("type", "hidden");
+  await expect(drawer.locator("input[type='text'][data-macro-field='screenshot']")).toHaveCount(0);
+  await drawer.locator("[data-macro-choose-asset='screenshot']").click();
+  await expect(drawer.locator("[data-asset-choose-file]")).toBeVisible();
+  await expect(drawer.locator("[data-asset-drop-note]")).toContainText("drop an image");
+  await expect(drawer.locator("[data-asset-file-input]")).toHaveAttribute("accept", /png/);
+  await action("close-drawer");
   await surface("review");
   await action("issues");
   await p.getByRole("button", { name: "Check again" }).click();
   await expect(drawer).toContainText("0 blockers");
   const standardIds = await drawer.locator("[data-health-standard]").evaluateAll((nodes) => nodes.map((node) => node.dataset.healthStandard));
   assert.deepEqual(standardIds, [...EDITORIAL_HEALTH_CHECK_IDS]);
-  await expect(drawer.locator('[data-health-standard="media-proof"]')).toContainText("Needs a person");
+  await expect(drawer.locator('[data-health-standard="media-proof"]')).toContainText("Did not run");
+  await expect(drawer.locator('[data-health-standard="media-proof"]')).toContainText("no image");
+  await expect(drawer.locator('[data-health-standard="media-proof"]')).not.toContainText("Needs a person");
   await expect(drawer.locator('[data-health-standard="media-proof"]')).not.toContainText("Met");
   await expect(drawer.locator('[data-health-standard="answer-first"]')).not.toContainText("Needs a person");
+  await expect(drawer.locator('[data-health-standard="answer-first"]')).not.toContainText("Did not run");
   const suggestion = drawer.locator('[data-health-standard-status="suggestion"]');
   if (await suggestion.count()) {
     const title = (await suggestion.first().innerText()).split("—")[0].trim();
@@ -1040,14 +1096,31 @@ test("Editorial standards, compare display, article goals, and review file", asy
   await action("back-to-review");
   await action("revision-compare");
   await expect(drawer.locator("[data-revision-view]")).toHaveValue("change-list");
-  await expect(drawer.locator(".revision-compare__status")).toContainText("1 change since the earlier guide");
+  await expect(drawer.locator(".revision-compare__status")).toContainText("No changes since the starting guide");
+  await expect(drawer.locator(".revision-change")).toHaveCount(0);
+  await expect(drawer.locator("[data-revision-sample]")).toContainText("Sample comparison data");
+  await expect(drawer.locator("[data-revision-sample]")).toContainText("Start typing in Writer");
+  await expect(drawer.locator("[data-revision-sample]")).toContainText("2026-12-05T00:00:00Z");
+  await action("close-drawer");
+  await editor.locator(":scope > p").first().click();
+  await p.keyboard.press("Home");
+  await p.keyboard.insertText("Compared ");
+  await expect(p.locator("[data-save-state]").first()).toHaveText("Saved in this browser");
+  await surface("review");
+  await action("revision-compare");
+  await expect(drawer.locator(".revision-compare__status")).toContainText("1 change since the starting guide");
   await expect(drawer).toContainText("Text edited");
-  await expect(drawer).toContainText("Start typing in Writer");
-  await drawer.locator("[data-revision-view]").selectOption("in-place");
-  await expect(drawer.locator(".revision-change--changed s")).toContainText("Start typing in Writer");
   await expect(drawer.locator(".revision-change--changed")).toContainText(guides[0].lead.slice(0, 24));
+  await expect(drawer.locator(".revision-change--changed")).toContainText("Compared");
+  await expect(drawer.locator(".revision-change--changed")).not.toContainText("Start typing in Writer");
+  await expect(drawer.locator("[data-revision-sample]")).toContainText("Start typing in Writer");
+  await drawer.locator("[data-revision-view]").selectOption("in-place");
+  await expect(drawer.locator(".revision-change--changed s")).toContainText(guides[0].lead.slice(0, 24));
+  await expect(drawer.locator(".revision-change--changed s")).not.toContainText("Start typing in Writer");
+  await expect(drawer.locator(".revision-change--changed")).toContainText("Compared");
   await expect(drawer.locator(".revision-change--changed")).not.toContainText("Text edited");
   await drawer.locator("[data-revision-view]").selectOption("new-words");
+  await expect(drawer.locator(".revision-change--changed")).toContainText("Compared");
   await expect(drawer.locator(".revision-change--changed")).toContainText(guides[0].lead.slice(0, 24));
   await expect(drawer.locator(".revision-change--changed")).not.toContainText("Start typing in Writer");
   await expect(drawer.locator(".revision-change--changed")).not.toContainText("→");
@@ -1055,10 +1128,11 @@ test("Editorial standards, compare display, article goals, and review file", asy
   const stack = drawer.locator(".revision-change__beside");
   await expect(stack.locator(".revision-change__role").nth(0)).toHaveText("Current");
   await expect(stack.locator(".revision-change__role").nth(1)).toHaveText("Updated");
-  await expect(stack.locator("p").nth(0)).toContainText("Start typing in Writer");
-  await expect(stack.locator("p").nth(1)).toContainText(guides[0].lead.slice(0, 24));
+  await expect(stack.locator("p").nth(0)).toContainText(guides[0].lead.slice(0, 24));
+  await expect(stack.locator("p").nth(0)).not.toContainText("Compared");
+  await expect(stack.locator("p").nth(1)).toContainText("Compared");
   await drawer.locator("[data-revision-view]").selectOption("hidden");
-  await expect(drawer.locator(".revision-compare__status")).toContainText("1 change since the earlier guide");
+  await expect(drawer.locator(".revision-compare__status")).toContainText("1 change since the starting guide");
   await expect(drawer.locator(".revision-category")).toHaveCount(0);
   await p.reload();
   await surface("review");
@@ -1080,8 +1154,13 @@ test("Editorial standards, compare display, article goals, and review file", asy
   await mkdir(resolve(".artifacts/walkthrough"), { recursive: true });
   await download.saveAs(reviewPath);
   const reviewHtml = await readFile(reviewPath, "utf8");
-  assert.match(reviewHtml.slice(reviewHtml.indexOf('id="comparison"'), reviewHtml.indexOf('id="section-kinds"')), /Start typing in Writer/);
-  assert.match(coverageRow(reviewHtml, "media-proof"), /Needs a person/);
+  const comparedSection = reviewHtml.slice(reviewHtml.indexOf('id="comparison"'), reviewHtml.indexOf('id="section-kinds"'));
+  assert.match(comparedSection, /Compared/);
+  assert.match(comparedSection, /Make a change in the opening/);
+  assert.doesNotMatch(comparedSection, /Start typing in Writer/);
+  assert.match(coverageRow(reviewHtml, "media-proof"), /Did not run/);
+  assert.match(coverageRow(reviewHtml, "media-proof"), /no image/);
+  assert.doesNotMatch(coverageRow(reviewHtml, "media-proof"), /Needs a person/);
   assert.doesNotMatch(reviewHtml, /<script/i);
   await p.locator("[data-review-dialog] button[aria-label='Close']").click();
   await action("insert-image");
@@ -1188,9 +1267,24 @@ test("Editorial standards, compare display, article goals, and review file", asy
   await expect(drawer.locator('[data-health-standard="question-headings"]')).toContainText("Met");
   await expect(drawer.locator("[data-health-standard-action='question-headings']")).toHaveCount(0);
   await action("back-to-review");
+  const blockedDownload = p.locator("[data-review-bundle-download]");
+  await expect(blockedDownload).toBeDisabled();
+  await expect(blockedDownload).toContainText("must be fixed before this download");
+  await click(".review-dialog__technical summary");
+  await action("export-package");
+  await expect(drawer.locator("[data-image-handoff-download]")).toBeDisabled();
+  await expect(drawer.locator("[data-image-handoff-download]")).toContainText("must be fixed before this download");
+  await expect(drawer.locator("[data-package-download]")).toBeDisabled();
+  await expect(drawer.locator("[data-package-download]")).toContainText("must be fixed before this download");
+  await action("close-drawer");
+  await surface("preview");
+  await action("refresh-preview");
+  await surface("review");
+  const readyDownload = p.locator("[data-review-bundle-download]");
+  await expect(readyDownload).toBeEnabled();
   const [goalDownload] = await Promise.all([
     p.waitForEvent("download"),
-    click("[data-review-bundle-download]"),
+    readyDownload.click(),
   ]);
   const goalPath = resolve(".artifacts/walkthrough/goal-review.html");
   await goalDownload.saveAs(goalPath);

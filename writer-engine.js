@@ -397,6 +397,12 @@ const patternBlock = (assetById) => TiptapNode.create({
         `Choose ${data.destination || "the destination"}.`,
         String(data.action || "Complete the action."),
       ];
+      const shot = assetById(String(data.screenshot || "")) || {};
+      const screenshotNodes = shot.src
+        ? [["figure", { class: "writer-pattern__media", "data-pattern-screenshot": "" }, ["img", { src: shot.src, alt: shot.alt || "" }]]]
+        : data.screenshot
+          ? [["p", { class: "writer-pattern__summary" }, `Screenshot: ${data.screenshot}`]]
+          : [];
       return [
         "aside",
         sharedAttributes,
@@ -406,7 +412,7 @@ const patternBlock = (assetById) => TiptapNode.create({
           { class: "writer-pattern__copy writer-pattern__navigation" },
           ["strong", {}, definitionEntry?.structure?.heading || "Navigate there"],
           ["ol", { class: "writer-pattern__steps" }, ...steps.map((step) => ["li", {}, step])],
-          ...(data.screenshot ? [["p", { class: "writer-pattern__summary" }, `Screenshot: ${data.screenshot}`]] : []),
+          ...screenshotNodes,
           ...(data.relatedArticle ? [["p", { class: "writer-pattern__summary" }, `Related article: ${data.relatedArticle}`]] : []),
         ],
         ["button", { type: "button", "data-edit-pattern": "", tabindex: "0" }, "Edit navigation procedure"],
@@ -1349,6 +1355,16 @@ const reviewPatternElement = (source) => {
       list.append(item);
     });
     content.append(heading, list);
+    const shot = source.querySelector("[data-pattern-screenshot] img");
+    if (shot) {
+      const figure = document.createElement("figure");
+      figure.className = "pattern-block__media";
+      const image = document.createElement("img");
+      image.src = shot.getAttribute("src") || "";
+      image.alt = shot.getAttribute("alt") || "";
+      figure.append(image);
+      content.append(figure);
+    }
     if (data.relatedArticle) {
       const related = document.createElement("p");
       related.textContent = `Related article: ${data.relatedArticle}`;

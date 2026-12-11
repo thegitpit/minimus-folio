@@ -1,4 +1,5 @@
 import { EDITORIAL_HEALTH_CHECK_IDS } from "../article-health.js";
+import { SAMPLE_COMPARISON_ORIGIN, SAMPLE_COMPARISON_TEXT } from "../guides.js";
 import { isCustomDraftId } from "../draft-library.js";
 import { REVISION_COMPARE_CATEGORY_IDS } from "../revision-compare.js";
 import { WRITER_PATTERN_INSERTION_ORIGINS } from "../section-editor/pattern-definitions.js";
@@ -414,11 +415,17 @@ export const createReviewDrawers = ({
       for (const id of EDITORIAL_HEALTH_CHECK_IDS) {
         const row = report.coverage.find((check) => check.check_id === id);
         const ran = report.eligible_check_ids?.includes(id) && row?.verdict !== "unknown";
-        const statusWord = !ran ? "Needs a person" : row.verdict === "fail" ? "Suggestion" : "Met";
+        const didNotRunDetail = id === "media-proof"
+          ? "This check did not run because the draft has no image."
+          : id === "relative-link-handoff"
+            ? "This check did not run because the draft has no link."
+            : "This check did not run.";
+        const statusWord = !ran ? "Did not run" : row.verdict === "fail" ? "Suggestion" : "Met";
         const item = el("li");
         item.dataset.healthStandard = id;
-        item.dataset.healthStandardStatus = statusWord === "Needs a person" ? "needs-a-person" : statusWord === "Suggestion" ? "suggestion" : "met";
+        item.dataset.healthStandardStatus = !ran ? "did-not-run" : statusWord === "Suggestion" ? "suggestion" : "met";
         item.append(el("span", `${standardTitles[id]} — ${statusWord}`));
+        if (!ran) item.append(el("p", didNotRunDetail, "article-health__standard-detail"));
         if (id === "key-takeaways" && statusWord === "Suggestion") {
           const finding = report.findings.find((candidate) => candidate.check_id === id);
           item.className = "article-health__standard";
@@ -619,6 +626,20 @@ export const createReviewDrawers = ({
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
     content.push(status);
+
+    if (currentDocumentId === "existing") {
+      const sample = el("section", undefined, "revision-sample");
+      sample.dataset.revisionSample = "";
+      const sampleLead = getWriterEditor()?.state.doc.firstChild?.textContent?.replace(/\s+/gu, " ").trim() || "";
+      sample.append(
+        el("h3", "Sample comparison data"),
+        el("p", "This sample shows how a change is displayed. It is not an edit you made, and it is not stamped with the time you opened this page."),
+        el("p", `Sample origin: ${SAMPLE_COMPARISON_ORIGIN}`, "revision-sample__origin"),
+        el("p", `Earlier sample: ${SAMPLE_COMPARISON_TEXT}`),
+        el("p", sampleLead ? `Current opening: ${sampleLead}` : "Current opening: the draft has no opening paragraph."),
+      );
+      content.push(sample);
+    }
 
     const view = readRevisionCompareView();
     const viewControl = el("label", undefined, "revision-compare__view");

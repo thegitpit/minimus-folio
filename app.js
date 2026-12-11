@@ -1,4 +1,4 @@
-import { guides, guideHTML, earlierRevision, related, catalog } from "./guides.js";
+import { guides, guideHTML, earlierRevision, related, catalog, SAMPLE_COMPARISON_ORIGIN } from "./guides.js";
 import { createDraftSummary, writeDraftSummary, removeDraftSummary, readDraftSummary, TEMPLATE_DOCUMENT_IDS } from "./draft-summary.js";
 import { compileArticleHealth, linkAuthorityForDocument } from "./article-health.js";
 import { createAssetUI } from "./ui/asset-ui.js";
@@ -775,10 +775,10 @@ import {
     : "imported_source";
   const revisionReferenceLabel = (selection = revisionBaselineSelection) => selection === "checkpoint" || isBlankLikeDocument(currentDocumentId)
     ? "Since your checkpoint"
-    : templateDocument(currentDocumentId) ? "Since the initial template" : currentDocumentId === "existing" ? "Since the earlier guide" : "Since the starting guide";
+    : templateDocument(currentDocumentId) ? "Since the initial template" : "Since the starting guide";
   const revisionSourceLabel = (documentId) => templateDocument(documentId)
     ? "Initial template"
-    : documentId === "existing" ? "Earlier guide" : "Starting guide";
+    : "Starting guide";
   const normalizedRevisionDocument = (documentValue) =>
     persistableWriterDocumentJSON(documentValue);
 
@@ -792,7 +792,9 @@ import {
   };
 
   const revisionFixtureDocument = (documentId) => {
-    if (documentId === "existing" && writerInitialJSON) return earlierRevision(JSON.parse(writerInitialJSON));
+    if (documentId === "existing" && writerInitialJSON) {
+      return normalizedRevisionDocument(JSON.parse(writerInitialJSON));
+    }
     const state = documentStates.get(documentId);
     const candidate = state?.writerInitialContent
       || (documentId === currentDocumentId ? writerInitialContent : null);
@@ -859,7 +861,7 @@ import {
       if (demoStorage.getItem(key) !== null) return true;
       demoStorage.setItem(key, JSON.stringify(revisionSnapshotRecord({
         documentId,
-        documentValue: documentId === "existing" ? earlierRevision(documentValue) : documentValue,
+        documentValue,
         title,
       })));
       invalidateRevisionBaselineCache(documentId);
@@ -912,6 +914,25 @@ import {
     }
     if (stored.document?.type !== "doc" || !Array.isArray(stored.document.content)) {
       return { record: null, reason: "corrupt_snapshot" };
+    }
+    if (!checkpoint && documentId === "existing") {
+      const fixture = revisionFixtureDocument(documentId);
+      if (fixture) {
+        let synthetic = null;
+        try {
+          synthetic = normalizedRevisionDocument(earlierRevision(structuredClone(fixture)));
+        } catch {
+          synthetic = null;
+        }
+        if (synthetic && contentFingerprint(stored.document) === contentFingerprint(synthetic)) {
+          stored = {
+            ...stored,
+            document: fixture,
+            captured_at: SAMPLE_COMPARISON_ORIGIN,
+            fixture_fingerprint: contentFingerprint(fixture),
+          };
+        }
+      }
     }
     if (!checkpoint && stored.fixture_fingerprint !== contentFingerprint(stored.document)) {
       return { record: null, reason: "corrupt_snapshot" };
@@ -3311,6 +3332,78 @@ import {
     articlesFooter.append(centerFolderInput, centerReviewCheckInput, centerCatalogCheckInput, openCenterButton, openReadOnlyButton, saveCenterButton, checkReviewButton, checkCatalogButton);
   }
 
+  let openPatternEditor = () => {};
+
+  const stageWriterLocalImage = async (file) => {
+    const inspection = inspectWriterLocalImageFile(file);
+    if (!inspection.ok) {
+      showToast(inspection.reason);
+      return null;
+    }
+    try {
+      const bytes = await file.arrayBuffer();
+      const contentHash = await writerLocalImageContentHash(bytes);
+      await putWriterLocalImageBytes({
+        contentHash,
+        filename: inspection.filename,
+        contentType: inspection.contentType,
+        byteLength: inspection.byteLength,
+        bytes,
+      });
+      const objectUrl = objectUrlForLocalImageBytes(contentHash, bytes, inspection.contentType);
+      const asset = writerLocalImageAssetFromStage({
+        contentHash,
+        filename: inspection.filename,
+        contentType: inspection.contentType,
+        byteLength: inspection.byteLength,
+        mediaKind: inspection.mediaKind,
+        objectUrl,
+      });
+      rememberLocalAsset(asset);
+      return { asset, gifOverThreshold: inspection.gifOverThreshold };
+    } catch {
+      showToast("The image could not be kept in this browser, so it was not placed.");
+      return null;
+    }
+  };
+
+  const askForNewFigureAlt = (asset, place) => {
+    openDrawer("Image", "Alt text", "image-alt", { initialFocus: "[data-new-figure-alt]" });
+    const note = document.createElement("p");
+    note.className = "drawer-note";
+    note.textContent = "Describe what this image communicates. This alt text belongs to the new figure and stays in this browser.";
+    const form = document.createElement("div");
+    form.className = "focused-form";
+    const label = document.createElement("label");
+    label.textContent = "Alt text";
+    const input = document.createElement("textarea");
+    input.dataset.newFigureAlt = "";
+    input.value = asset.alt || "";
+    label.append(input);
+    form.append(label);
+    const actions = document.createElement("div");
+    actions.className = "drawer-actions";
+    const skip = document.createElement("button");
+    skip.type = "button";
+    skip.className = "quiet-button";
+    skip.textContent = "Skip for now";
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "review-button";
+    save.textContent = "Save alt text";
+    const finish = (alt) => {
+      const nextAlt = String(alt || "").replace(/\s+/g, " ").trim();
+      rememberLocalAsset({ ...assetById(asset.id), ...asset, alt: nextAlt });
+      place();
+      if (!nextAlt) showToast("Alt text is missing, so review remains blocked.");
+    };
+    skip.addEventListener("click", () => finish(""));
+    save.addEventListener("click", () => finish(input.value));
+    actions.append(skip, save);
+    drawerBody.replaceChildren(note, form, actions);
+    input.focus();
+  };
+
   const {
     showAssetInspector,
     assetHealthReport,
@@ -3350,6 +3443,13 @@ import {
     selectImage: (figure) => selectImage(figure),
     updateIssues: () => updateIssues(),
     showToast,
+    onChooseLocalFile: async (file) => {
+      const staged = await stageWriterLocalImage(file);
+      if (!staged) return;
+      const place = () => chooseAsset(staged.asset.id);
+      if (!String(staged.asset.alt || "").trim()) askForNewFigureAlt(staged.asset, place);
+      else place();
+    },
   });
 
   const inlinePatternText = (element) => element?.textContent?.replace(/\s+/g, " ").trim() || "";
@@ -3440,6 +3540,22 @@ import {
   const chooseAsset = (assetId) => {
     const asset = assetById(assetId);
     if (!asset) return;
+    if (patternAssetTarget?.kind === "screenshot" && currentSurface === "write" && writerEditor) {
+      const target = patternAssetTarget;
+      const block = target.instanceId
+        ? writerMount.querySelector(`[data-instance-id="${CSS.escape(target.instanceId)}"]`)
+        : null;
+      const values = { ...(target.values || {}), [target.field || "screenshot"]: asset.id };
+      patternAssetTarget = null;
+      openPatternEditor(
+        block && writerMount.contains(block) ? block : null,
+        target.type || "navigation-procedure",
+        values,
+        target.insertionOrigin || null,
+      );
+      showToast(asset.alt ? "Screenshot chosen" : "This image has no alt text yet, so review stays blocked until you add it.");
+      return;
+    }
     if (patternAssetTarget && currentSurface === "write" && writerEditor) {
       const target = patternAssetTarget;
       const targetBlock = writerMount.querySelector(`[data-instance-id="${CSS.escape(target.instanceId)}"]`);
@@ -3575,44 +3691,18 @@ import {
         return;
       }
 
-      const inspection = inspectWriterLocalImageFile(file);
-      if (!inspection.ok) {
-        showToast(inspection.reason);
-        return;
-      }
-
-      const bytes = await file.arrayBuffer();
-      const contentHash = await writerLocalImageContentHash(bytes);
-      await putWriterLocalImageBytes({
-        contentHash,
-        filename: inspection.filename,
-        contentType: inspection.contentType,
-        byteLength: inspection.byteLength,
-        bytes,
-      });
-      const objectUrl = objectUrlForLocalImageBytes(contentHash, bytes, inspection.contentType);
-      const asset = writerLocalImageAssetFromStage({
-        contentHash,
-        filename: inspection.filename,
-        contentType: inspection.contentType,
-        byteLength: inspection.byteLength,
-        mediaKind: inspection.mediaKind,
-        objectUrl,
-      });
-      rememberLocalAsset(asset);
-      const extraNote = " It stays in this browser, so add alt text before review"
-        + (inspection.gifOverThreshold ? ". Large GIFs are not uploaded." : "");
+      const staged = await stageWriterLocalImage(file);
+      if (!staged) return;
+      const extraNote = " It stays in this browser."
+        + (staged.gifOverThreshold ? " Large GIFs are not uploaded." : "");
       const pos = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
-      if (target.mode === "insert" && pos) editor.chain().focus().setTextSelection(pos.pos).run();
-      const instanceId = applyWriterAssetPlacement(asset, target, extraNote);
-      // Bind the action to this placement, not whichever image is selected later.
-      showToast(`${target.mode === "replace" ? "Replaced image with" : "Added"} ${asset.filename}.${extraNote}`, {
-        label: "Add alt text",
-        run: () => {
-          const figure = instanceId && writerMount.querySelector(`[data-instance-id="${CSS.escape(instanceId)}"]`);
-          if (figure) showLocalImageAltEditor(figure);
-        },
-      });
+      const place = () => {
+        const current = assetById(staged.asset.id) || staged.asset;
+        if (target.mode === "insert" && pos) editor.chain().focus().setTextSelection(pos.pos).run();
+        applyWriterAssetPlacement(current, target, extraNote);
+      };
+      if (!String(staged.asset.alt || "").trim()) askForNewFigureAlt(staged.asset, place);
+      else place();
     } catch {
       showToast("The image could not be kept in this browser, so it was not placed.");
     } finally {
@@ -3668,7 +3758,10 @@ import {
     getCenterFilesystem: () => centerFolderContext?.filesystem || null,
     getArticleDocument: () => writerDocumentJSON(),
     applyPatternInstance,
+    assetById,
+    openAssetPicker: (target) => showAssetPicker({ patternTarget: target }),
   });
+  openPatternEditor = showPatternEditor;
   syncSharedSectionFromSelection = syncSharedSectionInDrawer;
 
   const openManagedDialog = (managedElement) => {
@@ -4534,6 +4627,22 @@ import {
     const assetInspect = event.target.closest("[data-asset-inspect]")?.dataset.assetInspect;
     if (assetInspect) {
       showAssetInspector(assetInspect);
+      return;
+    }
+    if (event.target.closest("[data-screenshot-picker-back]")) {
+      const target = patternAssetTarget;
+      if (target?.kind === "screenshot") {
+        const block = target.instanceId
+          ? writerMount.querySelector(`[data-instance-id="${CSS.escape(target.instanceId)}"]`)
+          : null;
+        patternAssetTarget = null;
+        openPatternEditor(
+          block && writerMount.contains(block) ? block : null,
+          target.type || "navigation-procedure",
+          target.values || {},
+          target.insertionOrigin || null,
+        );
+      }
       return;
     }
     const assetChoice = event.target.closest("[data-asset-choice]")?.dataset.assetChoice;

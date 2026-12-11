@@ -11,7 +11,8 @@ Open http://127.0.0.1:4173/ and keep the terminal running. Pass --port <number>
 The demo runs offline. The walkthrough is tested in Chromium.
 
 Change a line in the opening guide, wait for "Saved in this browser", and reload
-to see it persist. Select Preview to read your draft, or Review to compare
+to see it persist. A new draft asks once who is starting it and saves that name
+as a decision note titled "Started by". Select Preview to read your draft, or Review to compare
 revisions, read the six writing standards, and download a review file.
 Revision compare stays empty until you change the draft or save a checkpoint.
 The starter guide includes labeled sample comparison data. Media earns space

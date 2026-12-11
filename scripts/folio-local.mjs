@@ -5,8 +5,8 @@ import { pathToFileURL } from "node:url";
 import { articlePlainText } from "../article-package.js";
 import { profileFields } from "../article-profile.js";
 import { compileCenterReview } from "../center-folder.js";
+import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
 import { parseImportedMarkdown } from "../draft-portability.js";
-import { startedByNote } from "../review-bundle.js";
 import { readDocx, readSavedArticleHtml, readTicketText } from "./inbox-sources.mjs";
 import { inspectWriterLocalImageFile, writerLocalImageAssetId } from "../local-image-drop.js";
 import { compileRevisionComparison } from "../revision-compare.js";
@@ -334,9 +334,9 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
       }
       const profile = profileFields(prepared.profile, prepared.confidence);
       const support = profile.profile === "support";
-      const notes = !previous && support
-        ? { comments: [], activity: [startedByNote({ source: "Inbox", filename: file })] }
-        : previous?.notes;
+      const notes = previous
+        ? previous.notes
+        : notesWithStartedBy(null, startedByNote({ source: "Inbox", filename: file }));
       const review = compileCenterReview({
         id, title, document, notes,
         publishable: previous?.publishable === true && (!support || profile.confidence === "validated"),

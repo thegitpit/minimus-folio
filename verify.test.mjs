@@ -21,9 +21,11 @@ import {
   FOLIO_REVIEW_BUNDLE_VERSION,
   compileLocalReviewData,
   compileReviewBundle,
+  hasStartedByNote,
   renderReviewBundle,
   reviewFindingsLabel,
   sectionKindsFromContent,
+  startedByNote,
 } from "./review-bundle.js";
 import { FOLIO_REVISION_COMPARE_VERSION, compileRevisionComparison, revisionHealthSignals } from "./revision-compare.js";
 import { createDraftSummary, DRAFT_SUMMARY_VERSION, isDraftSummary } from "./draft-summary.js";
@@ -388,6 +390,45 @@ test("Markdown export and JSON draft import are safe and round-trip cleanly", ()
   assert.equal(Object.hasOwn(polluted.document, "__proto__"), false);
   assert.equal(parseImportedDraftJSON("{bad").ok, false);
   assert.equal(parseImportedDraftJSON('{"hello":"world"}').ok, false);
+});
+
+test("Started by is a decision note for a Writer draft and a new inbox article", async () => {
+  const writer = startedByNote({ name: "Ada", source: "Writer", createdAt: "2026-12-10T20:00:00.000Z" });
+  assert.equal(writer.title, "Started by");
+  assert.equal(writer.body, "Ada · Writer");
+  assert.equal(hasStartedByNote({ activity: [writer] }), true);
+  const inbox = startedByNote({ source: "Inbox", filename: "getting-started.md", createdAt: "2026-12-10T20:00:00.000Z" });
+  assert.equal(inbox.body, "Inbox · getting-started.md");
+  const html = renderReviewBundle(compileReviewBundle({ title: "Starter", reviewNotes: { comments: [], activity: [writer, inbox] } }));
+  assert.match(html, /Started by/);
+  assert.match(html, /Ada · Writer/);
+  assert.match(html, /Inbox · getting-started\.md/);
+  const markdown = parseImportedDraftFile("# Title\n\nAda · Writer\n", { filename: "draft.md" });
+  assert.equal(markdown.reviewNotes ?? null, null);
+
+  const root = await mkdtemp(join(tmpdir(), "folio-started-by-"));
+  try {
+    const center = join(root, "center");
+    const inboxDir = join(root, "inbox");
+    const config = join(root, "config.json");
+    await mkdir(center);
+    await mkdir(inboxDir);
+    await writeFile(join(center, "catalog.json"), JSON.stringify({ version: 1, articles: [] }));
+    await writeFile(join(inboxDir, "getting-started.md"), "# Getting started\n\nOpen the screen.\n");
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site" }));
+    const intake = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "intake", config], { encoding: "utf8" });
+    assert.equal(intake.status, 0, intake.stderr);
+    const saved = JSON.parse(await readFile(join(center, "articles", "inbox-getting-started.json"), "utf8"));
+    assert.equal(saved.notes.activity[0].title, "Started by");
+    assert.equal(saved.notes.activity[0].body, "Inbox · getting-started.md");
+    const again = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "intake", config], { encoding: "utf8" });
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(JSON.parse(again.stdout).intake.articles[0].status, "unchanged");
+    const reread = JSON.parse(await readFile(join(center, "articles", "inbox-getting-started.json"), "utf8"));
+    assert.equal(reread.notes.activity.length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("Review JSON round-trips comments and decision notes outside Markdown", () => {
@@ -1874,6 +1915,19 @@ test("Browser multi-draft library and Markdown (.md) import", async (t) => {
   await p.locator('[data-action="articles"]:visible').click();
   await expect(p.locator("[data-custom-draft-card]")).toHaveCount(1);
   await p.locator('[data-action="new-custom-draft"]:visible').click();
+  const starter = p.locator("[data-started-by]");
+  await expect(starter).toBeVisible();
+  await starter.locator("[data-started-by-name]").fill("Ada");
+  await starter.locator("[data-started-by-save]").click();
+  await expect(starter).toBeHidden();
+  await p.locator('[data-surface="review"]:visible').click();
+  await p.locator('[data-action="activity"]:visible').click();
+  await expect(p.locator("[data-drawer]")).toContainText("Started by");
+  await expect(p.locator("[data-drawer]")).toContainText("Ada · Writer");
+  await p.locator('[data-action="close-drawer"]:visible').click();
+  await p.reload();
+  await expect(p.locator("[data-writer-title]")).toBeVisible();
+  await expect(starter).toBeHidden();
   await p.locator("[data-writer-title]").fill("Second Custom Draft");
   await editor.click();
   await p.keyboard.type("Second draft body text.");

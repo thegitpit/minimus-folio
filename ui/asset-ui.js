@@ -90,6 +90,7 @@ export const createAssetUI = ({
   selectImage,
   updateIssues,
   showToast,
+  onChooseLocalFile = async () => {},
 }) => {
   const showAssetInspector = (assetId) => {
     const asset = assetById(assetId);
@@ -218,9 +219,11 @@ export const createAssetUI = ({
       ? `Choose image for step ${patternTarget.index + 1}`
       : patternTarget?.kind === "summary-card"
         ? "Choose image for summary card"
-        : patternTarget
-          ? `Choose image for summary ${patternTarget.index + 1}`
-          : null;
+        : patternTarget?.kind === "screenshot"
+          ? "Choose screenshot"
+          : patternTarget
+            ? `Choose image for summary ${patternTarget.index + 1}`
+            : null;
     openDrawer("Image", patternTitle || (replace ? "Replace image" : "Choose image"), "assets", { initialFocus: "[data-asset-search]" });
     const sourceStatus = document.createElement("section");
     sourceStatus.className = "asset-source-status";
@@ -236,7 +239,30 @@ export const createAssetUI = ({
     sourceTopline.append(sourceTitle, sourceMode);
     sourceStatus.append(sourceTopline, sourceDetail, sourceFallback);
     const sourceLine = el("p", `${assetCatalog.mode === "read-receipt" ? "Source catalog" : "Guide images"} · ${formatAssetCaptureDate(assetCatalog.capturedAt)}`, "asset-source-line");
-    const sourceWarning = el("p", `${sourceDetail.textContent} ${sourceFallback.textContent}`, "asset-source-warning");
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.accept = "image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif";
+    fileInput.hidden = true;
+    fileInput.dataset.assetFileInput = "";
+    const chooseFile = el("button", "Choose file", "review-button");
+    chooseFile.type = "button";
+    chooseFile.dataset.assetChooseFile = "";
+    chooseFile.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files?.[0];
+      fileInput.value = "";
+      if (file) void onChooseLocalFile(file);
+    });
+    const dropNote = document.createElement("div");
+    dropNote.className = assetCatalog.mode === "read-receipt" ? "asset-drop-note" : "asset-source-warning asset-drop-note";
+    dropNote.dataset.assetDropNote = "";
+    dropNote.append(
+      el("p", assetCatalog.mode === "read-receipt"
+        ? "You can also drop an image into your draft. It stays in this browser."
+        : `${sourceDetail.textContent} You can also drop an image into your draft. It stays in this browser.`),
+      chooseFile,
+      fileInput,
+    );
     const searchLabel = document.createElement("label");
     searchLabel.className = "asset-search";
     const searchText = el("span", assetCatalog.mode === "read-receipt" ? "Search current and related assets" : "Search guide images");
@@ -397,9 +423,17 @@ export const createAssetUI = ({
     }
     tagFilter.append(createTagButton("", assets.length), ...orderedTags.map(([tag, count]) => createTagButton(tag, count)));
     search.addEventListener("input", () => renderAssets(search.value));
+    const screenshotBack = patternTarget?.kind === "screenshot"
+      ? el("button", "Back to navigation procedure", "quiet-button")
+      : null;
+    if (screenshotBack) {
+      screenshotBack.type = "button";
+      screenshotBack.dataset.screenshotPickerBack = "";
+    }
     drawerBody.replaceChildren(
+      ...(screenshotBack ? [screenshotBack] : []),
       sourceLine,
-      ...(assetCatalog.mode === "read-receipt" ? [] : [sourceWarning]),
+      dropNote,
       searchLabel,
       ...(assetCatalog.mode === "read-receipt" ? [scopeFilter] : []),
       tagFilter,

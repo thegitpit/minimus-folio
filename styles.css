@@ -2769,6 +2769,41 @@ textarea:focus-visible,
   padding: var(--space-3);
 }
 
+.asset-drop-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.asset-drop-note p {
+  margin: 0;
+  flex: 1 1 16rem;
+}
+
+.macro-field--asset .macro-asset {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+.macro-field--asset .macro-asset img {
+  width: 4.5rem;
+  height: auto;
+  border-radius: var(--radius-control);
+}
+
+.revision-sample {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  padding: var(--space-3);
+}
+
+.revision-sample h3 {
+  margin: 0 0 var(--space-2);
+}
+
 .asset-provenance > summary {
   cursor: pointer;
   color: var(--muted);

@@ -13,6 +13,10 @@ The demo runs offline. The walkthrough is tested in Chromium.
 Change a line in the opening guide, wait for "Saved in this browser", and reload
 to see it persist. Select Preview to read your draft, or Review to compare
 revisions, read the six writing standards, and download a review file.
+Revision compare stays empty until you change the draft or save a checkpoint.
+The starter guide includes labeled sample comparison data. Media earns space
+does not run without an image, and Clean handoff does not run without a link.
+The HTML review file and the ZIP stay off until Article Health is clear.
 
 "Choose an article" opens My drafts first: New blank draft, Duplicate current,
 and Import draft (.json, .md). The library keeps the 50 newest drafts and names

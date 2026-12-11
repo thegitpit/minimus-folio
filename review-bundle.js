@@ -313,12 +313,18 @@ const badge = (value) => {
       : ["warning", "review", "suggestion", "info"].includes(value) ? "attention" : "unknown";
   return `<span class="badge ${tone}">${escapeHTML(value)}</span>`;
 };
-const coverageBadge = (check, eligibleIds) => {
-  const skipped = check?.verdict === "pass"
-    && Array.isArray(eligibleIds)
-    && !eligibleIds.includes(check.check_id);
-  return badge(skipped ? "Needs a person" : check?.verdict);
+const checkDidNotRun = (check, eligibleIds) => check?.verdict === "pass"
+  && Array.isArray(eligibleIds)
+  && !eligibleIds.includes(check.check_id);
+const didNotRunReason = (check) => {
+  if (check?.check_id === "media-proof") return "Did not run: no image.";
+  if (check?.check_id === "relative-link-handoff") return "Did not run: no link.";
+  return "Did not run.";
 };
+const coverageBadge = (check, eligibleIds) => badge(checkDidNotRun(check, eligibleIds) ? "Did not run" : check?.verdict);
+const coverageReason = (check, eligibleIds) => checkDidNotRun(check, eligibleIds)
+  ? didNotRunReason(check)
+  : (check?.reason ?? "No reason recorded.");
 const unknown = (reason) => `<p class="notice unknown">${badge("unknown")} ${escapeHTML(reason)}</p>`;
 const valueHTML = (value, isLink = false) => {
   if (value === null || value === undefined) return "<em>not recorded</em>";
@@ -559,7 +565,7 @@ ${reviewNotesHTML(bundle.review_notes)}
 <section id="asset-health"><h2>Asset Health</h2>${assetHealthHTML(bundle)}</section>
 <section id="freshness"><h2>Preview freshness</h2>${freshnessHTML(bundle)}</section>
 <section id="coverage"><h2>Recorded rationale</h2>${!health.available ? unknown(`Article Health unavailable: ${health.unavailable_reason} Coverage is incomplete; unknown is not pass.`) : ""}
-${health.coverage.length ? `<table><thead><tr><th>Check / group</th><th>Verdict</th><th>Recorded reason</th></tr></thead><tbody>${health.coverage.map((check) => `<tr><th scope="row">${escapeHTML(check.check_id)}<br><small>${escapeHTML(check.group)}</small></th><td>${coverageBadge(check, health.eligible_check_ids)}</td><td>${escapeHTML(check.reason ?? "No reason recorded.")}</td></tr>`).join("")}</tbody></table>` : unknown("No coverage checks were recorded.")}</section>
+${health.coverage.length ? `<table><thead><tr><th>Check / group</th><th>Verdict</th><th>Recorded reason</th></tr></thead><tbody>${health.coverage.map((check) => `<tr><th scope="row">${escapeHTML(check.check_id)}<br><small>${escapeHTML(check.group)}</small></th><td>${coverageBadge(check, health.eligible_check_ids)}</td><td>${escapeHTML(coverageReason(check, health.eligible_check_ids))}</td></tr>`).join("")}</tbody></table>` : unknown("No coverage checks were recorded.")}</section>
 <section id="evidence"><h2>Evidence</h2>${definitionList([["Generated in this browser (UTC, minute)", bundle.generated_at], ["Minimus Folio version", bundle.prototype_version], ["Review file contract", bundle.schema_version], ...Object.entries(bundle.contracts)])}</section>
 <footer>Generated in Minimus Folio for offline review.</footer>
 </main></body></html>`;

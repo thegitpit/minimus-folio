@@ -48,15 +48,15 @@ export const guides = [
     sections: [
       [
         "What needs attention?",
-        "Select Article health. Read the six writing standards first: Answer first, Key takeaways, Question headings, Fewer richer blocks, Media earns space, and Clean handoff. Each one says Met, Suggestion, or Needs a person. Then start with blockers, and consider warnings and suggestions. An unavailable check still needs your judgment. Return to Write to fix the draft, refresh Preview and check again.",
+        "Select Article health. Read the six writing standards first: Answer first, Key takeaways, Question headings, Fewer richer blocks, Media earns space, and Clean handoff. Each one says Met, Suggestion, or Did not run. Media earns space does not run when the draft has no image. Clean handoff does not run when the draft has no link. A check that did not run is not labeled Needs a person. Then start with blockers, and consider warnings and suggestions. Return to Write to fix the draft, refresh Preview and check again.",
       ],
       [
         "What changed?",
-        "In Review, select Revision compare. Try it on Create and save your first draft to see how the opening changed. Show changes offers Change list, Edits in place, Only the new words, Current beside updated, and Changes hidden. That choice stays in this browser. Choose Save checkpoint to compare later edits with the current draft. Comparing leaves the draft alone.",
+        "In Review, select Revision compare. The first comparison is empty until you change the draft or save a checkpoint. Create and save your first draft also shows sample comparison data, labeled as a sample, so you can see how a change is displayed. That sample keeps its own origin and is not stamped with the time you opened the page. Show changes offers Change list, Edits in place, Only the new words, Current beside updated, and Changes hidden. That choice stays in this browser. Choose Save checkpoint to compare later edits with the current draft. Comparing leaves the draft alone.",
       ],
       [
         "How do I share the result?",
-        "In Review, choose Download review file. Open the downloaded HTML and check the findings, the revision summary, and any comments or decision notes. The HTML report and the review JSON include those notes. Importing that JSON restores them on the draft the file belongs to. Markdown stays the article and does not include the notes. Check image availability before sharing. For a ZIP with article data, the report and available images, expand Review data (JSON), choose Open export options and then select Download review file with images (.zip). Export options can also copy or download Markdown. Importing that Markdown restores the section patterns along with the text. Storyblok export writes Richtext v2 or Blok JSON. Import those files later from Choose an article. You decide who receives the file.",
+        "In Review, choose Download review file. The HTML review file, the ZIP with images, and the JSON download stay off until Article Health is clear. The disabled button says why. Open the downloaded HTML and check the findings, the revision summary, and any comments or decision notes. The HTML report and the review JSON include those notes. Importing that JSON restores them on the draft the file belongs to. Markdown stays the article and does not include the notes. Check image availability before sharing. For a ZIP with article data, the report and available images, expand Review data (JSON), choose Open export options and then select Download review file with images (.zip). Export options can also copy or download Markdown. Importing that Markdown restores the section patterns along with the text. Storyblok export writes Richtext v2 or Blok JSON. Import those files later from Choose an article. You decide who receives the file.",
       ],
       [
         "How do I prepare an article to publish?",
@@ -67,6 +67,8 @@ export const guides = [
 ];
 
 const capturedAt = "2026-12-05T00:00:00Z";
+export const SAMPLE_COMPARISON_ORIGIN = capturedAt;
+export const SAMPLE_COMPARISON_TEXT = "Start typing in Writer. Minimus Folio saves your changes.";
 export const related = {
   schemaVersion: "minimus-folio-guides.v1",
   capturedAt,
@@ -120,7 +122,7 @@ export function earlierRevision(doc) {
   earlier.content[0].content = [
     {
       type: "text",
-      text: "Start typing in Writer. Minimus Folio saves your changes.",
+      text: SAMPLE_COMPARISON_TEXT,
     },
   ];
   return earlier;

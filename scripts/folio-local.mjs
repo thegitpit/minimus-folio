@@ -7,7 +7,7 @@ import { profileFields } from "../article-profile.js";
 import { compileCenterReview } from "../center-folder.js";
 import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
 import { parseImportedMarkdown } from "../draft-portability.js";
-import { readDocx, readSavedArticleHtml, readTicketText } from "./inbox-sources.mjs";
+import { readConfluenceZip, readDocx, readOpenApi, readSavedArticleHtml, readTicketText, readZendeskBackup, splitChangelog } from "./inbox-sources.mjs";
 import { inspectWriterLocalImageFile, writerLocalImageAssetId } from "../local-image-drop.js";
 import { compileRevisionComparison } from "../revision-compare.js";
 import { generateReleaseNotes } from "./generate-release-notes.mjs";
@@ -60,7 +60,8 @@ const listMarkdownInbox = async (inbox) => {
       if (entry.isDirectory()) {
         if (SKIP_INBOX_DIRS.has(entry.name)) continue;
         await walk(join(directory, entry.name), rel);
-      } else if (entry.isFile() && /\.(?:md|markdown|html|docx|txt)$/iu.test(entry.name)) {
+      } else if (entry.isFile() && (/\.(?:md|markdown|html|docx|txt|zip)$/iu.test(entry.name)
+        || /^(?:openapi\.(?:json|ya?ml)|articles\.json|zendesk-articles\.json)$/iu.test(entry.name))) {
         files.push(rel);
       }
     }
@@ -259,6 +260,100 @@ const prepareDocx = async (bytes) => {
   return { document, title: parsed.title, images, skippedImages: [], profile: "product" };
 };
 
+const materializeBlocks = (blocks, skippedImages = []) => {
+  const images = new Map();
+  const skipped = [...skippedImages];
+  const next = [];
+  for (const block of blocks) {
+    if (block.type === "image" && (!block.src || /^https?:/iu.test(block.src) || block.src.startsWith("//"))) {
+      if (block.src) skipped.push(block.src);
+      continue;
+    }
+    if (block.type !== "image-bytes") {
+      next.push(block);
+      continue;
+    }
+    if (imageExtension(block.bytes) === "bin") throw new Error(`Unrecognized image bytes: ${block.filename}`);
+    const hash = digest(block.bytes);
+    images.set(hash, Buffer.from(block.bytes));
+    next.push({ type: "image", src: "", alt: block.alt || "Image", hash, filename: block.filename });
+  }
+  const document = blocksToDocument(next);
+  const embedded = next.filter((block) => block.hash);
+  let cursor = 0;
+  for (const node of document.content) {
+    if (node.type !== "assetBlock") continue;
+    const sourceBlock = embedded[cursor++];
+    if (!sourceBlock) continue;
+    node.attrs = {
+      ...node.attrs,
+      src: "",
+      assetId: writerLocalImageAssetId(sourceBlock.hash),
+      localStaged: true,
+      contentHash: sourceBlock.hash,
+      filename: sourceBlock.filename,
+    };
+  }
+  setHeadingAnchors(document);
+  return { document, images, skippedImages: skipped, profile: "product" };
+};
+
+const piece = (path, title, prepared) => ({ path, prepared: { ...prepared, title } });
+
+const expandInboxFile = async (file, bytes, inbox, sourcePaths, pathPrefix) => {
+  const base = basename(file);
+  const extension = extname(file).toLowerCase();
+  if (/^changelog\.(?:md|markdown)$/iu.test(base)) {
+    const sections = splitChangelog(bytes.toString("utf8"));
+    if (sections.length) {
+      return sections.map((section) => {
+        const parsed = parseImportedMarkdown(`# ${section.title}\n\n${section.body}`, { filename: file });
+        if (!parsed.ok) throw new Error(parsed.error);
+        setHeadingAnchors(parsed.document);
+        return piece(`${pathPrefix}/changelog-${slug(section.title)}`, parsed.title || section.title, {
+          document: parsed.document, images: new Map(), skippedImages: [], profile: "product",
+        });
+      });
+    }
+  }
+  if (extension === ".zip") {
+    const parsed = readConfluenceZip(bytes);
+    if (!parsed.ok) throw new Error(parsed.error);
+    return parsed.pages.map((page) => piece(
+      `${pathPrefix}/confluence-${slug(page.title)}`,
+      page.title,
+      materializeBlocks(page.blocks, page.skippedImages),
+    ));
+  }
+  if (/^openapi\.(?:json|ya?ml)$/iu.test(base)) {
+    const parsed = readOpenApi(bytes.toString("utf8"));
+    if (!parsed.ok) throw new Error(parsed.error);
+    return parsed.articles.map((article) => piece(
+      `${pathPrefix}/openapi-${slug(article.slug)}`,
+      article.title,
+      materializeBlocks(article.blocks),
+    ));
+  }
+  if (/^(?:articles|zendesk-articles)\.json$/iu.test(base)) {
+    const parsed = readZendeskBackup(bytes.toString("utf8"));
+    if (!parsed.ok) throw new Error(parsed.error);
+    return parsed.articles.map((article) => piece(
+      `${pathPrefix}/zendesk-${slug(String(article.id || article.title))}`,
+      article.title,
+      materializeBlocks(article.blocks),
+    ));
+  }
+  const path = articlePathFor(file, pathPrefix);
+  const prepared = extension === ".html"
+    ? await prepareSavedHtml(file, bytes.toString("utf8"), inbox)
+    : extension === ".docx"
+      ? await prepareDocx(bytes)
+      : extension === ".txt"
+        ? prepareTicket(file, bytes.toString("utf8"))
+        : await prepareMarkdown(file, bytes.toString("utf8"), inbox, sourcePaths);
+  return [{ path, prepared }];
+};
+
 const prepareTicket = (source, raw) => {
   const parsed = readTicketText(raw, basename(source));
   if (parsed.preamble) {
@@ -282,14 +377,24 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
   if (!Array.isArray(catalog?.articles)) throw new Error("The center must contain a catalog.json with an articles array.");
   const names = await listMarkdownInbox(inbox);
   const sourcePaths = new Map(names.map((file) => [file, articlePathFor(file, pathPrefix)]));
-  const counts = new Map();
-  for (const path of sourcePaths.values()) counts.set(path, (counts.get(path) || 0) + 1);
   const planned = [];
   const articles = [];
   const issues = [];
-  for (const [file, path] of sourcePaths) {
+  const units = [];
+  for (const file of names) {
     try {
-      const stem = path.slice(path.lastIndexOf("/") + 1);
+      const bytes = await readFile(join(inbox, file));
+      units.push(...(await expandInboxFile(file, bytes, inbox, sourcePaths, pathPrefix)).map((item) => ({ file, bytes, ...item })));
+    } catch (error) {
+      issues.push({ file, reason: error.message });
+    }
+  }
+  const counts = new Map();
+  for (const unit of units) counts.set(unit.path, (counts.get(unit.path) || 0) + 1);
+  for (const unit of units) {
+    const { file, path, prepared, bytes } = unit;
+    try {
+      const stem = path.slice(pathPrefix.length + 1).replaceAll("/", "-");
       if (!stem || counts.get(path) > 1) throw new Error("The filename needs a unique article slug.");
       const id = `inbox-${stem}`;
       const entries = catalog.articles.filter((row) => row?.id === id || String(row?.path || "").replace(/\/+$/u, "") === path);
@@ -304,16 +409,6 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
       if ((row && !previous) || (previous && (previous.article?.local_document_id !== id || receipt?.file !== file))) {
         throw new Error(`An existing article or catalog row already uses ${id}.`);
       }
-      const absolute = join(inbox, file);
-      const bytes = await readFile(absolute);
-      const extension = extname(file).toLowerCase();
-      const prepared = extension === ".html"
-        ? await prepareSavedHtml(file, bytes.toString("utf8"), inbox)
-        : extension === ".docx"
-          ? await prepareDocx(bytes)
-          : extension === ".txt"
-            ? prepareTicket(file, bytes.toString("utf8"))
-            : await prepareMarkdown(file, bytes.toString("utf8"), inbox, sourcePaths);
       const { images, document, title } = prepared;
       const nextCategory = row?.category ?? category;
       const input = digest(JSON.stringify([bytes.toString("utf8"), document, Array.from(images.keys()), nextCategory, path]));

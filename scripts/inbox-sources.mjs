@@ -33,6 +33,8 @@ const attr = (tag, name) => {
   return decodeEntities(match?.[1] || match?.[2] || match?.[3] || "").trim();
 };
 
+export const blocksFromHtml = (html) => htmlBlocks(html);
+
 const htmlBlocks = (html) => {
   const blocks = [];
   let index = 0;
@@ -146,13 +148,13 @@ export const readZip = (bytes) => {
     const name = data.subarray(nameStart, nameStart + nameLength).toString("utf8");
     const start = nameStart + nameLength + extraLength;
     if ((flags & 0x8) && compressedSize === 0) {
-      throw new Error("This Word file uses a zip layout Folio cannot read.");
+      throw new Error("This zip uses a layout Folio cannot read.");
     }
     const payload = data.subarray(start, start + compressedSize);
-    if (payload.length !== compressedSize) throw new Error("This Word file is incomplete.");
+    if (payload.length !== compressedSize) throw new Error("This zip is incomplete.");
     let content = payload;
     if (method === 8) content = inflateRawSync(payload);
-    else if (method !== 0) throw new Error("This Word file uses a compression Folio cannot read.");
+    else if (method !== 0) throw new Error("This zip uses a compression Folio cannot read.");
     if (!name.endsWith("/")) files.set(name.replaceAll("\\", "/"), Buffer.from(content));
     offset = start + compressedSize;
   }
@@ -227,4 +229,281 @@ export const readTicketText = (raw, filename = "ticket.txt") => {
     document: supportDocument(filled),
     preamble: preamble.join("\n").trim(),
   };
+};
+
+const regionById = (html, id) => {
+  const open = new RegExp(`<([a-z0-9]+)\\b[^>]*\\bid\\s*=\\s*["']${id}["'][^>]*>`, "iu").exec(html);
+  if (!open) return null;
+  const tag = open[1].toLowerCase();
+  let index = open.index + open[0].length;
+  let depth = 1;
+  const token = new RegExp(`<(/?)${tag}\\b[^>]*>`, "giu");
+  token.lastIndex = index;
+  let match = token.exec(html);
+  while (match) {
+    depth += match[1] ? -1 : 1;
+    if (depth === 0) return html.slice(index, match.index);
+    match = token.exec(html);
+  }
+  return null;
+};
+
+const confluenceTitle = (html, filename) => {
+  const titled = plainText(regionById(html, "title-text") || "");
+  if (titled) return titled.slice(0, 240);
+  const fromTag = plainText((/<title>([\s\S]*?)<\/title>/iu.exec(html) || [])[1] || "")
+    .replace(/\s+[-–].*$/u, "")
+    .trim();
+  if (fromTag) return fromTag.slice(0, 240);
+  return filename.replace(/\.html$/iu, "").split("/").at(-1).replace(/[-_]+/gu, " ").trim().slice(0, 240) || "Untitled page";
+};
+
+export const readConfluenceZip = (bytes) => {
+  let files;
+  try {
+    files = readZip(bytes);
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+  const pages = [];
+  for (const [name, content] of files) {
+    if (!/\.html?$/iu.test(name) || /(^|\/)index\.html?$/iu.test(name)) continue;
+    const html = content.toString("utf8");
+    const body = regionByClass(html, "wiki-content") || regionById(html, "main-content") || regionById(html, "content");
+    if (body == null) continue;
+    const blocks = [];
+    const skippedImages = [];
+    for (const block of htmlBlocks(body)) {
+      if (block.type !== "image") {
+        blocks.push(block);
+        continue;
+      }
+      if (!block.src || /^https?:/iu.test(block.src) || block.src.startsWith("//")) {
+        if (block.src) skippedImages.push(block.src);
+        continue;
+      }
+      let decoded = block.src.split("?")[0].split("#")[0];
+      try { decoded = decodeURIComponent(decoded); } catch { /* keep the literal path */ }
+      const dir = name.includes("/") ? name.slice(0, name.lastIndexOf("/") + 1) : "";
+      const parts = [];
+      for (const segment of `${dir}${decoded.replace(/^\.\//u, "")}`.split("/")) {
+        if (!segment || segment === ".") continue;
+        if (segment === "..") parts.pop();
+        else parts.push(segment);
+      }
+      const media = files.get(parts.join("/"));
+      if (!media) {
+        skippedImages.push(block.src);
+        continue;
+      }
+      blocks.push({ type: "image-bytes", alt: block.alt || "Image", filename: parts.at(-1) || "image.png", bytes: media });
+    }
+    if (!blocks.some((block) => block.type !== "image-bytes" && block.text)) continue;
+    pages.push({ title: confluenceTitle(html, name), blocks, skippedImages });
+  }
+  if (!pages.length) return { ok: false, error: "This zip has no Confluence page." };
+  return { ok: true, pages, files };
+};
+
+const unquote = (value) => {
+  const text = String(value || "").trim();
+  if ((text.startsWith("\"") && text.endsWith("\"")) || (text.startsWith("'") && text.endsWith("'"))) {
+    return text.slice(1, -1);
+  }
+  return text;
+};
+
+const yamlScalar = (value) => {
+  const text = unquote(value);
+  if (text === "true") return true;
+  if (text === "false") return false;
+  if (text === "null" || text === "~" || text === "") return text === "" ? "" : null;
+  if (/^-?\d+$/u.test(text)) return Number(text);
+  return text;
+};
+
+export const parseSimpleYaml = (source) => {
+  const lines = String(source || "").replace(/\r\n?/gu, "\n").split("\n")
+    .filter((line) => line.trim() && !/^\s*#/u.test(line));
+  let index = 0;
+  const indentOf = (line) => line.match(/^ */u)[0].length;
+  const parse = (level) => {
+    let map = null;
+    let list = null;
+    while (index < lines.length) {
+      const line = lines[index];
+      const indent = indentOf(line);
+      if (indent < level) break;
+      if (indent > level) throw new Error("This OpenAPI file has a YAML indent Folio cannot read.");
+      const body = line.slice(indent);
+      if (body.startsWith("- ")) {
+        if (map) throw new Error("This OpenAPI file mixes a list into a map Folio cannot read.");
+        list = list || [];
+        index += 1;
+        const rest = body.slice(2).trim();
+        const keyed = /^([^:#][^:]*):\s*(.*)$/u.exec(rest);
+        if (!keyed) {
+          list.push(yamlScalar(rest));
+          continue;
+        }
+        const key = unquote(keyed[1]);
+        const inline = keyed[2].trim();
+        const item = {};
+        if (inline === "|" || inline === ">") {
+          const chunk = [];
+          while (index < lines.length && indentOf(lines[index]) > indent) {
+            chunk.push(lines[index].slice(indent + 2));
+            index += 1;
+          }
+          item[key] = chunk.join(inline === "|" ? "\n" : " ").trim();
+        } else if (inline === "") {
+          item[key] = parse(indent + 2);
+        } else {
+          item[key] = yamlScalar(inline);
+        }
+        if (index < lines.length && indentOf(lines[index]) === indent + 2 && !lines[index].trim().startsWith("- ")) {
+          const more = parse(indent + 2);
+          if (more && typeof more === "object" && !Array.isArray(more)) Object.assign(item, more);
+        }
+        list.push(item);
+        continue;
+      }
+      const keyed = /^([^:#][^:]*):\s*(.*)$/u.exec(body);
+      if (!keyed) throw new Error("This OpenAPI file has a YAML line Folio cannot read.");
+      if (list) throw new Error("This OpenAPI file mixes a map into a list Folio cannot read.");
+      map = map || {};
+      index += 1;
+      const key = unquote(keyed[1]);
+      const inline = keyed[2].trim();
+      if (inline === "|" || inline === ">") {
+        const chunk = [];
+        while (index < lines.length && indentOf(lines[index]) > indent) {
+          chunk.push(lines[index].slice(indent + 2));
+          index += 1;
+        }
+        map[key] = chunk.join(inline === "|" ? "\n" : " ").trim();
+      } else if (inline === "") {
+        map[key] = parse(indent + 2);
+      } else {
+        map[key] = yamlScalar(inline);
+      }
+    }
+    return list || map || {};
+  };
+  return parse(0);
+};
+
+const openApiDocument = (spec) => {
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return null;
+  if (!spec.openapi && !spec.swagger) return null;
+  return spec;
+};
+
+const operationArticles = (spec) => {
+  const paths = spec.paths && typeof spec.paths === "object" ? spec.paths : {};
+  const methods = ["get", "post", "put", "patch", "delete"];
+  const articles = [];
+  for (const [route, item] of Object.entries(paths)) {
+    if (!item || typeof item !== "object") continue;
+    for (const method of methods) {
+      const operation = item[method];
+      if (!operation || typeof operation !== "object") continue;
+      const summary = String(operation.summary || `${method.toUpperCase()} ${route}`).trim();
+      const blocks = [];
+      if (operation.description) blocks.push({ type: "paragraph", text: String(operation.description).trim() });
+      const parameters = Array.isArray(operation.parameters) ? operation.parameters : [];
+      if (parameters.length) {
+        blocks.push({ type: "heading", level: 2, text: "Parameters" });
+        for (const parameter of parameters) {
+          if (!parameter?.name) continue;
+          const detail = [parameter.name, parameter.in ? `(${parameter.in})` : "", parameter.description ? `: ${parameter.description}` : ""]
+            .filter(Boolean).join(" ");
+          blocks.push({ type: "paragraph", text: detail.replace(/\s+/gu, " ").trim() });
+        }
+      }
+      const responses = operation.responses && typeof operation.responses === "object" ? operation.responses : {};
+      const codes = Object.keys(responses);
+      if (codes.length) {
+        blocks.push({ type: "heading", level: 2, text: "Responses" });
+        for (const code of codes) {
+          const response = responses[code] || {};
+          blocks.push({ type: "paragraph", text: `${code}: ${response.description || ""}`.trim() });
+        }
+      }
+      if (!blocks.length) blocks.push({ type: "paragraph", text: summary });
+      articles.push({
+        title: summary.slice(0, 240),
+        slug: `${method}-${String(route).replace(/[{}]/gu, "")}`,
+        blocks,
+      });
+    }
+  }
+  return articles;
+};
+
+export const readOpenApi = (raw) => {
+  const text = String(raw || "").trim();
+  if (!text) return { ok: false, error: "This OpenAPI file is empty." };
+  let spec;
+  try {
+    spec = text.startsWith("{") ? JSON.parse(text) : parseSimpleYaml(text);
+  } catch (error) {
+    return { ok: false, error: error.message || "This OpenAPI file could not be read." };
+  }
+  const document = openApiDocument(spec);
+  if (!document) return { ok: false, error: "This file is not an OpenAPI document." };
+  const articles = operationArticles(document);
+  if (!articles.length) return { ok: false, error: "This OpenAPI file has no operations." };
+  return { ok: true, articles };
+};
+
+export const readZendeskBackup = (raw) => {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(raw || ""));
+  } catch {
+    return { ok: false, error: "This JSON file is not a Zendesk article backup." };
+  }
+  const articles = Array.isArray(parsed) ? parsed : parsed?.articles;
+  if (!Array.isArray(articles) || !articles.some((article) => article && typeof article.title === "string" && typeof article.body === "string")) {
+    return { ok: false, error: "This JSON file is not a Zendesk article backup." };
+  }
+  const kept = [];
+  let skippedDrafts = 0;
+  for (const article of articles) {
+    if (!article || typeof article.title !== "string") continue;
+    if (article.draft === true) {
+      skippedDrafts += 1;
+      continue;
+    }
+    const blocks = blocksFromHtml(String(article.body || ""));
+    if (!blocks.some((block) => block.type !== "image" && block.text)) continue;
+    kept.push({ title: article.title.slice(0, 240), blocks, id: article.id });
+  }
+  if (!kept.length) return { ok: false, error: "This Zendesk backup has no published article." };
+  return { ok: true, articles: kept, skippedDrafts };
+};
+
+export const splitChangelog = (raw) => {
+  const lines = String(raw || "").replace(/\r\n?/gu, "\n").split("\n");
+  const sections = [];
+  let title = "";
+  let buf = [];
+  const flush = () => {
+    const body = buf.join("\n").trim();
+    const clean = title.replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1").replace(/^\[|\]$/gu, "").trim();
+    if (clean && body) sections.push({ title: clean.slice(0, 240), body });
+    buf = [];
+  };
+  for (const line of lines) {
+    const heading = /^##\s+(.+?)\s*$/u.exec(line);
+    if (heading) {
+      flush();
+      title = heading[1];
+      continue;
+    }
+    if (title) buf.push(line);
+  }
+  flush();
+  return sections;
 };

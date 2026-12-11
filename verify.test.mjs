@@ -16,7 +16,7 @@ import { compileRelatedLinkFinder } from "./related-link-finder.js";
 import { compileArticlePackage, serializeArticlePackage } from "./article-package.js";
 import { compileArticleHealth, FOLIO_ARTICLE_HEALTH_VERSION, EDITORIAL_HEALTH_CHECK_IDS } from "./article-health.js";
 import { sectionBody, supportDocument } from "./article-profile.js";
-import { readSavedArticleHtml, readDocx, readTicketText, readZip } from "./scripts/inbox-sources.mjs";
+import { readConfluenceZip, readOpenApi, readSavedArticleHtml, readDocx, readTicketText, readZip, readZendeskBackup, splitChangelog } from "./scripts/inbox-sources.mjs";
 import {
   FOLIO_REVIEW_BUNDLE_VERSION,
   compileLocalReviewData,
@@ -3522,6 +3522,98 @@ const writePublishableResetArticle = async (center, { imageHash = null, includeI
     },
   }));
 };
+
+test("Confluence, OpenAPI, a Zendesk backup, and a changelog become drafts", async () => {
+  assert.deepEqual(splitChangelog("Intro\n\n## [1.1.0]\n\nAdded publish.\n\n## Unreleased\n\nAdded intake.\n").map((section) => section.title), ["1.1.0", "Unreleased"]);
+  const backup = readZendeskBackup(JSON.stringify({
+    articles: [
+      { id: 9, title: "Reset", body: "<p>Send a link.</p>", draft: false },
+      { id: 10, title: "Secret", body: "<p>Hidden.</p>", draft: true },
+    ],
+  }));
+  assert.equal(backup.ok, true);
+  assert.equal(backup.skippedDrafts, 1);
+  assert.equal(backup.articles.length, 1);
+  assert.equal(backup.articles[0].title, "Reset");
+  const spec = readOpenApi(`openapi: 3.0.3
+info:
+  title: Pets
+paths:
+  /pets:
+    get:
+      summary: List pets
+      description: Returns the pets.
+      parameters:
+        - name: limit
+          in: query
+          description: How many
+      responses:
+        "200":
+          description: A list
+`);
+  assert.equal(spec.ok, true, spec.error);
+  assert.equal(spec.articles[0].title, "List pets");
+  assert.match(JSON.stringify(spec.articles[0].blocks), /limit/);
+  const page = `<html><head><title>Install - Space - Confluence</title></head><body><div id="main-content" class="wiki-content"><p>Open the installer.</p><img src="attachments/screen.png" alt="Installer"></div></body></html>`;
+  const zip = (files) => Buffer.concat(files.map(([name, content]) => {
+    const data = Buffer.from(content);
+    const compressed = deflateRawSync(data);
+    const nameBuf = Buffer.from(name);
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(8, 8);
+    header.writeUInt32LE(compressed.length, 18);
+    header.writeUInt32LE(data.length, 22);
+    header.writeUInt16LE(nameBuf.length, 26);
+    return Buffer.concat([header, nameBuf, compressed]);
+  }));
+  const packed = zip([
+    ["index.html", "<html></html>"],
+    ["install.html", page],
+    ["attachments/screen.png", ONE_PIXEL_PNG],
+  ]);
+  const confluence = readConfluenceZip(packed);
+  assert.equal(confluence.ok, true, confluence.error);
+  assert.equal(confluence.pages.length, 1);
+  assert.equal(confluence.pages[0].title, "Install");
+  assert.equal(confluence.pages[0].blocks.some((block) => block.type === "image-bytes"), true);
+
+  const root = await mkdtemp(join(tmpdir(), "folio-more-doors-"));
+  try {
+    const center = join(root, "center");
+    const inboxDir = join(root, "inbox");
+    await mkdir(center);
+    await mkdir(inboxDir);
+    await writeFile(join(center, "catalog.json"), JSON.stringify({ version: 1, articles: [] }));
+    await writeFile(join(inboxDir, "CHANGELOG.md"), "## 1.2.0\n\nAdded folders.\n");
+    await writeFile(join(inboxDir, "openapi.yaml"), "openapi: 3.0.3\ninfo:\n  title: Pets\npaths:\n  /pets:\n    get:\n      summary: List pets\n      description: Returns the pets.\n");
+    await writeFile(join(inboxDir, "articles.json"), JSON.stringify({
+      articles: [{ id: 9, title: "Reset", body: "<p>Send a link.</p>", draft: false }],
+    }));
+    await writeFile(join(inboxDir, "space.zip"), packed);
+    await writeFile(join(root, "config.json"), JSON.stringify({ center: "center", inbox: "inbox", out: "site" }));
+    const intake = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "intake", join(root, "config.json")], { encoding: "utf8" });
+    assert.equal(intake.status, 0, intake.stderr);
+    const report = JSON.parse(intake.stdout);
+    assert.deepEqual(report.intake.issues, []);
+    const ids = report.intake.articles.map((article) => article.id).sort();
+    assert.deepEqual(ids, ["inbox-changelog-1-2-0", "inbox-confluence-install", "inbox-openapi-get-pets", "inbox-zendesk-9"]);
+    const changelog = JSON.parse(await readFile(join(center, "articles", "inbox-changelog-1-2-0.json"), "utf8"));
+    assert.match(JSON.stringify(changelog.document), /Added folders/);
+    const operation = JSON.parse(await readFile(join(center, "articles", "inbox-openapi-get-pets.json"), "utf8"));
+    assert.equal(operation.article.title, "List pets");
+    assert.notEqual(operation.publishable, true);
+    const zendesk = JSON.parse(await readFile(join(center, "articles", "inbox-zendesk-9.json"), "utf8"));
+    assert.match(JSON.stringify(zendesk.document), /Send a link/);
+    const pageArticle = JSON.parse(await readFile(join(center, "articles", "inbox-confluence-install.json"), "utf8"));
+    assert.match(JSON.stringify(pageArticle.document), /Open the installer/);
+    assert.match(JSON.stringify(pageArticle.document), /contentHash/);
+    assert.equal((await readdir(join(center, "images"))).length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("Inbox intake keeps a section marker, a local image, and a Started by note", async () => {
   const root = await mkdtemp(join(tmpdir(), "folio-inbox-writer-"));

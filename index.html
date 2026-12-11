@@ -567,6 +567,42 @@
           <span data-reset-save-state>Current save state: Not saved.</span>
         </p>
         <p class="entry-runtime-boundary" data-import-feedback hidden role="status" aria-live="polite"></p>
+        <section class="center-theme" data-center-theme hidden aria-labelledby="center-theme-heading">
+          <h3 id="center-theme-heading">Published page</h3>
+          <p data-center-theme-note>Open a center folder to edit its theme.json.</p>
+          <div class="focused-form">
+            <label>Background
+              <span class="center-theme__color">
+                <span data-center-theme-swatch="background" aria-hidden="true"></span>
+                <input data-center-theme-background spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="#f2ead3" />
+              </span>
+            </label>
+            <label>Text
+              <span class="center-theme__color">
+                <span data-center-theme-swatch="text" aria-hidden="true"></span>
+                <input data-center-theme-text spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="#323631" />
+              </span>
+            </label>
+            <label>Link
+              <span class="center-theme__color">
+                <span data-center-theme-swatch="link" aria-hidden="true"></span>
+                <input data-center-theme-link spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="#2f6567" />
+              </span>
+            </label>
+            <label>Font
+              <select data-center-theme-font>
+                <option value="serif">Serif</option>
+                <option value="sans">Sans</option>
+              </select>
+            </label>
+            <label>Logo
+              <input data-center-theme-logo list="center-theme-logos" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Image hash, or leave empty" />
+              <datalist id="center-theme-logos" data-center-theme-logos></datalist>
+            </label>
+          </div>
+          <p data-center-theme-status hidden role="status"></p>
+          <button class="quiet-button" type="button" data-action="save-center-theme">Save theme</button>
+        </section>
         <div class="entry-dialog__footer">
           <input type="file" accept=".json,.md,.markdown,application/json,text/markdown" data-import-draft-input hidden />
           <button class="quiet-button" type="button" data-action="import-draft">Import draft (.json, .md)</button>

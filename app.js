@@ -75,12 +75,17 @@ import {
 } from "./center-library.js";
 import {
   centerDocumentImageHashes,
+  centerThemeWritable,
+  compileCenterTheme,
   createFileSystemAccessPort,
   addScratchDraftToCenter,
+  listCenterImageHashes,
   openCenterFolder,
   prepareCenterFolderDownload,
+  readCenterTheme,
   resolveCenterOpen,
   saveCenterArticle,
+  saveCenterTheme,
 } from "./center-folder.js";
 import {
   createCustomDraftEntry,
@@ -3110,6 +3115,108 @@ import {
     return copies;
   };
 
+  const centerThemeSection = articlesDialog?.querySelector("[data-center-theme]");
+  const centerThemeField = (name) => centerThemeSection?.querySelector(`[data-center-theme-${name}]`);
+  const paintCenterThemeSwatches = () => {
+    for (const name of ["background", "text", "link"]) {
+      const input = centerThemeField(name);
+      const swatch = centerThemeSection?.querySelector(`[data-center-theme-swatch="${name}"]`);
+      if (!input || !swatch) continue;
+      const value = input.value.trim();
+      swatch.style.background = /^#[0-9A-Fa-f]{6}$/u.test(value) ? value : "transparent";
+    }
+  };
+  const showCenterTheme = (values, notes, writable) => {
+    if (!centerThemeSection) return;
+    centerThemeSection.hidden = false;
+    for (const name of ["background", "text", "link", "font", "logo"]) {
+      const field = centerThemeField(name);
+      if (field) field.value = values[name] ?? "";
+    }
+    paintCenterThemeSwatches();
+    const save = centerThemeSection.querySelector("[data-action='save-center-theme']");
+    if (save) save.textContent = writable ? "Save theme" : "Download theme.json";
+    const note = centerThemeSection.querySelector("[data-center-theme-note]");
+    if (note) {
+      note.textContent = writable
+        ? "Saved as theme.json beside the catalog. Republish to update the public page."
+        : "This folder is read-only. Download theme.json and place it beside catalog.json. Republish to update the public page.";
+    }
+    const status = centerThemeSection.querySelector("[data-center-theme-status]");
+    if (status) {
+      status.hidden = !notes?.length;
+      status.textContent = (notes || []).join(" ");
+    }
+  };
+  const refreshCenterThemeForm = async (filesystem) => {
+    if (!centerThemeSection) return;
+    if (!filesystem) {
+      centerThemeSection.hidden = true;
+      return;
+    }
+    let theme;
+    try {
+      theme = await readCenterTheme(filesystem);
+    } catch {
+      theme = {
+        values: { background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", logo: "" },
+        notes: ["theme.json could not be read, so these are the built-in colors."],
+      };
+    }
+    const hashes = await listCenterImageHashes(filesystem).catch(() => []);
+    const logos = centerThemeSection.querySelector("[data-center-theme-logos]");
+    if (logos) {
+      logos.replaceChildren(...hashes.map((hash) => {
+        const option = document.createElement("option");
+        option.value = hash;
+        return option;
+      }));
+    }
+    showCenterTheme(theme.values, theme.notes, centerThemeWritable(filesystem));
+  };
+  if (centerThemeSection) {
+    centerThemeSection.addEventListener("input", paintCenterThemeSwatches);
+    centerThemeSection.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
+    });
+    const saveTheme = centerThemeSection.querySelector("[data-action='save-center-theme']");
+    saveTheme?.addEventListener("click", async () => {
+      const folder = centerFolderContext;
+      const themeFilesystem = folder?.themeFilesystem;
+      if (!themeFilesystem || !saveTheme) return;
+      const fields = {
+        background: centerThemeField("background")?.value,
+        text: centerThemeField("text")?.value,
+        link: centerThemeField("link")?.value,
+        font: centerThemeField("font")?.value,
+        logo: centerThemeField("logo")?.value,
+      };
+      saveTheme.disabled = true;
+      try {
+        if (!centerThemeWritable(themeFilesystem)) {
+          const imageHashes = await listCenterImageHashes(themeFilesystem);
+          const compiled = compileCenterTheme({ ...fields, imageHashes });
+          downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme.json");
+          showCenterTheme(compiled.theme, compiled.notes, false);
+          showToast("Downloaded theme.json. Place it beside catalog.json.");
+          return;
+        }
+        const saved = await saveCenterTheme({ filesystem: themeFilesystem, ...fields });
+        if (folder !== centerFolderContext) return;
+        if (!saved.ok) {
+          showToast(saved.error || "theme.json could not be saved.");
+          return;
+        }
+        showCenterTheme(saved.theme, saved.notes, true);
+        showToast(`Saved theme.json to the ${folder.folderName} folder.`);
+      } catch {
+        showToast("theme.json could not be saved.");
+      } finally {
+        saveTheme.disabled = false;
+      }
+    });
+  }
+
   const presentCenterFolder = async ({ filesystem, files, folderName }) => {
     const opened = await openCenterFolder({
       filesystem,
@@ -3124,9 +3231,11 @@ import {
     centerFolderSessions.clear();
     centerFolderContext = {
       filesystem,
+      themeFilesystem: opened.filesystem || filesystem,
       folderName: folderName || "center",
       catalog: opened.catalog,
     };
+    await refreshCenterThemeForm(centerFolderContext.themeFilesystem);
     for (const button of articlesDialog.querySelectorAll("[data-center-download-check]")) {
       button.hidden = Boolean(filesystem);
     }

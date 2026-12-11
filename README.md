@@ -109,6 +109,8 @@ Use optional `categoryDescriptions` to give readers a short description of each 
 
 An optional `theme.json` beside `catalog.json` sets the page frame. `background`, `text`, and `link` are six-digit hex colors. `font` is `serif` or `sans`. `logo` is empty, or the hash of a PNG, JPEG, GIF, or WebP file already in `images/`. A missing theme file keeps the cream page and Georgia type. A color that is not hex, a font that is not one of those two words, or any other key is left out. The article HTML does not change.
 
+From **Choose an article**, open the center folder and use **Published page** to edit that file. **Save theme** writes `theme.json`. A read-only folder downloads the file instead. Republish to see the change.
+
 Use a fresh output directory when upgrading from Folio 1.0. Folio builds and verifies the site beside the output before installing it. Keep the generated `.folio-publish-manifest` so later publishes can verify and replace the site. Folio refuses to replace an output with local edits or extra files.
 
 The report lists published articles, skipped rows, omitted images, and link warnings. Rows with missing review files, mismatched IDs, or duplicate paths may be skipped. A missing image sidecar leaves that image out. The source review files and Storyblok exports remain outside the public directory.

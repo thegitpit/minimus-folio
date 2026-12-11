@@ -40,10 +40,13 @@ import {
 } from "./draft-portability.js";
 import {
   addScratchDraftToCenter,
+  compileCenterTheme,
   openCenterFolder,
   prepareCenterFolderDownload,
+  readCenterTheme,
   resolveCenterOpen,
   saveCenterArticle,
+  saveCenterTheme,
 } from "./center-folder.js";
 import * as centerFolderApi from "./center-folder.js";
 import { patternDefinition, validateMacroDefinition } from "./section-editor/pattern-definitions.js";
@@ -2406,6 +2409,164 @@ test("Center folder: retry completes a review whose catalog write failed", async
     const catalog = JSON.parse(await readFile(join(folder, "catalog.json"), "utf8"));
     assert.equal(catalog.articles[0].updated, now);
   });
+});
+
+test("Center theme form: save writes theme.json and drops a bad color, a missing logo, and other keys", async () => {
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  await withCenterFixture(async (root) => {
+    await writeFile(join(root, "images", hash), ONE_PIXEL_PNG);
+    await writeFile(join(root, "theme.json"), JSON.stringify({
+      background: "red",
+      text: "#111111",
+      link: "#222222",
+      font: "comic",
+      logo: "not-a-hash",
+      css: "body{color:red}",
+    }));
+    const filesystem = createNodeCenterFilesystem(root);
+    const read = await readCenterTheme(filesystem);
+    assert.equal(read.values.background, "red");
+    assert.equal(read.values.font, "serif");
+    assert.match(read.notes.join(" "), /Background is not a six-digit hex color/);
+    assert.match(read.notes.join(" "), /Other theme settings are left out/);
+    const saved = await saveCenterTheme({
+      filesystem,
+      background: "#abcdef",
+      text: "#111111",
+      link: "#222222",
+      font: "sans",
+      logo: hash.toUpperCase(),
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.wrote, true);
+    assert.deepEqual(saved.notes, []);
+    const theme = JSON.parse(await readFile(join(root, "theme.json"), "utf8"));
+    assert.deepEqual(theme, {
+      version: 1,
+      background: "#abcdef",
+      text: "#111111",
+      link: "#222222",
+      font: "sans",
+      logo: hash,
+    });
+    const cleared = await saveCenterTheme({
+      filesystem,
+      background: "red",
+      text: "#111111",
+      link: "#222222",
+      font: "sans",
+      logo: "a".repeat(64),
+    });
+    assert.equal(cleared.theme.background, "#f2ead3");
+    assert.equal(cleared.theme.logo, "");
+    assert.match(cleared.notes.join(" "), /Background was not a six-digit hex color/);
+    assert.match(cleared.notes.join(" "), /Logo was left empty because that image is not in this folder/);
+    const readOnly = await saveCenterTheme({
+      filesystem: { kind: "picked-files", readFile: async () => null, writeFile: async () => { throw new Error("read only"); }, list: async () => [hash] },
+      background: "#abcdef",
+      text: "#111111",
+      link: "#222222",
+      font: "sans",
+      logo: hash,
+    });
+    assert.equal(readOnly.ok, false);
+    assert.equal(readOnly.wrote, false);
+    assert.match(readOnly.error, /read-only/);
+    assert.equal(JSON.parse(new TextDecoder().decode(readOnly.bytes)).logo, hash);
+    const compiled = compileCenterTheme({ background: "#abcdef", text: "#111111", link: "#222222", font: "serif", logo: "", imageHashes: [] });
+    assert.equal(compiled.theme.logo, "");
+  });
+});
+
+test("Browser center theme: Published page saves colors, type, and a logo hash", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    window.showDirectoryPicker = async () => {
+      const root = await navigator.storage.getDirectory();
+      return root.getDirectoryHandle("Test center");
+    };
+    FileSystemFileHandle.prototype.move = undefined;
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  const requests = [];
+  page.on("request", (request) => {
+    const url = request.url();
+    if (!url.startsWith(origin) && !url.startsWith("blob:") && !url.startsWith("data:")) requests.push(url);
+  });
+  await page.goto(origin);
+  await page.evaluate(async ({ catalog, review, theme, hash, png }) => {
+    const storage = await navigator.storage.getDirectory();
+    const folder = await storage.getDirectoryHandle("Test center", { create: true });
+    const articles = await folder.getDirectoryHandle("articles", { create: true });
+    const images = await folder.getDirectoryHandle("images", { create: true });
+    const write = async (directory, name, data) => {
+      const handle = await directory.getFileHandle(name, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(data);
+      await writable.close();
+    };
+    await write(folder, "catalog.json", catalog);
+    await write(articles, "reset-password.json", review);
+    await write(folder, "theme.json", theme);
+    await write(images, hash, Uint8Array.from(png));
+  }, {
+    catalog: centerCatalogJSON([centerRow("reset-password", "/help/reset")]),
+    review: centerReviewJSON({ id: "reset-password", title: "Reset your password", body: "Before" }),
+    theme: JSON.stringify({ background: "red", text: "#111111", link: "#222222", font: "serif", logo: "", css: "body{color:red}" }),
+    hash,
+    png: [...ONE_PIXEL_PNG],
+  });
+  await page.locator('[data-action="articles"]:visible').click();
+  await expect(page.locator("[data-center-theme]")).toBeHidden();
+  await page.getByRole("button", { name: "Open center folder", exact: true }).click();
+  await page.locator('[data-action="articles"]:visible').click();
+  const themeSection = page.locator("[data-center-theme]");
+  await expect(themeSection).toBeVisible();
+  await expect(themeSection.locator("[data-center-theme-background]")).toHaveValue("red");
+  await expect(themeSection.locator("[data-center-theme-status]")).toContainText("Other theme settings are left out");
+  await themeSection.locator("[data-center-theme-background]").fill("#abcdef");
+  await themeSection.locator("[data-center-theme-font]").selectOption("sans");
+  await themeSection.locator("[data-center-theme-logo]").fill(hash);
+  await themeSection.getByRole("button", { name: "Save theme", exact: true }).click();
+  await expect(page.locator("[data-toast]")).toHaveText("Saved theme.json to the Test center folder.");
+  await expect(themeSection.locator("[data-center-theme-background]")).toHaveValue("#abcdef");
+  await expect(themeSection.locator("[data-center-theme-font]")).toHaveValue("sans");
+  await expect(themeSection.locator("[data-center-theme-logo]")).toHaveValue(hash);
+  await expect(themeSection.locator("[data-center-theme-status]")).toBeHidden();
+  const saved = await page.evaluate(async () => {
+    const storage = await navigator.storage.getDirectory();
+    const folder = await storage.getDirectoryHandle("Test center");
+    const handle = await folder.getFileHandle("theme.json");
+    return await (await handle.getFile()).text();
+  });
+  assert.deepEqual(JSON.parse(saved), {
+    version: 1,
+    background: "#abcdef",
+    text: "#111111",
+    link: "#222222",
+    font: "sans",
+    logo: hash,
+  });
+  await themeSection.locator("[data-center-theme-logo]").fill("not-a-hash");
+  await themeSection.getByRole("button", { name: "Save theme", exact: true }).click();
+  await expect(themeSection.locator("[data-center-theme-logo]")).toHaveValue("");
+  await expect(themeSection.locator("[data-center-theme-status]")).toContainText("Logo was left empty because it is not an image hash.");
+  assert.deepEqual(errors, []);
+  assert.deepEqual(requests, []);
 });
 
 test("Browser center folder: tabs serialize writeback and read-only mode downloads changes", async (t) => {

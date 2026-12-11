@@ -496,17 +496,51 @@ const assignCategoryPaths = (accepted) => {
   return slugFor;
 };
 
-const copyImages = async (centerRoot, accepted) => {
-  const files = new Map();
-  const omittedImages = [];
-  const noted = new Set();
+const loadImageFile = async (centerRoot, hash) => {
+  if (!IMAGE_HASH.test(hash)) return { error: "missing sidecar" };
   const imagesDir = join(centerRoot, "images");
+  const source = join(imagesDir, hash);
+  if (!insideDirectory(imagesDir, source)) return { error: "missing sidecar" };
   let imagesRoot = "";
   try {
     imagesRoot = await realpath(imagesDir);
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
+    return { error: "missing sidecar" };
   }
+  let stats;
+  try {
+    stats = await lstat(source);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    return { error: "missing sidecar" };
+  }
+  if (!stats.isFile()) return { error: "sidecar is not a regular file" };
+  let realSource;
+  try {
+    realSource = await realpath(source);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    return { error: "missing sidecar" };
+  }
+  if (!insideDirectory(imagesRoot, realSource)) return { error: "sidecar is outside the image directory" };
+  let bytes;
+  try {
+    bytes = await readFile(source);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    return { error: "missing sidecar" };
+  }
+  if (createHash("sha256").update(bytes).digest("hex") !== hash) {
+    return { error: "sidecar hash does not match its bytes" };
+  }
+  return { file: `images/${hash}.${imageExtension(bytes)}`, bytes };
+};
+
+const copyImages = async (centerRoot, accepted) => {
+  const files = new Map();
+  const omittedImages = [];
+  const noted = new Set();
   const noteOmitted = (article, hash, reason = "missing sidecar") => {
     const key = `${article.id}:${hash}`;
     if (noted.has(key)) return;
@@ -516,48 +550,56 @@ const copyImages = async (centerRoot, accepted) => {
   for (const article of accepted) {
     for (const hash of collectHashes(article.document)) {
       if (files.has(hash)) continue;
-      const source = join(imagesDir, hash);
-      if (!insideDirectory(imagesDir, source)) continue;
-      let stats;
-      try {
-        stats = await lstat(source);
-      } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
-        noteOmitted(article, hash);
+      const image = await loadImageFile(centerRoot, hash);
+      if (image.error) {
+        noteOmitted(article, hash, image.error);
         continue;
       }
-      if (!stats.isFile()) {
-        noteOmitted(article, hash, "sidecar is not a regular file");
-        continue;
-      }
-      let realSource;
-      try {
-        realSource = await realpath(source);
-      } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
-        noteOmitted(article, hash);
-        continue;
-      }
-      if (!imagesRoot || !insideDirectory(imagesRoot, realSource)) {
-        noteOmitted(article, hash, "sidecar is outside the image directory");
-        continue;
-      }
-      let bytes;
-      try {
-        bytes = await readFile(source);
-      } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
-        noteOmitted(article, hash);
-        continue;
-      }
-      if (createHash("sha256").update(bytes).digest("hex") !== hash) {
-        noteOmitted(article, hash, "sidecar hash does not match its bytes");
-        continue;
-      }
-      files.set(hash, { file: `images/${hash}.${imageExtension(bytes)}`, bytes });
+      files.set(hash, image);
     }
   }
   return { files, omittedImages };
+};
+
+const DEFAULT_THEME = Object.freeze({
+  background: "#f2ead3",
+  text: "#323631",
+  link: "#2f6567",
+  font: "serif",
+  logo: "",
+});
+
+const themeColor = (value, fallback) => (
+  typeof value === "string" && /^#[0-9A-Fa-f]{6}$/u.test(value.trim()) ? value.trim() : fallback
+);
+
+const readTheme = async (centerRoot) => {
+  let text;
+  try {
+    text = await readFile(join(centerRoot, "theme.json"), "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return { ...DEFAULT_THEME, source: "default" };
+    throw error;
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { ...DEFAULT_THEME, source: "default", ignored: "theme.json is not valid JSON." };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...DEFAULT_THEME, source: "default", ignored: "theme.json must be a JSON object." };
+  }
+  return {
+    background: themeColor(raw.background, DEFAULT_THEME.background),
+    text: themeColor(raw.text, DEFAULT_THEME.text),
+    link: themeColor(raw.link, DEFAULT_THEME.link),
+    font: raw.font === "sans" || raw.font === "serif" ? raw.font : DEFAULT_THEME.font,
+    logo: typeof raw.logo === "string" && (raw.logo.trim() === "" || IMAGE_HASH.test(raw.logo.trim()))
+      ? raw.logo.trim()
+      : "",
+    source: "theme.json",
+  };
 };
 
 // This function runs as a standalone script in the published help center.
@@ -688,7 +730,18 @@ const renderBreadcrumbs = (crumbs) => crumbs.length
     : `<li aria-current="page">${escapeHTML(title)}</li>`).join("")}</ol></nav>`
   : "";
 
-const renderPage = ({ title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, crumbs = [] }) => `<!doctype html>
+const themeFont = (font) => (
+  font === "sans" ? "system-ui, sans-serif" : 'Georgia, "Times New Roman", serif'
+);
+
+const renderPage = ({
+  title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, crumbs = [],
+  pageFile = "index.html", theme = DEFAULT_THEME, logoFile = "",
+}) => {
+  const logo = logoFile
+    ? `<img class="site-logo" src="${escapeHTML(siteRelative(pageFile, logoFile))}" alt="">`
+    : "";
+  return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -696,9 +749,10 @@ const renderPage = ({ title, siteTitle, main, searchSrc, homeHref, categoryLinks
 <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
 <title>${escapeHTML(title)}</title>
 <style>
-  body { margin: 0; background: #f2ead3; color: #323631; font: 1.05rem/1.5 Georgia, "Times New Roman", serif; }
+  :root { --folio-background: ${theme.background}; --folio-text: ${theme.text}; --folio-link: ${theme.link}; --folio-font: ${themeFont(theme.font)}; }
+  body { margin: 0; background: var(--folio-background); color: var(--folio-text); font: 1.05rem/1.5 var(--folio-font); }
   header, main { max-width: 40rem; margin: 0 auto; padding: 1.25rem 1.5rem; }
-  a { color: #2f6567; }
+  a { color: var(--folio-link); }
   nav { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0.75rem 0; }
   form { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .5rem; margin: .75rem 0 0; }
   input, button { font: inherit; }
@@ -707,7 +761,8 @@ const renderPage = ({ title, siteTitle, main, searchSrc, homeHref, categoryLinks
   ul, ol { padding-left: 1.25rem; }
   img { max-width: 100%; height: auto; }
   .site-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .5rem 1rem; }
-  .site-name { font-weight: bold; }
+  .site-name { font-weight: bold; display: inline-flex; align-items: center; gap: .5rem; }
+  .site-logo { height: 1.5rem; width: auto; }
   .breadcrumbs { font-size: .9rem; }
   .breadcrumbs ol { display: flex; flex-wrap: wrap; gap: .25rem .75rem; list-style: none; margin: 0; padding: 0; }
   .breadcrumbs li + li { border-inline-start: 1px solid #867f70; padding-inline-start: .75rem; }
@@ -723,7 +778,7 @@ const renderPage = ({ title, siteTitle, main, searchSrc, homeHref, categoryLinks
 <body>
 <header>
   <div class="site-heading">
-    <a class="site-name" href="${escapeHTML(homeHref)}">${escapeHTML(siteTitle)}</a>
+    <a class="site-name" href="${escapeHTML(homeHref)}">${logo}<span>${escapeHTML(siteTitle)}</span></a>
     ${helpHref ? `<a href="${escapeHTML(helpHref)}">Get help</a>` : ""}
   </div>
   <nav aria-label="Categories">${categoryLinks}</nav>
@@ -743,6 +798,7 @@ ${main}
 </body>
 </html>
 `;
+};
 
 const fileHash = (contents) => createHash("sha256").update(contents).digest("hex");
 
@@ -1093,7 +1149,10 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
   return warnings;
 };
 
-const renderPublicSite = ({ published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, locale = "" }) => {
+const renderPublicSite = ({
+  published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, locale = "",
+  theme = DEFAULT_THEME, logoFile = "",
+}) => {
   const files = new Map();
   const articleReferences = [];
   const publicArticles = [];
@@ -1155,6 +1214,9 @@ ${body}`;
       helpHref,
       crumbs: [homeCrumb, ...(article.categoryHref ? [{ title: article.category, href: article.categoryHref }] : []),
         { title: article.title }],
+      pageFile: article.file,
+      theme,
+      logoFile,
     }));
   }
   for (const [name, slug] of slugFor.entries()) {
@@ -1172,6 +1234,9 @@ ${body}`;
       categoryLinks,
       helpHref,
       crumbs: [homeCrumb, { title: name }],
+      pageFile: file,
+      theme,
+      logoFile,
     }));
   }
   const grouped = [...slugFor].map(([name, slug]) => {
@@ -1194,6 +1259,9 @@ ${body}`;
     homeHref,
     categoryLinks,
     helpHref,
+    pageFile: "index.html",
+    theme,
+    logoFile,
   }));
   add("search-index.js", renderSearchScript(published));
   add("articles.json", `${JSON.stringify({
@@ -1237,6 +1305,7 @@ export const publishCenter = async ({
   }
   const baseline = await readOutput(outRoot);
   const { articles, title: siteTitle, categoryDescriptions, helpUrl, locale } = await readCenterCatalog(centerRoot);
+  const theme = await readTheme(centerRoot);
   const { skipped, accepted } = await classifyRows(centerRoot, articles);
   const slugFor = assignCategoryPaths(accepted);
   const published = accepted.map((article) => {
@@ -1250,10 +1319,20 @@ export const publishCenter = async ({
     };
   });
   const { files: imageFiles, omittedImages } = await copyImages(centerRoot, published);
+  let logoFile = "";
+  if (theme.logo) {
+    const logo = imageFiles.get(theme.logo) || await loadImageFile(centerRoot, theme.logo);
+    if (logo && !logo.error) {
+      imageFiles.set(theme.logo, logo);
+      logoFile = logo.file;
+    }
+  }
   const { files, articleReferences } = renderPublicSite({
     published, slugFor, imageFiles, base: normalizedBase, siteTitle, categoryDescriptions,
     helpHref: publishedLink(helpUrl, normalizedBase),
     locale,
+    theme,
+    logoFile,
   });
   const linkWarnings = checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped });
   const blockers = [];
@@ -1286,6 +1365,12 @@ export const publishCenter = async ({
     omittedImages,
     linkWarnings,
     blockers,
+    theme: {
+      source: theme.source,
+      font: theme.font,
+      logo: Boolean(logoFile),
+      ...(theme.ignored ? { ignored: theme.ignored } : {}),
+    },
     changes: comparePlan(baseline.manifest, manifest),
   };
   const unchanged = canonicalJSONString(baseline.manifest) === canonicalJSONString(manifest);

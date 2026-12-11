@@ -27,6 +27,13 @@
       <button class="concept-boundary__dismiss" type="button" data-action="dismiss-banner" aria-label="Dismiss notice">×</button>
     </div>
 
+    <form class="started-by" data-started-by hidden>
+      <p>Who is starting this draft? The name is saved once as a decision note.</p>
+      <label>Name <input type="text" name="starter" data-started-by-name maxlength="80" autocomplete="name" /></label>
+      <button type="submit" data-started-by-save>Save name</button>
+      <button type="button" data-started-by-skip>Skip</button>
+    </form>
+
     <main class="app-shell">
       <header class="folio-topbar" data-writer-topbar aria-label="Minimus Folio document controls">
         <span class="folio-topbar__location" aria-label="Current workspace">Writer</span>

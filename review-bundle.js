@@ -70,6 +70,15 @@ const reviewDocumentNode = (node) => {
 const clipText = (value, max) => String(value ?? "").slice(0, max);
 
 // Same limits as the in-browser workflow. Do not widen them on export or import.
+export const hasStartedByNote = (notes) => Array.isArray(notes?.activity)
+  && notes.activity.some((entry) => entry?.kind === "decision" && entry?.title === STARTED_BY_TITLE);
+
+export const notesWithStartedBy = (notes, entry) => {
+  const base = normalizeReviewNotes(notes || { comments: [], activity: [] });
+  if (hasStartedByNote(base)) return base;
+  return normalizeReviewNotes({ ...base, activity: [...base.activity, entry] });
+};
+
 export const normalizeReviewNotes = (value) => {
   const input = value && typeof value === "object" ? value : {};
   return {

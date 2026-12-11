@@ -39,7 +39,7 @@ The portable demo runs offline with Node.js 24+. The walkthrough is tested in Ch
 
 ## Try it with a sample draft
 
-The editor opens **Create and save your first draft**. Change the opening paragraph, wait for **Saved in this browser**, and reload to see it persist. Open **Preview** to read the draft. In **Review**, **Revision compare** stays empty until you change the draft or save a checkpoint. The starter guide also shows labeled sample comparison data, with its own origin rather than the time you opened the page. Download a review file after Article Health is clear.
+The editor opens **Create and save your first draft**. A new draft asks once who is starting it and saves that as a decision note titled **Started by**. Change the opening paragraph, wait for **Saved in this browser**, and reload to see it persist. Open **Preview** to read the draft. In **Review**, **Revision compare** stays empty until you change the draft or save a checkpoint. The starter guide also shows labeled sample comparison data, with its own origin rather than the time you opened the page. Download a review file after Article Health is clear.
 
 ![Revision compare in Edits in place shows the original and edited opening paragraph](docs/revision-compare.png)
 

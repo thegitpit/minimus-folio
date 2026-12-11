@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
-import { lstat, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
-import { safeLinkDestination } from "../article-package.js";
+import { lstat, mkdir, readFile, stat } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { articlePlainText, safeLinkDestination } from "../article-package.js";
+import { profileFields, supportDocument } from "../article-profile.js";
+import { compileCenterReview } from "../center-folder.js";
 import { compileArticleMarkdown, IMPORTED_DRAFT_MAX_BYTES } from "../draft-portability.js";
+import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
 import { replaceCenterInput } from "./publish-center.mjs";
 
 const VERSION = /^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/u;
@@ -78,21 +81,216 @@ const releaseMarkdown = (source) => {
   return { version, file: `folio-release-${filenameVersion}.md`, body };
 };
 
-export const generateReleaseNotes = async ({ inbox, source }) => {
-  const { version, file, body } = releaseMarkdown(await readSource(source));
+const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "");
+const json = (value) => JSON.stringify(value, null, 2) + "\n";
+const headingNode = (text) => ({ type: "heading", attrs: { level: 2 }, content: [{ type: "text", text }] });
+const paragraphNode = (text) => ({ type: "paragraph", content: [{ type: "text", text }] });
+const changeHeading = (version) => `What changed in ${version}`;
+
+const sectionText = (content, version) => {
+  const title = changeHeading(version);
+  const start = content.findIndex((node) => node.type === "heading" && articlePlainText(node) === title);
+  if (start < 0) return null;
+  const chunks = [];
+  for (let index = start + 1; index < content.length; index += 1) {
+    if (content[index].type === "heading") break;
+    const value = articlePlainText(content[index]);
+    if (value) chunks.push(value);
+  }
+  return chunks.join(" ").replace(/\s+/gu, " ").trim();
+};
+
+const withChangeSection = (content, version, change) => {
+  const title = changeHeading(version);
+  const start = content.findIndex((node) => node.type === "heading" && articlePlainText(node) === title);
+  const section = [headingNode(title), paragraphNode(change)];
+  if (start < 0) return [...content, ...section];
+  let end = start + 1;
+  while (end < content.length && content[end].type !== "heading") end += 1;
+  return [...content.slice(0, start), ...section, ...content.slice(end)];
+};
+
+const articleShape = (value, field) => {
+  const text = value === undefined || value === "" ? "product" : plainText(value, field).toLowerCase();
+  if (text === "how-to") return { profile: "product", shape: "how-to" };
+  if (text === "product" || text === "reference" || text === "support") return { profile: text, shape: text };
+  throw new Error(`Use product, how-to, reference, or support for ${field}.`);
+};
+
+const draftDocument = (shape, summary) => {
+  if (shape === "support") return supportDocument({ issue: summary });
+  if (shape === "reference") return { type: "doc", content: [headingNode("The details"), paragraphNode(summary)] };
+  if (shape === "how-to") return { type: "doc", content: [headingNode("Steps"), paragraphNode(summary)] };
+  return { type: "doc", content: [paragraphNode(summary)] };
+};
+
+const readCenterJson = async (path) => {
+  const text = await readExisting(path);
+  if (text === null) return { text: null, value: null };
+  try {
+    return { text, value: JSON.parse(text) };
+  } catch {
+    throw new Error(`The center file is not valid JSON: ${path}`);
+  }
+};
+
+const noticePlan = (source, version) => {
+  const updates = source.updates ?? [];
+  const articles = source.articles ?? [];
+  if (!Array.isArray(updates)) throw new Error("Supply updates as an array of article ids and changes.");
+  if (!Array.isArray(articles)) throw new Error("Supply articles as an array of new drafts.");
+  const seen = new Set();
+  return {
+    updates: updates.map((item, index) => {
+      const id = typeof item?.id === "string" ? item.id.trim() : "";
+      const path = typeof item?.path === "string" ? item.path.trim() : "";
+      if (!id === !path) throw new Error(`Name updates[${index}] by id or by path.`);
+      const change = plainText(item?.change, `updates[${index}].change`);
+      const key = id || path;
+      if (seen.has(key)) throw new Error(`Name ${key} once in this release.`);
+      seen.add(key);
+      return { id, path, change };
+    }),
+    articles: articles.map((item, index) => {
+      const title = plainText(item?.title, `articles[${index}].title`);
+      const summary = plainText(item?.summary, `articles[${index}].summary`);
+      const profile = articleShape(item?.profile, `articles[${index}].profile`);
+      const stem = slug(title);
+      if (!stem) throw new Error(`Use a title Folio can turn into a path for articles[${index}].title.`);
+      const path = item?.path === undefined ? "" : plainText(item.path, `articles[${index}].path`);
+      if (path && !/^\/[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/u.test(path)) {
+        throw new Error(`Use a root-relative path for articles[${index}].path.`);
+      }
+      const id = `release-${slug(version)}-${stem}`;
+      if (seen.has(id) || (path && seen.has(path))) throw new Error(`Name ${title} once in this release.`);
+      seen.add(id);
+      if (path) seen.add(path);
+      return { id, title, summary, path, ...profile };
+    }),
+  };
+};
+
+const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, version, plan }) => {
+  if (!plan.updates.length && !plan.articles.length) return { updates: [], articles: [] };
+  if (!center) throw new Error("Set a center folder before a release notice names articles.");
+  const catalogPath = join(center, "catalog.json");
+  const catalogFile = await readCenterJson(catalogPath);
+  const catalog = catalogFile.value;
+  if (!catalog || !Array.isArray(catalog.articles)) throw new Error("The center must contain a catalog.json with an articles array.");
+  const rows = catalog.articles.map((row) => ({ ...row }));
+  const findRow = (id, path) => rows.filter((row) => (id && row?.id === id) || (path && String(row?.path || "").replace(/\/+$/u, "") === path.replace(/\/+$/u, "")));
+  const updates = [];
+  const articles = [];
+  const writes = [];
+  for (const item of plan.updates) {
+    const matches = findRow(item.id, item.path);
+    if (matches.length !== 1) throw new Error(`No single center article matches ${item.id || item.path}.`);
+    const row = matches[0];
+    const articlePath = join(center, "articles", `${row.id}.json`);
+    const current = await readCenterJson(articlePath);
+    if (!current.value?.document?.value) throw new Error(`The center article ${row.id} has no document.`);
+    const content = current.value.document.value.content || [];
+    const present = sectionText(content, version);
+    const owned = current.value.release_notice?.updates?.[version];
+    if (present === item.change) {
+      updates.push({ id: row.id, action: "unchanged" });
+      continue;
+    }
+    if (present === null && owned) throw new Error(`The center article ${row.id} no longer has the ${version} change. Reconcile it before regenerating.`);
+    if (present !== null && owned !== digest(present)) {
+      throw new Error(`The center article ${row.id} was edited after the ${version} release notice. Reconcile it before regenerating.`);
+    }
+    const document = { ...current.value.document.value, content: withChangeSection(content, version, item.change) };
+    const review = compileCenterReview({
+      id: row.id,
+      title: current.value.article?.title || row.id,
+      document,
+      notes: current.value.notes,
+      publishable: current.value.publishable,
+      metadata: {
+        ...current.value,
+        release_notice: {
+          ...(current.value.release_notice || {}),
+          updates: { ...(current.value.release_notice?.updates || {}), [version]: digest(item.change) },
+        },
+      },
+    });
+    writes.push({ path: articlePath, previous: current.text, next: json(review) });
+    row.updated = new Date().toISOString();
+    updates.push({ id: row.id, action: "updated" });
+  }
+  const filename = basename(sourcePath);
+  for (const item of plan.articles) {
+    const path = item.path || `${pathPrefix}/${slug(item.title)}`;
+    const taken = findRow(item.id, path);
+    const articlePath = join(center, "articles", `${item.id}.json`);
+    const current = await readCenterJson(articlePath);
+    const document = draftDocument(item.shape, item.summary);
+    const desired = articlePlainText(document);
+    const notice = digest(JSON.stringify([item.title, item.profile, item.shape, item.summary, path]));
+    const bodyHash = digest(desired);
+    if (current.value) {
+      const saved = articlePlainText(current.value.document?.value);
+      const owned = current.value.release_notice?.articles?.[item.id];
+      if (owned?.input === notice && owned.body === digest(saved)) {
+        articles.push({ id: item.id, path, profile: item.profile, action: "unchanged" });
+        continue;
+      }
+      if (!owned || owned.body !== digest(saved)) {
+        throw new Error(`The center article ${item.id} was edited after the release notice. Reconcile it before regenerating.`);
+      }
+    } else if (taken.length) {
+      throw new Error(`The catalog already uses ${item.id} or ${path}.`);
+    }
+    const confidence = item.profile === "support" ? "work-in-progress" : undefined;
+    const review = compileCenterReview({
+      id: item.id,
+      title: item.title,
+      document,
+      notes: notesWithStartedBy(current.value?.notes, startedByNote({ source: "Release", filename })),
+      publishable: false,
+      metadata: {
+        ...(current.value || {}),
+        ...profileFields(item.profile, confidence),
+        release_notice: { articles: { [item.id]: { input: notice, body: bodyHash } } },
+      },
+    });
+    writes.push({ path: articlePath, previous: current.text, next: json(review) });
+    const existing = rows.find((row) => row?.id === item.id);
+    const nextRow = { ...(existing || {}), id: item.id, path, category, updated: new Date().toISOString() };
+    if (existing) Object.assign(existing, nextRow);
+    else rows.push(nextRow);
+    articles.push({ id: item.id, path, profile: item.profile, action: current.value ? "updated" : "created" });
+  }
+  if (!writes.length) return { updates, articles };
+  await mkdir(join(center, "articles"), { recursive: true });
+  for (const write of writes) await replaceCenterInput(write.path, write.next, write.previous);
+  const nextCatalog = json({ ...catalog, articles: rows });
+  if (nextCatalog !== catalogFile.text) await replaceCenterInput(catalogPath, nextCatalog, catalogFile.text);
+  return { updates, articles };
+};
+
+export const generateReleaseNotes = async ({ inbox, center, pathPrefix = "/guides", category = "Guides", source }) => {
+  const parsed = await readSource(source);
+  const { version, file, body } = releaseMarkdown(parsed);
+  const plan = noticePlan(parsed, version);
   const path = join(inbox, file);
   const contents = `<!-- minimus-folio-release-notes.v1 version=${version} sha256=${digest(body)} -->\n${body}`;
   if (Buffer.byteLength(contents) > IMPORTED_DRAFT_MAX_BYTES) {
     throw new Error("The generated Markdown exceeds Folio's 2 MB import limit.");
   }
   const previous = await readExisting(path);
-  if (previous === contents) return { version, file, path, action: "unchanged" };
-  if (previous !== null) {
-    const receipt = RECEIPT.exec(previous);
-    if (!receipt || receipt[1] !== version || receipt[2] !== digest(previous.slice(receipt[0].length))) {
-      throw new Error(`The inbox file ${file} contains authored edits or has a different owner. Keep a copy and reconcile it before regenerating.`);
+  let action = "unchanged";
+  if (previous !== contents) {
+    if (previous !== null) {
+      const receipt = RECEIPT.exec(previous);
+      if (!receipt || receipt[1] !== version || receipt[2] !== digest(previous.slice(receipt[0].length))) {
+        throw new Error(`The inbox file ${file} contains authored edits or has a different owner. Keep a copy and reconcile it before regenerating.`);
+      }
     }
+    await replaceCenterInput(path, contents, previous);
+    action = previous === null ? "created" : "updated";
   }
-  await replaceCenterInput(path, contents, previous);
-  return { version, file, path, action: previous === null ? "created" : "updated" };
+  const notice = await applyReleaseNotice({ center, pathPrefix, category, sourcePath: source, version, plan });
+  return { version, file, path, action, ...notice };
 };

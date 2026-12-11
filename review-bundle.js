@@ -16,10 +16,10 @@ export const startedByNote = ({
 } = {}) => {
   const who = String(name || "").replace(/\s+/gu, " ").trim();
   const file = String(filename || "").replace(/\s+/gu, " ").trim();
-  const origin = source === "Inbox" ? "Inbox" : "Writer";
-  const body = origin === "Inbox"
-    ? (file ? `Inbox · ${file}` : "Inbox")
-    : (who ? `${who} · Writer` : "Writer");
+  const origin = source === "Inbox" ? "Inbox" : source === "Release" ? "Release" : "Writer";
+  const body = origin === "Writer"
+    ? (who ? `${who} · Writer` : "Writer")
+    : (file ? `${origin} · ${file}` : origin);
   const stamp = Number.isFinite(Date.parse(createdAt)) ? new Date(createdAt).toISOString() : new Date().toISOString();
   return {
     id: "activity-started-by",

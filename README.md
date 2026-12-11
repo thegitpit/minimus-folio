@@ -238,6 +238,19 @@ Save the source as `release-notes.json`. Use a semantic version, a plain-text su
       "title": "Publish a help center from Minimus Folio",
       "href": "/publish-a-help-center"
     }
+  ],
+  "updates": [
+    {
+      "id": "folio-publish-a-help-center",
+      "change": "Publish now keeps the previous site when a check fails."
+    }
+  ],
+  "articles": [
+    {
+      "title": "Check a link before publish",
+      "profile": "reference",
+      "summary": "A link check runs before the site is replaced."
+    }
   ]
 }
 ```
@@ -246,7 +259,7 @@ Save the source as `release-notes.json`. Use a semantic version, a plain-text su
 node scripts/folio-local.mjs generate-release folio-local.json release-notes.json
 ```
 
-The command writes `folio-release-1.2.3.md` into the configured inbox and reports its center article ID. The watcher stages it as a draft, or you can use `intake` to stage it on demand. Review and approve the revision through the existing queue.
+The command writes `folio-release-1.2.3.md` into the configured inbox and reports its center article ID. The watcher stages it as a draft, or you can use `intake` to stage it on demand. Review and approve the revision through the existing queue. `updates` adds a "What changed in 1.2.3" section to an article already in the center, and leaves the rest of that article in place. The new section stays off the public site until that revision is approved. `articles` creates an unpublished draft. `profile` may be `product`, `how-to`, `reference`, or `support`. A later run with the same JSON leaves those files untouched. An edit to the generated section or the new draft has to be reconciled before the command will write it again.
 
 After editing the JSON, rerun `generate-release` to update the same Markdown draft. The watcher picks up changes to the generated Markdown in the inbox. Repeating the same input leaves the file untouched. Folio protects direct edits to the generated Markdown and reports competing center edits through the intake conflict check.
 

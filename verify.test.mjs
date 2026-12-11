@@ -3466,6 +3466,51 @@ const writePublishableResetArticle = async (center, { imageHash = null, includeI
   }));
 };
 
+test("Markdown intake keeps a docs folder, a front-matter title, and a nearby image", async () => {
+  const root = await mkdtemp(join(tmpdir(), "folio-docs-inbox-"));
+  try {
+    const center = join(root, "center");
+    const inboxDir = join(root, "inbox");
+    const config = join(root, "config.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(join(inboxDir, "setup", "images"), { recursive: true });
+    await mkdir(join(inboxDir, "node_modules"), { recursive: true });
+    await writeFile(join(center, "catalog.json"), JSON.stringify({ version: 1, articles: [] }));
+    await writeFile(join(inboxDir, "setup", "images", "screen.png"), ONE_PIXEL_PNG);
+    await writeFile(join(inboxDir, "setup", "index.md"), `---
+title: "Install the app"
+---
+
+Open the installer.
+
+![Installer](images/screen.png)
+
+See [the note](../note.md).
+`);
+    await writeFile(join(inboxDir, "note.md"), "# A short note\n\nRead this first.\n");
+    await writeFile(join(inboxDir, "node_modules", "secret.md"), "# Secret\n\nDo not import.\n");
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site" }));
+    const intake = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "intake", config], { encoding: "utf8" });
+    assert.equal(intake.status, 0, intake.stderr);
+    const report = JSON.parse(intake.stdout);
+    assert.deepEqual(report.intake.issues, []);
+    assert.deepEqual(report.intake.articles.map((article) => article.id).sort(), ["inbox-note", "inbox-setup"]);
+    const saved = JSON.parse(await readFile(join(center, "articles", "inbox-setup.json"), "utf8"));
+    assert.equal(saved.article.title, "Install the app");
+    assert.equal(saved.inbox_source.file, "setup/index.md");
+    const catalog = JSON.parse(await readFile(join(center, "catalog.json"), "utf8"));
+    assert.equal(catalog.articles.find((row) => row.id === "inbox-setup").path, "/guides/setup");
+    assert.equal(catalog.articles.find((row) => row.id === "inbox-note").path, "/guides/note");
+    const body = JSON.stringify(saved.document);
+    assert.match(body, /\/guides\/note/);
+    assert.match(body, /contentHash/);
+    assert.equal(await readdir(join(center, "images")).then((names) => names.length), 1);
+    assert.equal(await readFile(join(center, "articles", "inbox-node-modules-secret.json"), "utf8").catch((error) => error.code), "ENOENT");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("Publish the public directory from publishable rows only", async () => {
   const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
   await withPublishDirs(async (center, out) => {
@@ -4660,7 +4705,17 @@ test("Publish the public directory leaves out Storyblok and review JSON", async 
     runPublishCenter(center, out);
     const files = await publicFiles(out);
     const text = await publicText(out);
-    assert.equal(files.some((file) => file.endsWith(".json")), false);
+    const list = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
+    assert.deepEqual(files.filter((file) => file.endsWith(".json")), ["articles.json"]);
+    assert.equal(list.format, "minimus-folio-public-articles.v1");
+    assert.deepEqual(list.articles.map((article) => article.id), ["reset-password"]);
+    assert.equal(list.articles[0].title, "Reset your password");
+    assert.equal(list.articles[0].url, "/help/reset-password");
+    assert.equal(list.articles[0].updated, "2026-12-01T00:00:00.000Z");
+    assert.equal(list.articles[0].draft, false);
+    assert.equal(Object.hasOwn(list.articles[0], "locale"), false);
+    assert.match(list.articles[0].body, /Send a reset link to the inbox\./);
+    assert.doesNotMatch(list.articles[0].body, /private-review-note-should-not-publish/);
     assert.equal(files.some((file) => file.includes("storyblok") || file.includes("articles/")), false);
     assert.equal(text.includes(STORYBLOK_EXPORT_MARKER), false);
     assert.equal(text.includes("minimus-folio-local-review.v1"), false);

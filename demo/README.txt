@@ -65,6 +65,8 @@ For a site served at a subpath, add --base /help/ with your actual URL prefix.
 Use categories and breadcrumbs to browse, or search by keyword or question.
 Results show a linked article title, category, and excerpt. Try searching
 for "How do I roll back a publish?"
+The site also writes articles.json, a list of the published articles with
+title, HTML body, URL, and updated time. Drafts are not in that list.
 Check linkWarnings in the publish report for links to missing pages,
 unpublished articles, or missing headings. The report identifies the source
 article, link text, and destination. Warnings are advisory.

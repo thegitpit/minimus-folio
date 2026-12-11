@@ -3,8 +3,11 @@ import { lstat, mkdir, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { articlePlainText } from "../article-package.js";
+import { profileFields } from "../article-profile.js";
 import { compileCenterReview } from "../center-folder.js";
 import { parseImportedMarkdown } from "../draft-portability.js";
+import { startedByNote } from "../review-bundle.js";
+import { readDocx, readSavedArticleHtml, readTicketText } from "./inbox-sources.mjs";
 import { inspectWriterLocalImageFile, writerLocalImageAssetId } from "../local-image-drop.js";
 import { compileRevisionComparison } from "../revision-compare.js";
 import { generateReleaseNotes } from "./generate-release-notes.mjs";
@@ -57,7 +60,7 @@ const listMarkdownInbox = async (inbox) => {
       if (entry.isDirectory()) {
         if (SKIP_INBOX_DIRS.has(entry.name)) continue;
         await walk(join(directory, entry.name), rel);
-      } else if (entry.isFile() && /\.(?:md|markdown)$/iu.test(entry.name)) {
+      } else if (entry.isFile() && /\.(?:md|markdown|html|docx|txt)$/iu.test(entry.name)) {
         files.push(rel);
       }
     }
@@ -67,7 +70,7 @@ const listMarkdownInbox = async (inbox) => {
 };
 
 const articlePathFor = (relativeFile, pathPrefix) => {
-  const parts = relativeFile.replace(/\.(?:md|markdown)$/iu, "").split("/");
+  const parts = relativeFile.replace(/\.(?:md|markdown|html|docx|txt)$/iu, "").split("/");
   if (/^(?:index|readme)$/iu.test(parts.at(-1) || "")) parts.pop();
   const slugged = parts.map((part) => slug(part)).filter(Boolean);
   if (!slugged.length) return "";
@@ -133,6 +136,145 @@ const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
   return { document, title, images };
 };
 
+const textBlock = (text) => ({ type: "paragraph", content: text ? [{ type: "text", text }] : [] });
+
+const blocksToDocument = (blocks) => ({
+  type: "doc",
+  content: blocks.map((block) => {
+    if (block.type === "heading") {
+      const level = block.level <= 2 ? 2 : 3;
+      return { type: "heading", attrs: { level }, content: [{ type: "text", text: block.text }] };
+    }
+    if (block.type === "image") {
+      return {
+        type: "assetBlock",
+        attrs: {
+          assetId: "", title: block.alt || "Image", alt: block.alt || "", src: block.src || "",
+          width: "50", wrap: "none", crop: "original", focal: "center",
+        },
+      };
+    }
+    return textBlock(block.text || "");
+  }),
+});
+
+const stageLocalImage = async (src, source, inbox) => {
+  if (!src || src.startsWith("/") || src.includes("\\") || URL.parse(src) || /^https?:/iu.test(src) || src.startsWith("//")) {
+    return { skipped: src || "" };
+  }
+  let decoded = src;
+  try {
+    decoded = decodeURIComponent(src.split("?")[0].split("#")[0]);
+  } catch {
+    return { skipped: src };
+  }
+  const path = await realpath(resolve(dirname(join(inbox, source)), decoded));
+  if (!contains(inbox, path) || !(await lstat(path)).isFile()) {
+    throw new Error(`Image must be a regular file inside the Markdown inbox: ${src}`);
+  }
+  const info = inspectWriterLocalImageFile({ name: basename(path), size: (await lstat(path)).size });
+  if (!info.ok) throw new Error(`${src}: ${info.reason}`);
+  const bytes = await readFile(path);
+  if (imageExtension(bytes) === "bin") throw new Error(`Unrecognized image bytes: ${src}`);
+  return { hash: digest(bytes), bytes, filename: basename(path), alt: "" };
+};
+
+const stageBlockImages = async (document, source, inbox) => {
+  const images = new Map();
+  const skippedImages = [];
+  const visit = async (node, parent, index) => {
+    if (node.type === "assetBlock" && node.attrs?.src) {
+      const staged = await stageLocalImage(node.attrs.src, source, inbox);
+      if (staged.skipped) {
+        if (staged.skipped) skippedImages.push(staged.skipped);
+        parent.content.splice(index, 1);
+        return;
+      }
+      images.set(staged.hash, staged.bytes);
+      node.attrs = {
+        ...node.attrs,
+        src: "",
+        assetId: writerLocalImageAssetId(staged.hash),
+        localStaged: true,
+        contentHash: staged.hash,
+        filename: staged.filename,
+        alt: node.attrs.alt || staged.filename,
+      };
+    }
+    const children = [...(node.content || [])];
+    for (let child = children.length - 1; child >= 0; child -= 1) await visit(children[child], node, child);
+  };
+  await visit(document, null, 0);
+  if (!document.content.length) document.content.push(textBlock(""));
+  return { images, skippedImages };
+};
+
+const prepareSavedHtml = async (source, raw, inbox) => {
+  const parsed = readSavedArticleHtml(raw);
+  if (!parsed.ok) throw new Error(parsed.error);
+  const document = blocksToDocument(parsed.blocks);
+  setHeadingAnchors(document);
+  const staged = await stageBlockImages(document, source, inbox);
+  return { document, title: parsed.title, ...staged, profile: "product" };
+};
+
+const prepareDocx = async (bytes) => {
+  const parsed = readDocx(bytes);
+  if (!parsed.ok) throw new Error(parsed.error);
+  const images = new Map();
+  const blocks = [];
+  for (const block of parsed.blocks) {
+    if (block.type !== "image-bytes") {
+      blocks.push(block);
+      continue;
+    }
+    if (imageExtension(block.bytes) === "bin") throw new Error(`Unrecognized image bytes: ${block.filename}`);
+    const hash = digest(block.bytes);
+    images.set(hash, Buffer.from(block.bytes));
+    blocks.push({
+      type: "image",
+      src: "",
+      alt: block.alt,
+      hash,
+      filename: block.filename,
+    });
+  }
+  const document = blocksToDocument(blocks);
+  const embedded = blocks.filter((block) => block.hash);
+  let cursor = 0;
+  for (const node of document.content) {
+    if (node.type !== "assetBlock") continue;
+    const sourceBlock = embedded[cursor++];
+    if (!sourceBlock) continue;
+    node.attrs = {
+      ...node.attrs,
+      src: "",
+      assetId: writerLocalImageAssetId(sourceBlock.hash),
+      localStaged: true,
+      contentHash: sourceBlock.hash,
+      filename: sourceBlock.filename,
+    };
+  }
+  setHeadingAnchors(document);
+  return { document, title: parsed.title, images, skippedImages: [], profile: "product" };
+};
+
+const prepareTicket = (source, raw) => {
+  const parsed = readTicketText(raw, basename(source));
+  if (parsed.preamble) {
+    parsed.document.content.unshift(textBlock(parsed.preamble));
+  }
+  setHeadingAnchors(parsed.document);
+  return {
+    document: parsed.document,
+    title: parsed.title,
+    images: new Map(),
+    skippedImages: [],
+    profile: "support",
+    confidence: "work-in-progress",
+  };
+};
+
 export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix, check = false, onInputWrite }) => {
   const catalogPath = join(center, "catalog.json");
   const catalogText = await readText(catalogPath);
@@ -162,14 +304,25 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
       if ((row && !previous) || (previous && (previous.article?.local_document_id !== id || receipt?.file !== file))) {
         throw new Error(`An existing article or catalog row already uses ${id}.`);
       }
-      const raw = await readText(join(inbox, file));
-      const prepared = await prepareMarkdown(file, raw, inbox, sourcePaths);
+      const absolute = join(inbox, file);
+      const bytes = await readFile(absolute);
+      const extension = extname(file).toLowerCase();
+      const prepared = extension === ".html"
+        ? await prepareSavedHtml(file, bytes.toString("utf8"), inbox)
+        : extension === ".docx"
+          ? await prepareDocx(bytes)
+          : extension === ".txt"
+            ? prepareTicket(file, bytes.toString("utf8"))
+            : await prepareMarkdown(file, bytes.toString("utf8"), inbox, sourcePaths);
       const { images, document, title } = prepared;
       const nextCategory = row?.category ?? category;
-      const input = digest(JSON.stringify([raw, document, Array.from(images.keys()), nextCategory, path]));
+      const input = digest(JSON.stringify([bytes.toString("utf8"), document, Array.from(images.keys()), nextCategory, path]));
       if (receipt?.input === input) {
         const recovered = !row || Date.parse(receipt.updated) > Date.parse(row.updated || 0);
-        articles.push({ file, id, status: recovered ? "recovered" : "unchanged" });
+        articles.push({
+          file, id, status: recovered ? "recovered" : "unchanged",
+          ...(prepared.skippedImages?.length ? { skippedImages: prepared.skippedImages } : {}),
+        });
         const current = recovered ? { ...row, id, path, category: nextCategory, updated: receipt.updated } : row;
         planned.push({ row: current, images });
         continue;
@@ -179,10 +332,15 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
       })) {
         throw new Error("The center article was edited after import. Reconcile the inbox file and the center article first.");
       }
+      const profile = profileFields(prepared.profile, prepared.confidence);
+      const support = profile.profile === "support";
+      const notes = !previous && support
+        ? { comments: [], activity: [startedByNote({ source: "Inbox", filename: file })] }
+        : previous?.notes;
       const review = compileCenterReview({
-        id, title, document, notes: previous?.notes,
-        publishable: previous?.publishable === true,
-        metadata: previous,
+        id, title, document, notes,
+        publishable: previous?.publishable === true && (!support || profile.confidence === "validated"),
+        metadata: { ...previous, ...profile },
       });
       const updated = new Date().toISOString();
       const revision = publicationRevision({ id, path, category: nextCategory, title: review.article.title, document: review.document.value });
@@ -191,7 +349,10 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
         row: { ...row, id, path, category: nextCategory, updated },
         reviewPath, reviewText, review, images,
       });
-      articles.push({ file, id, status: previous ? "updated" : "added" });
+      articles.push({
+        file, id, status: previous ? "updated" : "added",
+        ...(prepared.skippedImages?.length ? { skippedImages: prepared.skippedImages } : {}),
+      });
     } catch (error) {
       issues.push({ file, reason: error.message });
     }

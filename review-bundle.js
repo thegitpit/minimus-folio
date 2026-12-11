@@ -6,6 +6,29 @@ import { FOLIO_REVISION_COMPARE_VERSION } from "./revision-compare.js";
 import { FOLIO_PROTOTYPE_VERSION } from "./version.js";
 
 export const FOLIO_REVIEW_BUNDLE_VERSION = "minimus-folio-review-bundle.v1";
+export const STARTED_BY_TITLE = "Started by";
+
+export const startedByNote = ({
+  name = "",
+  source = "Writer",
+  filename = "",
+  createdAt = new Date().toISOString(),
+} = {}) => {
+  const who = String(name || "").replace(/\s+/gu, " ").trim();
+  const file = String(filename || "").replace(/\s+/gu, " ").trim();
+  const origin = source === "Inbox" ? "Inbox" : "Writer";
+  const body = origin === "Inbox"
+    ? (file ? `Inbox · ${file}` : "Inbox")
+    : (who ? `${who} · Writer` : "Writer");
+  const stamp = Number.isFinite(Date.parse(createdAt)) ? new Date(createdAt).toISOString() : new Date().toISOString();
+  return {
+    id: "activity-started-by",
+    kind: "decision",
+    title: STARTED_BY_TITLE,
+    body: body.slice(0, 1200),
+    createdAt: stamp,
+  };
+};
 export const FOLIO_LOCAL_REVIEW_VERSION = "minimus-folio-local-review.v1";
 
 // Raw staged bytes, before base64 encoding, across all rendered placements.
@@ -222,7 +245,7 @@ export const sectionKindsFromContent = (content) => list(content).flatMap((node)
 export const compileReviewBundle = ({
   articlePackage = null, articleHealth = null, assetHealth = null, comparison = null,
   previewState = null, catalog = null, title = null, generatedAt = null, imageAssets = [], openComments = 0,
-  sectionKinds = [], reviewNotes = null,
+  sectionKinds = [], reviewNotes = null, profile = null,
 } = {}) => {
   const healthAvailable = Boolean(articleHealth && articleHealth.status !== "unavailable"
     && Array.isArray(articleHealth.findings) && Array.isArray(articleHealth.coverage));
@@ -237,6 +260,7 @@ export const compileReviewBundle = ({
       revision_compare: FOLIO_REVISION_COMPARE_VERSION,
     },
     title: scalar(articlePackage?.article?.title ?? title),
+    ...(profile?.label ? { profile: { label: scalar(profile.label) } } : {}),
     generated_at: minuteStamp(generatedAt),
     package_available: Boolean(articlePackage),
     images: packageImages(articlePackage, list(imageAssets), assetRows),
@@ -554,7 +578,7 @@ export const renderReviewBundle = (bundle, { mode = "production", stagedImages =
 <header id="review-header"><p>Minimus Folio · review file</p><h1>${escapeHTML(bundle.title || "Untitled article — title not recorded")}</h1>
 <p>${badge(gate.gate)} <strong>Review gate</strong> · blockers: ${escapeHTML(gate.blocker_count)} · review file status: ${escapeHTML(gate.package_status)}</p>
 <p data-review-attention>${escapeHTML(truth.attention_count)} item${truth.attention_count === 1 ? "" : "s"} need${truth.attention_count === 1 ? "s" : ""} attention · ${escapeHTML(reviewFindingsLabel(truth))}</p>
-<p>${escapeHTML(gateMessage)}</p>${healthMissing}${!bundle.package_available ? unknown("Review file is unavailable; article evidence is incomplete.") : ""}
+<p>${escapeHTML(gateMessage)}</p>${bundle.profile?.label ? `<p data-article-profile>${escapeHTML(bundle.profile.label)}</p>` : ""}${healthMissing}${!bundle.package_available ? unknown("Review file is unavailable; article evidence is incomplete.") : ""}
 
 <p>This report captures findings and checks that were unavailable when it was downloaded.</p></header>
 <section id="comparison"><h2>What changed</h2>${comparisonHTML(bundle.comparison, list(bundle.images))}</section>

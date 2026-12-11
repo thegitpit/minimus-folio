@@ -19,6 +19,11 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 const CATALOG_PATH = "catalog.json";
+const THEME_PATH = "theme.json";
+const THEME_TEMP_PATH = "theme.json.tmp";
+const THEME_COLOR = /^#[0-9A-Fa-f]{6}$/u;
+const THEME_IMAGE_HASH = /^[a-f0-9]{64}$/u;
+const THEME_KEYS = new Set(["version", "background", "text", "link", "font", "logo"]);
 const articlePath = (id) => `articles/${id}.json`;
 const imagePath = (hash) => `images/${hash}`;
 const reviewTempPath = (id) => `articles/${id}.json.tmp`;
@@ -169,6 +174,136 @@ const contentProjection = ({ id, title, document, notes, publishable }) => ({
 const reviewFingerprint = (parts) => contentFingerprint(contentProjection(parts));
 
 const hashCatalogRow = (row) => sha256(canonicalJSONString(row));
+
+// These match the publisher's built-in page. A missing theme file keeps this cream page.
+export const CENTER_THEME_DEFAULTS = Object.freeze({
+  background: "#f2ead3",
+  text: "#323631",
+  link: "#2f6567",
+  font: "serif",
+  logo: "",
+});
+
+const themeText = (value, fallback) => (typeof value === "string" ? value.trim() : fallback);
+
+export const readCenterTheme = async (filesystem) => {
+  const builtIn = (notes = []) => ({
+    source: "default",
+    values: { ...CENTER_THEME_DEFAULTS },
+    notes,
+  });
+  if (!filesystem?.readFile) return builtIn();
+  const bytes = await filesystem.readFile(THEME_PATH);
+  if (!bytes || !asBytes(bytes).byteLength) return builtIn();
+  let raw;
+  try {
+    raw = JSON.parse(decode(bytes));
+  } catch {
+    return builtIn(["theme.json is not valid JSON, so these are the built-in colors."]);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return builtIn(["theme.json must be a JSON object, so these are the built-in colors."]);
+  }
+  const notes = [];
+  if (Object.keys(raw).some((key) => !THEME_KEYS.has(key))) {
+    notes.push("Other theme settings are left out when you save.");
+  }
+  const colorValue = (label, value, fallback) => {
+    if (typeof value !== "string" || !value.trim()) return fallback;
+    const trimmed = value.trim();
+    if (!THEME_COLOR.test(trimmed)) {
+      notes.push(`${label} is not a six-digit hex color. Saving keeps ${fallback} unless you replace it.`);
+    }
+    return trimmed;
+  };
+  const font = raw.font === "sans" || raw.font === "serif" ? raw.font : CENTER_THEME_DEFAULTS.font;
+  if (raw.font != null && raw.font !== "" && font !== raw.font) notes.push("Font stayed serif.");
+  return {
+    source: "theme.json",
+    values: {
+      background: colorValue("Background", raw.background, CENTER_THEME_DEFAULTS.background),
+      text: colorValue("Text", raw.text, CENTER_THEME_DEFAULTS.text),
+      link: colorValue("Link", raw.link, CENTER_THEME_DEFAULTS.link),
+      font,
+      logo: typeof raw.logo === "string" ? raw.logo.trim() : "",
+    },
+    notes,
+  };
+};
+
+export const listCenterImageHashes = async (filesystem) => {
+  if (!filesystem?.list) return [];
+  let names = [];
+  try {
+    names = await filesystem.list("images");
+  } catch {
+    names = [];
+  }
+  return [...new Set((names || []).map((name) => String(name).toLowerCase()).filter((name) => THEME_IMAGE_HASH.test(name)))].sort();
+};
+
+const themeColorOrDefault = (label, value, fallback, notes) => {
+  const trimmed = String(value ?? "").trim();
+  if (THEME_COLOR.test(trimmed)) return trimmed;
+  notes.push(`${label} was not a six-digit hex color, so it stayed ${fallback}.`);
+  return fallback;
+};
+
+export const compileCenterTheme = ({ background, text, link, font, logo, imageHashes } = {}) => {
+  const notes = [];
+  const nextFont = font === "sans" ? "sans" : "serif";
+  if (font != null && font !== "" && font !== "sans" && font !== "serif") {
+    notes.push("Font stayed serif.");
+  }
+  let nextLogo = String(logo ?? "").trim().toLowerCase();
+  if (!nextLogo) nextLogo = "";
+  else if (!THEME_IMAGE_HASH.test(nextLogo)) {
+    notes.push("Logo was left empty because it is not an image hash.");
+    nextLogo = "";
+  } else if (Array.isArray(imageHashes) && !imageHashes.includes(nextLogo)) {
+    notes.push("Logo was left empty because that image is not in this folder.");
+    nextLogo = "";
+  }
+  const theme = {
+    version: 1,
+    background: themeColorOrDefault("Background", background, CENTER_THEME_DEFAULTS.background, notes),
+    text: themeColorOrDefault("Text", text, CENTER_THEME_DEFAULTS.text, notes),
+    link: themeColorOrDefault("Link", link, CENTER_THEME_DEFAULTS.link, notes),
+    font: nextFont,
+    logo: nextLogo,
+  };
+  return {
+    theme,
+    notes,
+    bytes: textEncoder.encode(`${JSON.stringify(theme, null, 2)}\n`),
+  };
+};
+
+export const centerThemeWritable = (filesystem) => (
+  Boolean(filesystem)
+  && filesystem.kind !== "picked-files"
+  && typeof filesystem.writeFile === "function"
+);
+
+export const saveCenterTheme = async (input = {}) => {
+  const filesystem = input.filesystem;
+  const imageHashes = await listCenterImageHashes(filesystem);
+  const compiled = compileCenterTheme({ ...input, imageHashes });
+  if (!centerThemeWritable(filesystem)) {
+    return {
+      ok: false,
+      wrote: false,
+      ...compiled,
+      error: "This center folder is read-only. Download theme.json and place it beside catalog.json.",
+    };
+  }
+  try {
+    await withCenterWriteLock(filesystem, () => replaceCenterFile(filesystem, THEME_PATH, THEME_TEMP_PATH, compiled.bytes));
+  } catch {
+    return { ok: false, wrote: false, ...compiled, error: "theme.json could not be saved." };
+  }
+  return { ok: true, wrote: true, ...compiled };
+};
 
 const memoryFilesystem = (files) => {
   const map = new Map();
@@ -442,6 +577,7 @@ export const openCenterFolder = async ({ filesystem, files, browserCopies = {}, 
 
   return {
     ok: true,
+    filesystem: port,
     catalog: catalogFile.catalog,
     articles: loaded,
     skipped: skippedRows,

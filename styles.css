@@ -4291,6 +4291,43 @@ textarea:focus-visible,
 
 .entry-dialog {
   width: min(94vw, 980px);
+  max-height: min(92vh, 960px);
+  overflow: auto;
+}
+
+.center-theme {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-3);
+}
+
+.center-theme[hidden] {
+  display: none;
+}
+
+.center-theme h3 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.center-theme .focused-form {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.center-theme__color {
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.center-theme__color [data-center-theme-swatch] {
+  height: 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
 }
 
 .my-drafts {

@@ -3523,6 +3523,40 @@ const writePublishableResetArticle = async (center, { imageHash = null, includeI
   }));
 };
 
+test("Inbox intake keeps a section marker, a local image, and a Started by note", async () => {
+  const root = await mkdtemp(join(tmpdir(), "folio-inbox-writer-"));
+  try {
+    const center = join(root, "center");
+    const inboxDir = join(root, "inbox");
+    await mkdir(center);
+    await mkdir(inboxDir);
+    await writeFile(join(center, "catalog.json"), JSON.stringify({ version: 1, articles: [] }));
+    await writeFile(join(inboxDir, "shot.png"), ONE_PIXEL_PNG);
+    await writeFile(join(inboxDir, "reset.md"), `# Reset your password
+
+Send a reset link.
+
+<!-- minimus-folio-section:warning {"message":"Copy the password first."} -->
+<!-- /minimus-folio-section -->
+
+![Reset screen](shot.png)
+`);
+    await writeFile(join(root, "config.json"), JSON.stringify({ center: "center", inbox: "inbox", out: "site" }));
+    const intake = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "intake", join(root, "config.json")], { encoding: "utf8" });
+    assert.equal(intake.status, 0, intake.stderr);
+    const saved = JSON.parse(await readFile(join(center, "articles", "inbox-reset.json"), "utf8"));
+    const body = JSON.stringify(saved.document);
+    assert.match(body, /"patternType":"warning"/);
+    assert.match(body, /Copy the password first/);
+    assert.match(body, /"contentHash":"[a-f0-9]{64}"/);
+    assert.equal(saved.notes.activity[0].title, "Started by");
+    assert.equal(saved.notes.activity[0].body, "Inbox · reset.md");
+    assert.equal(saved.inbox_source.file, "reset.md");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("Markdown intake keeps a docs folder, a front-matter title, and a nearby image", async () => {
   const root = await mkdtemp(join(tmpdir(), "folio-docs-inbox-"));
   try {
@@ -3566,6 +3600,29 @@ See [the note](../note.md).
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Review names the center folder steps when Article Health is clear", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch({ headless: true });
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  await page.goto(origin);
+  await page.locator('[data-surface="preview"]').click();
+  await expect(page.locator("[data-page-frame]")).toBeVisible();
+  await page.locator('[data-surface="review"]').click();
+  await expect(page.locator("[data-review-folder-steps]")).toBeVisible();
+  await expect(page.locator("[data-review-open-center]")).toHaveText("Open center folder");
+  await expect(page.locator("[data-review-save-center]")).toHaveText("Save center article");
+  await expect(page.locator("[data-review-save-center]")).toBeDisabled();
+  assert.deepEqual(errors, []);
 });
 
 test("A new support draft names the profile and the four parts", async (t) => {
@@ -3966,9 +4023,10 @@ test("The portable Minimus Folio Help Center can be edited, published, browsed, 
     };
     const first = publish();
     assert.deepEqual(first.published.map(({ id }) => id), samplePublishedIds);
-    assert.deepEqual(first.skipped, [{
-      id: "folio-review-a-draft", path: "/review-a-draft", reason: "not publishable",
-    }]);
+    assert.deepEqual(first.skipped, [
+      { id: "folio-review-a-draft", path: "/review-a-draft", reason: "not publishable" },
+      { id: "folio-share-a-draft", path: "/share-a-draft", reason: "not publishable" },
+    ]);
     assert.deepEqual(first.omittedImages, []);
     assert.deepEqual(first.linkWarnings, []);
 

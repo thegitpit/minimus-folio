@@ -60,7 +60,7 @@ export const guides = [
       ],
       [
         "How do I prepare an article to publish?",
-        "Ready for review records editorial readiness. For an article opened from a center folder, set Publishable for the public site in Review, then choose Save center article. Use the publisher to check the proposed changes. If your workflow requires approval, review and approve the saved revision before publishing. See Check and approve a help center update in the portable sample center.",
+        "Ready for review records editorial readiness. When Article Health is clear, Review names Open center folder, Publishable for the public site, and Save center article, in that order. An article that came from the inbox is labeled Inbox in Choose an article. Use the publisher to check the proposed changes. If your workflow requires approval, review and approve the saved revision before publishing. See Share a draft between two people in the portable sample center.",
       ],
     ],
   },

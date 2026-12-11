@@ -260,7 +260,7 @@ const prepareDocx = async (bytes) => {
   return { document, title: parsed.title, images, skippedImages: [], profile: "product" };
 };
 
-const materializeBlocks = (blocks, skippedImages = []) => {
+const materializeBlocks = (blocks, skippedImages = [], profile = "product") => {
   const images = new Map();
   const skipped = [...skippedImages];
   const next = [];
@@ -295,7 +295,7 @@ const materializeBlocks = (blocks, skippedImages = []) => {
     };
   }
   setHeadingAnchors(document);
-  return { document, images, skippedImages: skipped, profile: "product" };
+  return { document, images, skippedImages: skipped, profile };
 };
 
 const piece = (path, title, prepared) => ({ path, prepared: { ...prepared, title } });
@@ -331,7 +331,7 @@ const expandInboxFile = async (file, bytes, inbox, sourcePaths, pathPrefix) => {
     return parsed.articles.map((article) => piece(
       `${pathPrefix}/openapi-${slug(article.slug)}`,
       article.title,
-      materializeBlocks(article.blocks),
+      materializeBlocks(article.blocks, [], "reference"),
     ));
   }
   if (/^(?:articles|zendesk-articles)\.json$/iu.test(base)) {

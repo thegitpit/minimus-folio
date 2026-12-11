@@ -1,7 +1,7 @@
 import { guides, guideHTML, earlierRevision, related, catalog, SAMPLE_COMPARISON_ORIGIN } from "./guides.js";
 import { createDraftSummary, writeDraftSummary, removeDraftSummary, readDraftSummary, TEMPLATE_DOCUMENT_IDS } from "./draft-summary.js";
 import { compileArticleHealth, linkAuthorityForDocument } from "./article-health.js";
-import { profileAllowsPublish, supportDocument, supportProfileLabel, SUPPORT_CONFIDENCE, SUPPORT_PROFILE } from "./article-profile.js";
+import { profileAllowsPublish, profileLabel, REFERENCE_PROFILE, supportDocument, SUPPORT_CONFIDENCE, SUPPORT_PROFILE } from "./article-profile.js";
 import { createAssetUI } from "./ui/asset-ui.js";
 import { createReviewDrawers } from "./ui/review-drawers.js";
 import { ARTICLE_HEALTH_LINK_AUTHORITY } from "./article-health-link-authority.js";
@@ -137,22 +137,29 @@ import {
       const raw = demoStorage?.getItem(profileStorageKey(id));
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (parsed?.profile !== SUPPORT_PROFILE) return null;
-      return { profile: SUPPORT_PROFILE, confidence: parsed.confidence || "work-in-progress" };
+      if (parsed?.profile === SUPPORT_PROFILE) {
+        return { profile: SUPPORT_PROFILE, confidence: parsed.confidence || "work-in-progress" };
+      }
+      if (parsed?.profile === REFERENCE_PROFILE) return { profile: REFERENCE_PROFILE };
+      return null;
     } catch {
       return null;
     }
   };
   const storeArticleProfile = (id, record) => {
     if (!demoStorage || !id) return;
-    if (!record || record.profile !== SUPPORT_PROFILE) {
-      demoStorage.removeItem(profileStorageKey(id));
+    if (record?.profile === SUPPORT_PROFILE) {
+      demoStorage.setItem(profileStorageKey(id), JSON.stringify({
+        profile: SUPPORT_PROFILE,
+        confidence: record.confidence || "work-in-progress",
+      }));
       return;
     }
-    demoStorage.setItem(profileStorageKey(id), JSON.stringify({
-      profile: SUPPORT_PROFILE,
-      confidence: record.confidence || "work-in-progress",
-    }));
+    if (record?.profile === REFERENCE_PROFILE) {
+      demoStorage.setItem(profileStorageKey(id), JSON.stringify({ profile: REFERENCE_PROFILE }));
+      return;
+    }
+    demoStorage.removeItem(profileStorageKey(id));
   };
   const writerStorageKey = (documentId) => demoStorageKey(documentId, "tiptap-v1");
   const titleStorageKey = (documentId) => demoStorageKey(documentId, "title");
@@ -2242,7 +2249,7 @@ import {
     getWorkflow: () => workflow,
     getArticleProfile: () => {
       const record = readArticleProfile(currentDocumentId);
-      return record ? { label: supportProfileLabel(record.confidence) } : null;
+      return record ? { label: profileLabel(record) } : null;
     },
     getPreviewBuildState: () => previewBuildState(),
     isHealthReportDirty: () => healthReportDirty,
@@ -2407,8 +2414,12 @@ import {
         profileRow.hidden = !profileRecord;
         const label = profileRow.querySelector("[data-article-profile-label]");
         const confidenceSelect = profileRow.querySelector("[data-article-profile-confidence]");
-        if (label) label.textContent = profileRecord ? supportProfileLabel(profileRecord.confidence) : "";
-        if (confidenceSelect && profileRecord) confidenceSelect.value = profileRecord.confidence;
+        const supportProfile = profileRecord?.profile === SUPPORT_PROFILE;
+        if (label) label.textContent = profileRecord ? profileLabel(profileRecord) : "";
+        if (confidenceSelect) {
+          confidenceSelect.hidden = !supportProfile;
+          if (supportProfile) confidenceSelect.value = profileRecord.confidence;
+        }
       }
       const folderSteps = reviewDialog.querySelector("[data-review-folder-steps]");
       const healthClear = health?.summary?.review_readiness?.gate === "clear";
@@ -2610,7 +2621,7 @@ import {
     registerCustomDraftConfig(entry);
     const dropped = storeCustomDraft(entry);
     await switchDocument(entry.id, { hydrateWriter: true, forceFreshState: true });
-    if (profile?.profile === SUPPORT_PROFILE) storeArticleProfile(entry.id, profile);
+    if (profile?.profile === SUPPORT_PROFILE || profile?.profile === REFERENCE_PROFILE) storeArticleProfile(entry.id, profile);
     if (title) {
       currentTitle = entry.title;
       writerTitle.textContent = currentTitle;
@@ -2991,7 +3002,7 @@ import {
     storeArticleProfile(article.id, article.metadata?.profile === SUPPORT_PROFILE ? {
       profile: SUPPORT_PROFILE,
       confidence: article.metadata.confidence,
-    } : null);
+    } : article.metadata?.profile === REFERENCE_PROFILE ? { profile: REFERENCE_PROFILE } : null);
     if (article.notes) {
       workflow = normalizeWorkflow(browserWorkflowFromReviewImport({ reviewNotes: article.notes }, workflow));
       commentCounter = workflow.comments.reduce((highest, comment) => {
@@ -4286,6 +4297,7 @@ import {
 
   const switchDocument = (documentId, { hydrateWriter = true, forceFreshState = false, closeArticles = true } = {}) => {
     if (!articleConfigs[documentId]) return;
+    if (documentId === "lay-out-the-details") storeArticleProfile(documentId, { profile: REFERENCE_PROFILE });
     flushAutoSave();
     cancelHealthCheck();
     captureDocumentState();

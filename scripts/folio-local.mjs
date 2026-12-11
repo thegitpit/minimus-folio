@@ -44,6 +44,36 @@ const setHeadingAnchors = (document) => {
   }
 };
 
+const SKIP_INBOX_DIRS = new Set(["node_modules", ".git"]);
+
+const listMarkdownInbox = async (inbox) => {
+  const files = [];
+  const walk = async (directory, relative) => {
+    const entries = await readdir(directory, { withFileTypes: true });
+    entries.sort((left, right) => left.name.localeCompare(right.name));
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+      const rel = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (SKIP_INBOX_DIRS.has(entry.name)) continue;
+        await walk(join(directory, entry.name), rel);
+      } else if (entry.isFile() && /\.(?:md|markdown)$/iu.test(entry.name)) {
+        files.push(rel);
+      }
+    }
+  };
+  await walk(inbox, "");
+  return files;
+};
+
+const articlePathFor = (relativeFile, pathPrefix) => {
+  const parts = relativeFile.replace(/\.(?:md|markdown)$/iu, "").split("/");
+  if (/^(?:index|readme)$/iu.test(parts.at(-1) || "")) parts.pop();
+  const slugged = parts.map((part) => slug(part)).filter(Boolean);
+  if (!slugged.length) return "";
+  return `${pathPrefix}/${slugged.join("/")}`;
+};
+
 const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
   const parsed = parseImportedMarkdown(raw, { filename: source });
   if (!parsed.ok) throw new Error(parsed.error);
@@ -55,9 +85,16 @@ const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
       if (mark.type !== "link" || !mark.attrs?.href) continue;
       const href = mark.attrs.href;
       if (href.startsWith("/") || URL.parse(href)) continue;
-      const url = URL.parse(href, "https://inbox.invalid/");
+      const folder = source.includes("/") ? `${source.slice(0, source.lastIndexOf("/"))}/` : "";
+      const url = URL.parse(href, `https://inbox.invalid/${folder}`);
       if (url?.origin !== "https://inbox.invalid") continue;
-      const path = sourcePaths.get(decodeURIComponent(url.pathname.slice(1)));
+      let key = url.pathname.replace(/^\/+/u, "");
+      try {
+        key = decodeURIComponent(key);
+      } catch {
+        continue;
+      }
+      const path = key && !key.split("/").includes("..") ? sourcePaths.get(key) : "";
       if (path) mark.attrs.href = path + url.search + url.hash;
     }
     if (node.type === "assetBlock") {
@@ -65,7 +102,13 @@ const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
       if (!src || src.startsWith("/") || src.includes("\\") || URL.parse(src)) {
         throw new Error("Image sources must be paths inside the Markdown inbox.");
       }
-      const path = await realpath(resolve(inbox, decodeURIComponent(src)));
+      let decoded = src;
+      try {
+        decoded = decodeURIComponent(src);
+      } catch {
+        throw new Error("Image sources must be paths inside the Markdown inbox.");
+      }
+      const path = await realpath(resolve(dirname(join(inbox, source)), decoded));
       if (!contains(inbox, path) || !(await lstat(path)).isFile()) {
         throw new Error(`Image must be a regular file inside the Markdown inbox: ${src}`);
       }
@@ -95,10 +138,8 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
   const catalogText = await readText(catalogPath);
   const catalog = JSON.parse(catalogText);
   if (!Array.isArray(catalog?.articles)) throw new Error("The center must contain a catalog.json with an articles array.");
-  const names = (await readdir(inbox, { withFileTypes: true }))
-    .filter((entry) => entry.isFile() && /\.(?:md|markdown)$/iu.test(entry.name))
-    .map((entry) => entry.name).sort();
-  const sourcePaths = new Map(names.map((file) => [file, `${pathPrefix}/${slug(basename(file, extname(file)))}`]));
+  const names = await listMarkdownInbox(inbox);
+  const sourcePaths = new Map(names.map((file) => [file, articlePathFor(file, pathPrefix)]));
   const counts = new Map();
   for (const path of sourcePaths.values()) counts.set(path, (counts.get(path) || 0) + 1);
   const planned = [];

@@ -99,7 +99,7 @@ For each article you want to publish, select **Publishable for the public site**
 node scripts/publish-center.mjs --center center --out help-site
 ```
 
-`--base` defaults to `/` and prefixes published links. Use `--base /minimus-folio/` when the site is hosted on a subpath. The public directory contains `index.html`, category pages, one folder per catalog path, copied images, and `search-index.js`. Published pages use `connect-src 'none'` and `script-src 'self'`.
+`--base` defaults to `/` and prefixes published links. Use `--base /minimus-folio/` when the site is hosted on a subpath. The public directory contains `index.html`, category pages, one folder per catalog path, copied images, `search-index.js`, and `articles.json`. That JSON file lists the published articles with title, HTML body, public URL, updated time, and `draft: false`. Drafts stay out of it. Set `locale` on `catalog.json`, such as `"en"`, when the list should name a language. Published pages use `connect-src 'none'` and `script-src 'self'`.
 
 Readers can enter keywords or a question. Search ranks published articles by how many query words they match and gives titles and headings more weight than body text. When no article matches every search term, partial matches can still appear. Results show the article title, category, and a short excerpt. Search runs in the browser using the index generated at publish time.
 
@@ -149,7 +149,7 @@ Approval covers the public article's title, document, image references, path, an
 
 Run the workflow commands from the source checkout with Node.js 24+ and [the dependencies installed](#build-from-source). The portable archive includes the standalone publisher. The intake, review queue, watcher, and generators run from the source checkout.
 
-Use a folder with a Folio `catalog.json`, such as a copy of the sample center or a new catalog with `{"version":1,"articles":[]}`. Create an inbox beside it and put a Markdown file such as `getting-started.md` at the top of the inbox. Use standalone Markdown image lines with relative paths for PNG, JPEG, GIF, or WebP files stored inside that inbox.
+Use a folder with a Folio `catalog.json`, such as a copy of the sample center or a new catalog with `{"version":1,"articles":[]}`. Create an inbox beside it and put Markdown in that folder, including subfolders, such as `getting-started.md` or `setup/index.md`. A title in YAML front matter is kept. `index.md` and `README.md` inside a folder take that folder's path. Hidden folders and `node_modules` are skipped. Use standalone Markdown image lines for PNG, JPEG, GIF, or WebP files. The image path is relative to the Markdown file and must stay inside the inbox.
 
 Save a `folio-local.json` file beside the folders.
 
@@ -196,7 +196,7 @@ node scripts/folio-local.mjs approve folio-local.json inbox-getting-started --re
 node scripts/folio-local.mjs run folio-local.json
 ```
 
-Intake gives each Markdown filename a stable center ID and stores referenced images by hash. Repeated inputs reuse the existing draft and image files. A changed inbox file that would overwrite a separate center edit is reported as a conflict. `run` stages the inbox, checks the resulting plan, and installs it when the policy allows. New imports start as drafts. The JSON report records intake outcomes and the publish plan, with a nonzero exit status on a block or error. If an interrupted local operation leaves `.folio-local-lock` in the center, remove the empty directory after confirming that operation has stopped.
+Intake gives each Markdown file a stable center ID from its path inside the inbox and stores referenced images by hash. A file at the top of the inbox keeps an ID from its filename, such as `inbox-getting-started`. Repeated inputs reuse the existing draft and image files. A changed inbox file that would overwrite a separate center edit is reported as a conflict. `run` stages the inbox, checks the resulting plan, and installs it when the policy allows. New imports start as drafts. The JSON report records intake outcomes and the publish plan, with a nonzero exit status on a block or error. If an interrupted local operation leaves `.folio-local-lock` in the center, remove the empty directory after confirming that operation has stopped.
 
 ### Verify the staged site in Chromium
 

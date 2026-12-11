@@ -382,9 +382,13 @@ const readCenterCatalog = async (centerRoot) => {
         || helpUrl.includes("\\") || !publishedLink(helpUrl, "/"))) {
     throw new Error("catalog.json helpUrl must be an HTTP, HTTPS, mailto, or root-relative link.");
   }
+  const locale = typeof catalog.locale === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u.test(catalog.locale)
+    ? catalog.locale
+    : "";
   return {
     articles: catalog.articles,
     title: title || "Help Center",
+    locale,
     categoryDescriptions: new Map(
       Object.entries(descriptions || {}).map(([name, value]) => [name.replace(/\s+/gu, " ").trim(), value.trim()]),
     ),
@@ -1089,9 +1093,10 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
   return warnings;
 };
 
-const renderPublicSite = ({ published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref }) => {
+const renderPublicSite = ({ published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, locale = "" }) => {
   const files = new Map();
   const articleReferences = [];
+  const publicArticles = [];
   const add = (path, contents) => {
     if (!isSitePath(path) || files.has(path)) throw new Error(`Invalid or duplicate public file: ${path}`);
     files.set(path, contents);
@@ -1126,9 +1131,19 @@ const renderPublicSite = ({ published, slugFor, imageFiles, base, siteTitle, cat
       anchors: new Set(),
       links: [],
     };
+    const body = renderBlocks(publicArticleBlocks(article), context);
+    publicArticles.push({
+      id: article.id,
+      title: article.title,
+      body,
+      url: article.href,
+      updated: article.updated || "",
+      ...(locale ? { locale } : {}),
+      draft: false,
+    });
     const main = `<h1>${escapeHTML(article.title)}</h1>
 ${updated}
-${renderBlocks(publicArticleBlocks(article), context)}`;
+${body}`;
     articleReferences.push({ article, anchors: context.anchors, links: context.links, images });
     add(article.file, renderPage({
       title: `${article.title} · ${siteTitle}`,
@@ -1181,6 +1196,10 @@ ${renderBlocks(publicArticleBlocks(article), context)}`;
     helpHref,
   }));
   add("search-index.js", renderSearchScript(published));
+  add("articles.json", `${JSON.stringify({
+    format: "minimus-folio-public-articles.v1",
+    articles: publicArticles,
+  }, null, 2)}\n`);
   return { files, articleReferences };
 };
 
@@ -1217,7 +1236,7 @@ export const publishCenter = async ({
     throw new Error("The public directory and its retained build and recovery paths must be separate from the center folder.");
   }
   const baseline = await readOutput(outRoot);
-  const { articles, title: siteTitle, categoryDescriptions, helpUrl } = await readCenterCatalog(centerRoot);
+  const { articles, title: siteTitle, categoryDescriptions, helpUrl, locale } = await readCenterCatalog(centerRoot);
   const { skipped, accepted } = await classifyRows(centerRoot, articles);
   const slugFor = assignCategoryPaths(accepted);
   const published = accepted.map((article) => {
@@ -1234,6 +1253,7 @@ export const publishCenter = async ({
   const { files, articleReferences } = renderPublicSite({
     published, slugFor, imageFiles, base: normalizedBase, siteTitle, categoryDescriptions,
     helpHref: publishedLink(helpUrl, normalizedBase),
+    locale,
   });
   const linkWarnings = checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped });
   const blockers = [];

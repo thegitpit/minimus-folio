@@ -78,11 +78,15 @@ for "How do I roll back a publish?"
 The site also writes articles.json, a list of the published articles with
 title, HTML body, URL, and updated time. Drafts are not in that list.
 An optional theme.json beside catalog.json sets hex colors, a serif or sans
-font, a stack or sidebar layout, and a logo that is already an image in the
-center. Sidebar places the category links beside the article. Choose an
-article, open the center folder, and use Published page to save that file.
-Without that file the page stays a cream stack with Georgia type. The article
-text does not change.
+font, a stack, sidebar, or preview layout, and a logo that is already an image
+in the center. Sidebar places the category links beside the article. Preview
+shows the article, the related-articles section, and an empty figure
+labeled Screenshot. The section lists the related articles that article
+names, and the heading stays when the list is empty. Choose an article, open the center folder, and use
+Published page to save that file. Set the layout to Preview and save, then
+open Preview in Writer to see it. Republish to see the public page. Without
+that file the page stays a cream stack with Georgia type. The article text
+does not change. Raw CSS in theme.json is left out.
 Check linkWarnings in the publish report for links to missing pages,
 unpublished articles, or missing headings. The report identifies the source
 article, link text, and destination. Warnings are advisory.

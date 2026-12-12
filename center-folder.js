@@ -185,6 +185,10 @@ export const CENTER_THEME_DEFAULTS = Object.freeze({
   logo: "",
 });
 
+const THEME_LAYOUTS = new Set(["stack", "sidebar", "preview"]);
+
+const themeLayout = (value) => (THEME_LAYOUTS.has(value) ? value : CENTER_THEME_DEFAULTS.layout);
+
 const themeText = (value, fallback) => (typeof value === "string" ? value.trim() : fallback);
 
 export const readCenterTheme = async (filesystem) => {
@@ -219,7 +223,7 @@ export const readCenterTheme = async (filesystem) => {
   };
   const font = raw.font === "sans" || raw.font === "serif" ? raw.font : CENTER_THEME_DEFAULTS.font;
   if (raw.font != null && raw.font !== "" && font !== raw.font) notes.push("Font stayed serif.");
-  const layout = raw.layout === "sidebar" || raw.layout === "stack" ? raw.layout : CENTER_THEME_DEFAULTS.layout;
+  const layout = themeLayout(raw.layout);
   if (raw.layout != null && raw.layout !== "" && layout !== raw.layout) notes.push("Layout stayed stack.");
   return {
     source: "theme.json",
@@ -259,8 +263,8 @@ export const compileCenterTheme = ({ background, text, link, font, layout, logo,
   if (font != null && font !== "" && font !== "sans" && font !== "serif") {
     notes.push("Font stayed serif.");
   }
-  const nextLayout = layout === "sidebar" ? "sidebar" : "stack";
-  if (layout != null && layout !== "" && layout !== "sidebar" && layout !== "stack") {
+  const nextLayout = themeLayout(layout);
+  if (layout != null && layout !== "" && nextLayout !== layout) {
     notes.push("Layout stayed stack.");
   }
   let nextLogo = String(logo ?? "").trim().toLowerCase();

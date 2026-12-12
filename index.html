@@ -268,6 +268,15 @@
             <article class="article-canvas" data-article-canvas aria-label="Article preview">
             </article>
 
+            <nav class="related-articles" data-related-articles hidden aria-label="Related articles">
+              <h2 id="related-articles-heading">Related articles</h2>
+              <ul data-related-articles-list></ul>
+            </nav>
+
+            <figure class="preview-figure" data-preview-figure data-alt="Screenshot" hidden>
+              <figcaption>Screenshot</figcaption>
+            </figure>
+
             <template data-article-template="new">
               <p class="editable-copy lead-copy" data-template-guidance="">Help readers understand what this task accomplishes, when they should use it, and what they will need before they begin.</p>
               <section class="article-section" data-section-id="before-you-begin">
@@ -599,6 +608,7 @@
               <select data-center-theme-layout>
                 <option value="stack">Stack</option>
                 <option value="sidebar">Sidebar</option>
+                <option value="preview">Preview</option>
               </select>
             </label>
             <label>Logo

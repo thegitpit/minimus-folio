@@ -2483,6 +2483,17 @@ test("Center theme form: save writes theme.json and drops a bad color, a missing
     assert.equal(compiled.theme.logo, "");
     assert.equal(compiled.theme.layout, "stack");
     assert.match(compiled.notes.join(" "), /Layout stayed stack/);
+    const preview = compileCenterTheme({ background: "#abcdef", text: "#111111", link: "#222222", font: "serif", layout: "preview", logo: "", imageHashes: [] });
+    assert.equal(preview.theme.layout, "preview");
+    assert.deepEqual(preview.notes, []);
+    assert.equal(Object.hasOwn(preview.theme, "css"), false);
+    const readPreview = await readCenterTheme({
+      async readFile() {
+        return Buffer.from(JSON.stringify({ layout: "preview", css: "body{color:red}" }));
+      },
+    });
+    assert.equal(readPreview.values.layout, "preview");
+    assert.match(readPreview.notes.join(" "), /Other theme settings are left out/);
   });
 });
 
@@ -2575,6 +2586,31 @@ test("Browser center theme: Published page saves colors, type, and a logo hash",
   await themeSection.getByRole("button", { name: "Save theme", exact: true }).click();
   await expect(themeSection.locator("[data-center-theme-logo]")).toHaveValue("");
   await expect(themeSection.locator("[data-center-theme-status]")).toContainText("Logo was left empty because it is not an image hash.");
+  await themeSection.locator("[data-center-theme-layout]").selectOption("preview");
+  await themeSection.getByRole("button", { name: "Save theme", exact: true }).click();
+  await expect(themeSection.locator("[data-center-theme-status]")).toBeHidden();
+  await expect(themeSection.locator("[data-center-theme-layout]")).toHaveValue("preview");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.locator('[data-surface="preview"]:visible').click();
+  await expect(page.locator("[data-page-frame]")).toBeVisible();
+  await expect(page.locator("[data-page-frame]")).toHaveAttribute("data-layout", "preview");
+  await expect(page.locator("[data-article-canvas]")).toContainText("Before");
+  await expect(page.locator("[data-related-articles]")).toBeVisible();
+  await expect(page.locator("[data-related-articles] h2")).toHaveText("Related articles");
+  await expect(page.locator("[data-related-articles-list] a")).toHaveCount(0);
+  const figure = page.locator("[data-preview-figure]");
+  await expect(figure).toBeVisible();
+  await expect(figure).toHaveAttribute("data-alt", "Screenshot");
+  await expect(figure.locator("figcaption")).toHaveText("Screenshot");
+  await expect(figure.locator("img")).toHaveCount(0);
+  const previewSaved = await page.evaluate(async () => {
+    const storage = await navigator.storage.getDirectory();
+    const folder = await storage.getDirectoryHandle("Test center");
+    const handle = await folder.getFileHandle("theme.json");
+    return await (await handle.getFile()).text();
+  });
+  assert.equal(JSON.parse(previewSaved).layout, "preview");
+  assert.equal(Object.hasOwn(JSON.parse(previewSaved), "css"), false);
   assert.deepEqual(errors, []);
   assert.deepEqual(requests, []);
 });
@@ -4186,6 +4222,71 @@ test("A theme file sets colors, type, and a logo, and a bad color stays at the b
     const namedOnly = runPublishCenter(center, out);
     assert.equal(namedOnly.theme.layout, "stack");
     assert.match(await readFile(join(out, "index.html"), "utf8"), /class="layout-stack"/);
+
+    await writeFile(join(center, "articles", "reset-password.json"), publishReviewJSON({
+      id: "reset-password",
+      title: "Reset your password",
+      body: "Send a reset link.",
+      publishable: true,
+      related: ["/help/change-password"],
+    }));
+    await writeFile(join(center, "articles", "change-password.json"), publishReviewJSON({
+      id: "change-password",
+      title: "Change your password",
+      body: "Pick a new password.",
+      publishable: true,
+    }));
+    await writeFile(join(center, "articles", "billing-note.json"), publishReviewJSON({
+      id: "billing-note",
+      title: "Read a bill",
+      body: "Open the latest bill.",
+      publishable: true,
+    }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password"),
+      centerRow("change-password", "/help/change-password"),
+      centerRow("billing-note", "/help/billing-note", "Billing"),
+    ]));
+    await writeFile(join(center, "theme.json"), JSON.stringify({
+      layout: "preview",
+      font: "papyrus",
+      css: "body{background:url(https://evil.example)}",
+    }));
+    const preview = runPublishCenter(center, out);
+    assert.equal(preview.theme.layout, "preview");
+    assert.equal(preview.theme.font, "serif");
+    const previewHome = await readFile(join(out, "index.html"), "utf8");
+    const previewArticle = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    const previewChange = await readFile(join(out, "help/change-password/index.html"), "utf8");
+    const relatedSection = (html) => html.match(/<nav class="related-articles"[\s\S]*?<\/nav>/u)?.[0] || "";
+    const figure = (html) => html.match(/<figure class="preview-figure"[\s\S]*?<\/figure>/u)?.[0] || "";
+    assert.match(previewHome, /class="layout-preview"/);
+    assert.doesNotMatch(previewHome, /data-preview-figure|class="related-articles"/);
+    assert.match(previewArticle, /class="layout-preview"/);
+    assert.match(previewArticle, /Send a reset link\./);
+    assert.match(previewArticle, /connect-src 'none'/);
+    assert.doesNotMatch(previewArticle, /evil\.example|fonts\.google|fonts\.gstatic|@import/);
+    const resetRelated = relatedSection(previewArticle);
+    assert.match(resetRelated, /Related articles/);
+    assert.match(resetRelated, /href="\/help\/change-password"/);
+    assert.match(resetRelated, /Change your password/);
+    assert.doesNotMatch(resetRelated, /Read a bill|billing-note/);
+    const resetFigure = figure(previewArticle);
+    assert.match(resetFigure, /data-preview-figure/);
+    assert.match(resetFigure, /data-alt="Screenshot"/);
+    assert.match(resetFigure, /<figcaption>Screenshot<\/figcaption>/);
+    assert.doesNotMatch(resetFigure, /<img/u);
+    const changeRelated = relatedSection(previewChange);
+    assert.match(changeRelated, /Related articles/);
+    assert.doesNotMatch(changeRelated, /href=/);
+    assert.match(figure(previewChange), /<figcaption>Screenshot<\/figcaption>/);
+    const listed = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
+    const listedReset = listed.articles.find((article) => article.id === "reset-password");
+    const listedChange = listed.articles.find((article) => article.id === "change-password");
+    assert.match(listedReset.body, /Send a reset link\./);
+    assert.match(listedReset.body, /Related articles/);
+    assert.doesNotMatch(listedReset.body, /Screenshot/);
+    assert.doesNotMatch(listedChange.body, /Related articles|Screenshot/);
   });
 });
 

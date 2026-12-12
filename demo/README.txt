@@ -86,6 +86,9 @@ text does not change.
 Check linkWarnings in the publish report for links to missing pages,
 unpublished articles, or missing headings. The report identifies the source
 article, link text, and destination. Warnings are advisory.
+An article can name related articles with a related list of catalog paths or
+center ids. The published page links to them. A missing target and an
+unpublished target stay in linkWarnings.
 
 Add --check to inspect the publish plan and its changes in read-only mode.
 Use node publish-center.mjs --center sample-center --approve <article-id>

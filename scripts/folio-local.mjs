@@ -151,7 +151,7 @@ const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
     for (const child of node.content || []) await visit(child);
   };
   await visit(document);
-  return { document, title, images, ...identity, category: namedCategory };
+  return { document, title, images, ...identity, category: namedCategory, related: parsed.related || [] };
 };
 
 const textBlock = (text) => ({ type: "paragraph", content: text ? [{ type: "text", text }] : [] });
@@ -441,6 +441,7 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
       const sourceCategory = prepared.category || "";
       const storedCategory = typeof row?.category === "string" && row.category.trim() ? row.category : category;
       const nextCategory = sourceCategory || storedCategory;
+      const related = Array.isArray(prepared.related) ? prepared.related : [];
       const placedRow = (stamp) => {
         const next = { ...row, id, path, category: nextCategory, updated: stamp };
         if (prepared.job) next.job = prepared.job;
@@ -462,6 +463,7 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
       }
       if (previous && receipt.revision !== publicationRevision({
         id, path, category: storedCategory, title: previous.article.title, document: previous.document?.value,
+        related: previous.related,
       })) {
         throw new Error("The center article was edited after import. Reconcile the inbox file and the center article first.");
       }
@@ -469,6 +471,8 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
       const support = profile.profile === "support";
       const metadata = { ...previous, ...profile };
       if (!support) delete metadata.confidence;
+      if (related.length) metadata.related = related;
+      else delete metadata.related;
       const notes = previous
         ? previous.notes
         : notesWithStartedBy(null, startedByNote({ source: "Inbox", filename: file }));
@@ -478,7 +482,9 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
         metadata,
       });
       const updated = new Date().toISOString();
-      const revision = publicationRevision({ id, path, category: nextCategory, title: review.article.title, document: review.document.value });
+      const revision = publicationRevision({
+        id, path, category: nextCategory, title: review.article.title, document: review.document.value, related,
+      });
       review.inbox_source = { file, input, revision, updated };
       planned.push({
         row: placedRow(updated),
@@ -682,8 +688,8 @@ const reviewQueueItem = (article) => {
 };
 
 const describeReviewDiff = async (center, article, item) => {
-  const { id, title, path, category, document } = article;
-  const current = { id, title, path, category, document };
+  const { id, title, path, category, document, related } = article;
+  const current = { id, title, path, category, document, ...(related?.length ? { related } : {}) };
   const { approvedRevision, revision } = item;
   let snapshot = null;
   let reason;
@@ -703,8 +709,12 @@ const describeReviewDiff = async (center, article, item) => {
     current,
     generatedFrom: { local_document_id: id, entry_mode: "scratch" },
   });
+  const relatedList = (value) => (Array.isArray(value?.related) ? value.related : []);
   const placementChanges = ["path", "category"].filter((field) => before[field] !== current[field])
     .map((field) => ({ field, before: before[field] ?? null, after: current[field] }));
+  if (JSON.stringify(relatedList(before)) !== JSON.stringify(relatedList(current))) {
+    placementChanges.push({ field: "related", before: relatedList(before), after: relatedList(current) });
+  }
   return {
     baseline: snapshot ? "approved" : "new",
     before: snapshot,

@@ -111,6 +111,10 @@ drafts stay off the public site until someone marks them. Intake does not
 create a second center article from the generated Markdown when the release
 command already created the note. A facts-only release does not create that
 note, and intake does not add its generated Markdown as a center article.
+An app workflow JSON file lists each step, default, or limit and the article
+ids that state it. check-workflow names the articles that do not contain the
+current sentence. The check is read-only. Screenshots, analytics, and host
+setup stay out of that file.
 See the "Run the local publishing workflow" guide in the sample center or
 https://github.com/thegitpit/minimus-folio/blob/main/README.md#run-the-workflow-locally
 

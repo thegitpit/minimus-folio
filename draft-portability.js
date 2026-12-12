@@ -899,6 +899,7 @@ export const parseImportedMarkdown = (rawText, { filename = "", maxBytes = IMPOR
   let frontmatterProfile = "";
   let frontmatterCategory = "";
   let frontmatterJob = "";
+  let frontmatterRelated = [];
 
   // Optional YAML frontmatter extraction (common in docs repos / Obsidian / Hugo)
   const frontmatterMatch = /^---\n([\s\S]*?)\n---(?:\n|$)/u.exec(normalized);
@@ -914,6 +915,7 @@ export const parseImportedMarkdown = (rawText, { filename = "", maxBytes = IMPOR
     frontmatterProfile = field("profile");
     frontmatterCategory = field("category");
     frontmatterJob = field("job");
+    frontmatterRelated = relatedFromFrontMatter(block);
     normalized = normalized.slice(frontmatterMatch[0].length);
   }
 
@@ -1122,7 +1124,66 @@ export const parseImportedMarkdown = (rawText, { filename = "", maxBytes = IMPOR
     profile: frontmatterProfile,
     category: frontmatterCategory,
     job: frontmatterJob,
+    related: frontmatterRelated,
   };
+};
+
+const unquoteFrontMatter = (value) => {
+  const text = String(value ?? "").trim();
+  if (text.length >= 2 && ((text.startsWith("\"") && text.endsWith("\"")) || (text.startsWith("'") && text.endsWith("'")))) {
+    return text.slice(1, -1).trim();
+  }
+  return text;
+};
+
+const storedRelatedName = (value) => {
+  const text = unquoteFrontMatter(value).replace(/[?#].*$/u, "").replace(/\/+$/u, "").trim();
+  if (!text || text.length > 240 || /[\u0000-\u001f\u007f]/u.test(text)) return "";
+  return text;
+};
+
+// A related article is a catalog path or a center id. Other tokens are kept so
+// publish can warn that the target is missing, instead of dropping the name.
+export const relatedArticleNames = (values) => {
+  const list = Array.isArray(values) ? values : typeof values === "string" ? [values] : [];
+  const seen = new Set();
+  const names = [];
+  for (const value of list) {
+    const name = storedRelatedName(value);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
+};
+
+const relatedFromFrontMatter = (block) => {
+  const lines = String(block || "").split("\n");
+  const raw = [];
+  let listing = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!listing) {
+      const match = /^related:\s*(.*)$/u.exec(line);
+      if (!match) continue;
+      const rest = match[1].trim();
+      if (!rest) {
+        listing = true;
+        continue;
+      }
+      raw.push(rest);
+      continue;
+    }
+    const item = /^\s*-\s+(\S.*)$/u.exec(line);
+    if (item) {
+      raw.push(item[1]);
+      continue;
+    }
+    if (/^\s*$/u.test(line)) continue;
+    listing = false;
+    index -= 1;
+  }
+  return relatedArticleNames(raw);
 };
 
 export const parseImportedDraftFile = (rawText, { filename = "", maxBytes = IMPORTED_DRAFT_MAX_BYTES, storyblokMapping } = {}) => {

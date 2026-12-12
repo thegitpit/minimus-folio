@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- An article can name related articles by catalog path or center id. The published page links to them. A missing target and an unpublished target stay in `linkWarnings`.
 - An app workflow JSON file lists the steps, defaults, and limits an app uses, and the article ids that state each one. `check-workflow` reports the listed articles that do not contain the current sentence. The check is read-only. A shared release fact still updates the named articles. Screenshots, analytics, and host setup stay out of the file.
 - Markdown front matter can set `profile`, `category`, and `job`. The catalog category follows that file instead of one config string. A reference stays a reference. `explanation` is stored as the reference profile, so task checks stay off. `tutorial` is kept as the lesson job. An unknown profile stays a product article. The catalog row records the job. A support article whose confidence is still work in progress is left out of the public site even when the file says publishable.
 - A published page uses the catalog `locale` as its language. It also gets a short description, a canonical link, and local `og:title` and `og:description` tags. The site includes `sitemap.xml` and `robots.txt`. Pages still use `connect-src 'none'`.

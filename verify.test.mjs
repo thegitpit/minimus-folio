@@ -3586,12 +3586,13 @@ const SHARED_SECTION_TEXT = "Shared section text that publish must not read.";
 const PRIVATE_REVIEW_NOTE = "private-review-note-should-not-publish";
 const STORYBLOK_EXPORT_MARKER = "STORYBLOK_EXPORT_MARKER";
 
-const publishReviewJSON = ({ id, title, body, document, notes, publishable }) => `${JSON.stringify({
+const publishReviewJSON = ({ id, title, body, document, notes, publishable, related }) => `${JSON.stringify({
   schema_version: "minimus-folio-local-review.v1",
   article: { title, local_document_id: id },
   document: { format: "tiptap-json", value: document || centerParagraph(body) },
   ...(notes ? { notes } : {}),
   ...(publishable === true || publishable === false ? { publishable } : {}),
+  ...(related ? { related } : {}),
 }, null, 2)}\n`;
 
 const withPublishDirs = async (run) => {
@@ -6725,4 +6726,145 @@ test("An app workflow check names articles that miss a changed fact", async () =
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
+});
+
+test("Intake stores the related articles a draft names", async () => {
+  const named = parseImportedMarkdown([
+    "---",
+    "title: \"Cash and accrual\"",
+    "related:",
+    "  - /help/forecast/modes",
+    "  - \"/help/forecast/modes\"",
+    "  - inbox-forecast-which-mode",
+    "---",
+    "",
+    "Cash records money when it moves.",
+    "",
+  ].join("\n"), { filename: "cash-and-accrual.md" });
+  assert.equal(named.ok, true);
+  assert.deepEqual(named.related, ["/help/forecast/modes", "inbox-forecast-which-mode"]);
+  const root = await mkdtemp(join(tmpdir(), "folio-related-intake-"));
+  try {
+    const center = join(root, "center");
+    const inboxDir = join(root, "inbox");
+    const config = join(root, "config.json");
+    const source = join(inboxDir, "forecast", "cash-and-accrual.md");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(join(inboxDir, "forecast"), { recursive: true });
+    await writeFile(join(center, "catalog.json"), JSON.stringify({ version: 1, articles: [] }));
+    await writeFile(source, [
+      "---",
+      "title: \"Cash and accrual\"",
+      "related:",
+      "  - /help/forecast/modes",
+      "  - inbox-forecast-which-mode",
+      "---",
+      "",
+      "Cash records money when it moves.",
+      "",
+    ].join("\n"));
+    await writeFile(config, JSON.stringify({
+      center: "center", inbox: "inbox", out: "site", category: "Money", pathPrefix: "/help",
+    }));
+    const call = () => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "intake", config], { encoding: "utf8" });
+    const first = call();
+    assert.equal(first.status, 0, first.stderr);
+    const id = "inbox-forecast-cash-and-accrual";
+    const readArticle = () => readFile(join(center, "articles", `${id}.json`), "utf8").then((text) => JSON.parse(text));
+    assert.deepEqual((await readArticle()).related, ["/help/forecast/modes", "inbox-forecast-which-mode"]);
+    const catalog = JSON.parse(await readFile(join(center, "catalog.json"), "utf8"));
+    assert.equal(Object.hasOwn(catalog.articles[0], "related"), false);
+    assert.equal(JSON.parse(call().stdout).intake.articles[0].status, "unchanged");
+    await writeFile(source, "Cash records money when it moves.\n");
+    const cleared = call();
+    assert.equal(cleared.status, 0, cleared.stderr);
+    assert.equal(JSON.parse(cleared.stdout).intake.articles[0].status, "updated");
+    assert.equal(Object.hasOwn(await readArticle(), "related"), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("A published page links to related articles and warns when a target is missing or unpublished", async () => {
+  await withPublishDirs(async (center, out) => {
+    const source = { id: "cash", path: "/help/cash", title: "Cash and accrual" };
+    await writeFile(join(center, "articles", "cash.json"), publishReviewJSON({
+      id: source.id,
+      title: source.title,
+      body: "Cash records money when it moves.",
+      publishable: true,
+      related: [
+        "/help/modes",
+        "/help/modes",
+        "inbox-which-mode",
+        "/help/missing",
+        "https://example.com/not-an-article",
+        "/help/cash",
+      ],
+    }));
+    await writeFile(join(center, "articles", "modes.json"), publishReviewJSON({
+      id: "modes",
+      title: "Cash mode",
+      body: "Cash mode records money when it moves.",
+      publishable: true,
+    }));
+    await writeFile(join(center, "articles", "inbox-which-mode.json"), publishReviewJSON({
+      id: "inbox-which-mode",
+      title: "Which mode to open",
+      body: "Open a forecast in cash mode.",
+      publishable: false,
+    }));
+    await writeFile(join(center, "catalog.json"), JSON.stringify({
+      title: "Money Help",
+      articles: [
+        centerRow(source.id, source.path, "Forecast"),
+        centerRow("modes", "/help/modes", "Forecast"),
+        centerRow("inbox-which-mode", "/help/which-mode", "Forecast"),
+      ],
+    }));
+    const report = runPublishCenter(center, out, ["--base", "/docs/"]);
+    assert.deepEqual(report.blockers, []);
+    assert.deepEqual(report.linkWarnings, [
+      { source, linkText: "Which mode to open", destination: "/help/which-mode", reason: "target is not publishable" },
+      { source, linkText: "/help/missing", destination: "/help/missing", reason: "target is missing from the published site" },
+      {
+        source,
+        linkText: "https://example.com/not-an-article",
+        destination: "https://example.com/not-an-article",
+        reason: "target is missing from the published site",
+      },
+    ]);
+    const page = await readFile(join(out, "help/cash/index.html"), "utf8");
+    const navStart = page.indexOf("<nav class=\"related-articles\"");
+    const nav = page.slice(navStart, page.indexOf("</nav>", navStart) + "</nav>".length);
+    assert.match(nav, /aria-label="Related articles"/);
+    assert.match(nav, /<h2 id="related-articles">Related articles<\/h2>/);
+    assert.match(nav, /<a href="\/docs\/help\/modes">Cash mode<\/a>/);
+    assert.match(nav, /<a href="\/docs\/help\/which-mode">Which mode to open<\/a>/);
+    assert.match(nav, /<a href="\/docs\/help\/missing">\/help\/missing<\/a>/);
+    assert.equal(nav.split('href="/docs/help/modes"').length, 2);
+    assert.equal(nav.includes("/docs/help/cash"), false);
+    assert.equal(page.includes("example.com"), false);
+    assert.equal(page.includes("was this helpful"), false);
+    assert.match(page, /connect-src 'none'/);
+    const modes = await readFile(join(out, "help/modes/index.html"), "utf8");
+    assert.equal(modes.includes("<nav class=\"related-articles\""), false);
+    assert.equal((await publicFiles(out)).includes("help/which-mode/index.html"), false);
+    const listed = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
+    assert.match(listed.articles.find((item) => item.id === "cash").body, /href="\/docs\/help\/modes"/);
+
+    const reviewPath = join(center, "articles", "cash.json");
+    const review = JSON.parse(await readFile(reviewPath, "utf8"));
+    review.related = ["/help/modes"];
+    await writeFile(reviewPath, `${JSON.stringify(review, null, 2)}\n`);
+    const next = runPublishCenter(center, out, ["--base", "/docs/"]);
+    assert.deepEqual(next.blockers, []);
+    assert.deepEqual(next.linkWarnings, []);
+    assert.deepEqual(next.changes.articles, {
+      added: [], updated: [{ id: "cash", path: "/help/cash" }], removed: [],
+    });
+    const narrowed = await readFile(join(out, "help/cash/index.html"), "utf8");
+    assert.match(narrowed, /<a href="\/docs\/help\/modes">Cash mode<\/a>/);
+    assert.equal(narrowed.includes("Which mode to open"), false);
+  });
 });

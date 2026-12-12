@@ -88,6 +88,25 @@ const normalizeCatalogPath = (value) => {
   return CATALOG_PATH.test(path) ? path : "";
 };
 
+// Same shape intake stores from a Markdown `related` list: a catalog path, a
+// center id, or another token that publish reports as a missing target.
+const relatedNames = (value) => {
+  const list = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+  const seen = new Set();
+  const names = [];
+  for (const entry of list) {
+    let text = String(entry ?? "").trim();
+    if (text.length >= 2 && ((text.startsWith("\"") && text.endsWith("\"")) || (text.startsWith("'") && text.endsWith("'")))) {
+      text = text.slice(1, -1).trim();
+    }
+    text = text.replace(/[?#].*$/u, "").replace(/\/+$/u, "").trim();
+    if (!text || text.length > 240 || /[\u0000-\u001f\u007f]/u.test(text) || seen.has(text)) continue;
+    seen.add(text);
+    names.push(text);
+  }
+  return names;
+};
+
 const fileForCatalogPath = (catalogPath) => {
   const parts = catalogPath.split("/").filter(Boolean);
   if (!parts.length || parts.some((part) => part === "." || part === "..")) return "";
@@ -455,6 +474,7 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
   const seenIds = new Set();
   const skipped = [];
   const accepted = [];
+  const addressable = [];
   for (const entry of normalized) {
     const { id, path } = entry;
     if (!entry.row) {
@@ -500,6 +520,9 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
       skipped.push({ id, path, reason: "catalog id does not match local_document_id" });
       continue;
     }
+    const title = typeof raw?.article?.title === "string" && raw.article.title.trim() ? raw.article.title.trim() : id;
+    const related = relatedNames(raw?.related);
+    addressable.push({ id, path, title });
     if (raw?.publishable !== true && !includeDrafts && id !== approvalId) {
       skipped.push({ id, path, reason: "not publishable" });
       continue;
@@ -512,10 +535,11 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
     accepted.push({
       id,
       path,
-      title: typeof raw?.article?.title === "string" && raw.article.title.trim() ? raw.article.title.trim() : id,
+      title,
       category,
       updated: updatedStamp(entry.row.updated),
       document: raw?.document?.value && typeof raw.document.value === "object" ? raw.document.value : { type: "doc", content: [] },
+      related,
       publishable: raw.publishable === true,
       profile: raw.profile,
       confidence: raw.confidence,
@@ -524,7 +548,7 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
       ...(id === approvalId ? { reviewText } : {}),
     });
   }
-  return { skipped, accepted };
+  return { skipped, accepted, addressable };
 };
 
 const assignCategoryPaths = (accepted) => {
@@ -837,6 +861,8 @@ ${descriptionTag}${canonicalTag}${openGraph}
   [data-center-search-results] span { display: block; font-size: .85rem; }
   [data-center-search-results] p { margin: .2rem 0 0; font-size: .95rem; }
   [data-center-search-status] { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .related-articles { margin-top: 2rem; }
+  .related-articles h2 { font-size: 1.15rem; }
   body.layout-sidebar header, body.layout-sidebar .site-columns { max-width: 56rem; }
   body.layout-sidebar .site-columns { display: grid; grid-template-columns: 12rem minmax(0, 40rem); column-gap: 1.5rem; align-items: start; }
   body.layout-sidebar .site-columns > nav { flex-direction: column; align-items: flex-start; gap: .35rem; margin: .75rem 0 0; }
@@ -876,7 +902,12 @@ ${main}
 
 const fileHash = (contents) => createHash("sha256").update(contents).digest("hex");
 
-const publicationContent = ({ id, path, title, category, document }) => ({ id, path, title, category, document });
+const publicationContent = ({ id, path, title, category, document, related }) => {
+  const content = { id, path, title, category, document };
+  const names = relatedNames(related);
+  if (names.length) content.related = names;
+  return content;
+};
 
 export const publicationRevision = (article) => fileHash(canonicalJSONString(publicationContent(article)));
 
@@ -1232,9 +1263,45 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
   return warnings;
 };
 
+const renderRelatedArticles = (article, context, addressable) => {
+  const names = relatedNames(article.related);
+  if (!names.length) return "";
+  const byId = new Map(addressable.map((item) => [item.id, item]));
+  const byPath = new Map(addressable.map((item) => [item.path, item]));
+  const items = [];
+  const seen = new Set();
+  for (const name of names) {
+    const match = (CENTER_ID.test(name) ? byId.get(name) : null) || (CATALOG_PATH.test(name) ? byPath.get(name) : null);
+    if (match?.id === article.id) continue;
+    const destination = match?.path || (CATALOG_PATH.test(name) ? name : "") || (CENTER_ID.test(name) ? `/${name}` : "");
+    const key = destination || name;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const linkText = match?.title || name;
+    if (!CATALOG_PATH.test(destination)) {
+      context.unresolvedRelated.push({
+        source: { id: article.id, path: article.path, title: article.title },
+        linkText,
+        destination: name,
+        reason: "target is missing from the published site",
+      });
+      continue;
+    }
+    const href = publishedLink(destination, context.base);
+    if (!href) continue;
+    context.links.push({ href, destination, linkText });
+    items.push(`<li><a href="${escapeHTML(href)}">${escapeHTML(linkText)}</a></li>`);
+  }
+  if (!items.length) return "";
+  let anchor = "related-articles";
+  if (context.anchors.has(anchor)) anchor = "related-articles-list";
+  context.anchors.add(anchor);
+  return `<nav class="related-articles" aria-label="Related articles">\n<h2 id="${escapeHTML(anchor)}">Related articles</h2>\n<ul>\n${items.join("\n")}\n</ul>\n</nav>`;
+};
+
 const renderPublicSite = ({
   published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, locale = "",
-  description = "", theme = DEFAULT_THEME, logoFile = "",
+  description = "", theme = DEFAULT_THEME, logoFile = "", addressable = [],
 }) => {
   const files = new Map();
   const articleReferences = [];
@@ -1273,8 +1340,11 @@ const renderPublicSite = ({
       },
       anchors: new Set(),
       links: [],
+      unresolvedRelated: [],
     };
-    const body = renderBlocks(publicArticleBlocks(article), context);
+    const articleBody = renderBlocks(publicArticleBlocks(article), context);
+    const related = renderRelatedArticles(article, context, addressable);
+    const body = [articleBody, related].filter(Boolean).join("\n");
     publicArticles.push({
       id: article.id,
       title: article.title,
@@ -1287,7 +1357,9 @@ const renderPublicSite = ({
     const main = `<h1>${escapeHTML(article.title)}</h1>
 ${updated}
 ${body}`;
-    articleReferences.push({ article, anchors: context.anchors, links: context.links, images });
+    articleReferences.push({
+      article, anchors: context.anchors, links: context.links, images, unresolvedRelated: context.unresolvedRelated,
+    });
     add(article.file, renderPage({
       title: `${article.title} · ${siteTitle}`,
       siteTitle,
@@ -1407,7 +1479,7 @@ export const publishCenter = async ({
   const baseline = await readOutput(outRoot);
   const { articles, title: siteTitle, categoryDescriptions, helpUrl, locale, description } = await readCenterCatalog(centerRoot);
   const theme = await readTheme(centerRoot);
-  const { skipped, accepted } = await classifyRows(centerRoot, articles);
+  const { skipped, accepted, addressable } = await classifyRows(centerRoot, articles);
   const slugFor = assignCategoryPaths(accepted);
   const published = accepted.map((article) => {
     const slug = slugFor.get(article.category) || "";
@@ -1435,8 +1507,12 @@ export const publishCenter = async ({
     description,
     theme,
     logoFile,
+    addressable,
   });
-  const linkWarnings = checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped });
+  const linkWarnings = [
+    ...checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped }),
+    ...articleReferences.flatMap((item) => item.unresolvedRelated),
+  ];
   const baseWarnings = published
     .filter((article) => repeatedBase(normalizedBase, article.path))
     .map(({ id, path, href }) => ({

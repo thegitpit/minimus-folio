@@ -368,7 +368,7 @@ const readCatalogFile = async (filesystem) => catalogFromBytes(await filesystem.
 const skipped = (id, reason, path = "") => ({ id: String(id || ""), path: String(path || ""), reason });
 
 const centerReviewMetadata = (raw) => Object.fromEntries(
-  ["approved_revision", "approval_policy", "inbox_source", "profile", "confidence", "release_notice"].filter((key) => raw && Object.hasOwn(raw, key)).map((key) => [key, raw[key]]),
+  ["approved_revision", "approval_policy", "inbox_source", "profile", "confidence", "release_notice", "related"].filter((key) => raw && Object.hasOwn(raw, key)).map((key) => [key, raw[key]]),
 );
 
 const reviewMetadataFromBytes = (bytes) => {

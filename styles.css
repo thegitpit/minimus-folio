@@ -2068,6 +2068,7 @@ textarea:focus-visible,
 
 .preview-figure {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   min-height: 8rem;
@@ -2079,6 +2080,11 @@ textarea:focus-visible,
 
 .preview-figure figcaption {
   margin: 0;
+}
+
+.preview-figure img {
+  max-width: 100%;
+  height: auto;
 }
 
 .page-frame.is-narrow .article-layout {

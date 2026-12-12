@@ -4,6 +4,13 @@ import { isCustomDraftId } from "./draft-library.js";
 import { profileAllowsPublish, profileFields } from "./article-profile.js";
 import { parseImportedDraftJSON } from "./draft-portability.js";
 import { persistableWriterDocumentJSON, writerLocalImageContentHash } from "./local-image-drop.js";
+import {
+  compileScreenshotSlot,
+  parseScreenshotSlots,
+  SCREENSHOT_SLOTS_PATH,
+  serializeScreenshotSlots,
+  upsertScreenshotSlot,
+} from "./scripts/screenshot-slot.js";
 import { compileLocalReviewData, normalizeReviewNotes, reviewPublishable, serializeLocalReviewJSON } from "./review-bundle.js";
 import {
   applySharedSectionReplacement,
@@ -484,6 +491,91 @@ const writeSidecars = async (filesystem, staged) => {
     if (existing && asBytes(existing).byteLength) continue;
     await filesystem.writeFile(path, image.bytes);
   }
+};
+
+export const readScreenshotSlots = async (filesystem) => {
+  if (!filesystem?.readFile) return [];
+  let bytes = null;
+  try {
+    bytes = await filesystem.readFile(SCREENSHOT_SLOTS_PATH);
+  } catch {
+    return [];
+  }
+  if (!bytes || !asBytes(bytes).byteLength) return [];
+  return parseScreenshotSlots(decode(bytes)).slots;
+};
+
+const screenshotSlotWritable = (filesystem) => (
+  Boolean(filesystem)
+  && filesystem.kind !== "picked-files"
+  && typeof filesystem.writeFile === "function"
+);
+
+// Records the slot and, when bytes are passed, the image hash under images/.
+// It does not write the article, so new or changed bytes do not approve the revision.
+export const saveScreenshotSlot = async ({ filesystem, article, step, field, alt, hash, bytes } = {}) => {
+  if (!screenshotSlotWritable(filesystem)) {
+    return { ok: false, wrote: false, error: "This center folder is read-only. The screenshot slot was not written." };
+  }
+  const compiled = compileScreenshotSlot({ article, step, field, alt, hash });
+  if (!compiled.ok) return { ok: false, wrote: false, error: compiled.error };
+  try {
+    return await withCenterWriteLock(filesystem, async () => {
+      let slot = compiled.slot;
+      if (bytes) {
+        const view = asBytes(bytes);
+        if (!view.byteLength) return { ok: false, wrote: false, error: "Image bytes are empty." };
+        const measured = await sha256(view);
+        if (slot.hash && slot.hash !== measured) {
+          return { ok: false, wrote: false, error: "Image bytes do not match the content hash." };
+        }
+        const path = imagePath(measured);
+        const existing = await filesystem.readFile(path);
+        if (existing && asBytes(existing).byteLength) {
+          if (await sha256(existing) !== measured) {
+            return { ok: false, wrote: false, error: "Existing image fails its content hash." };
+          }
+        } else {
+          await filesystem.writeFile(path, view);
+        }
+        slot = { ...slot, hash: measured };
+      }
+      const next = upsertScreenshotSlot(await readScreenshotSlots(filesystem), slot);
+      await replaceCenterFile(
+        filesystem,
+        SCREENSHOT_SLOTS_PATH,
+        "images/slots.json.tmp",
+        textEncoder.encode(serializeScreenshotSlots(next)),
+      );
+      return { ok: true, wrote: true, slot };
+    });
+  } catch {
+    return { ok: false, wrote: false, error: "The screenshot slot could not be saved." };
+  }
+};
+
+export const loadCenterScreenshotFigures = async (filesystem) => {
+  const slots = await readScreenshotSlots(filesystem);
+  const figures = [];
+  for (const slot of slots) {
+    if (!slot.hash || !filesystem?.readFile) {
+      figures.push({ ...slot });
+      continue;
+    }
+    let bytes = null;
+    try {
+      bytes = await filesystem.readFile(imagePath(slot.hash));
+    } catch {
+      bytes = null;
+    }
+    const view = bytes ? asBytes(bytes) : null;
+    if (!view?.byteLength || await sha256(view) !== slot.hash) {
+      figures.push({ ...slot });
+      continue;
+    }
+    figures.push({ ...slot, bytes: view, contentType: sniffContentType(view) });
+  }
+  return figures;
 };
 
 const catalogArticles = (catalog) => (Array.isArray(catalog?.articles) ? catalog.articles : []);

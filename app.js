@@ -81,6 +81,7 @@ import {
   createFileSystemAccessPort,
   addScratchDraftToCenter,
   listCenterImageHashes,
+  loadCenterScreenshotFigures,
   openCenterFolder,
   prepareCenterFolderDownload,
   readCenterTheme,
@@ -88,6 +89,7 @@ import {
   saveCenterArticle,
   saveCenterTheme,
 } from "./center-folder.js";
+import { previewFigureContent, previewFigureSlot } from "./scripts/screenshot-slot.js";
 import {
   createCustomDraftEntry,
   deleteCustomDraftEntry,
@@ -3238,6 +3240,32 @@ import {
     });
   }
 
+  const revokeScreenshotUrls = (folder) => {
+    const urls = folder?.screenshotUrls;
+    if (!urls) return;
+    for (const url of urls.values()) URL.revokeObjectURL(url);
+  };
+
+  const screenshotFiguresForFolder = async (port) => {
+    const figures = await loadCenterScreenshotFigures(port).catch(() => []);
+    const screenshotUrls = new Map();
+    for (const figure of figures) {
+      const length = figure.bytes?.byteLength || figure.bytes?.length || 0;
+      if (!length) continue;
+      const blob = new Blob([figure.bytes], { type: figure.contentType || "application/octet-stream" });
+      screenshotUrls.set(figure.hash, URL.createObjectURL(blob));
+    }
+    return {
+      screenshotSlots: figures.map(({ article, step, field, alt, hash }) => ({
+        alt,
+        article,
+        hash,
+        ...(step ? { step } : { field }),
+      })),
+      screenshotUrls,
+    };
+  };
+
   const presentCenterFolder = async ({ filesystem, files, folderName }) => {
     const opened = await openCenterFolder({
       filesystem,
@@ -3250,6 +3278,8 @@ import {
       return;
     }
     centerFolderSessions.clear();
+    revokeScreenshotUrls(centerFolderContext);
+    const figures = await screenshotFiguresForFolder(opened.filesystem || filesystem);
     centerFolderContext = {
       filesystem,
       themeFilesystem: opened.filesystem || filesystem,
@@ -3263,6 +3293,7 @@ import {
         publishable: article.publishable === true,
       })),
       layout: "stack",
+      ...figures,
     };
     await refreshCenterThemeForm(centerFolderContext.themeFilesystem);
     for (const button of articlesDialog.querySelectorAll("[data-center-download-check]")) {
@@ -4361,7 +4392,23 @@ import {
         }));
       }
     }
-    if (figure) figure.hidden = !preview;
+    if (figure) {
+      figure.hidden = !preview;
+      const slot = preview ? previewFigureSlot(centerFolderContext?.screenshotSlots || [], currentDocumentId) : null;
+      const src = slot?.hash ? centerFolderContext?.screenshotUrls?.get(slot.hash) || "" : "";
+      const model = previewFigureContent({ slot, src });
+      const image = figure.querySelector("img");
+      const caption = figure.querySelector("figcaption");
+      if (model.empty) image?.remove();
+      else {
+        const shown = image || document.createElement("img");
+        shown.src = model.src;
+        shown.alt = model.alt;
+        if (!image) figure.prepend(shown);
+      }
+      figure.dataset.alt = model.alt;
+      if (caption) caption.textContent = model.alt;
+    }
   };
 
   const showSurface = (surface, { preserveDrawer = false } = {}) => {

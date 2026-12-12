@@ -80,8 +80,11 @@ title, HTML body, URL, and updated time. Drafts are not in that list.
 An optional theme.json beside catalog.json sets hex colors, a serif or sans
 font, a stack, sidebar, or preview layout, and a logo that is already an image
 in the center. Sidebar places the category links beside the article. Preview
-shows the article, the related-articles section, and an empty figure
-labeled Screenshot. The section lists the related articles that article
+shows the article, the related-articles section, and a figure labeled
+Screenshot. A slot in images/slots.json can point that figure at an image
+hash in images/. The slot names the article and the step or screenshot
+field, plus the alt text. A missing image leaves the figure empty. New or
+changed image bytes do not approve the revision. The section lists the related articles that article
 names, and the heading stays when the list is empty. Choose an article, open the center folder, and use
 Published page to save that file. Set the layout to Preview and save, then
 open Preview in Writer to see it. Republish to see the public page. Without

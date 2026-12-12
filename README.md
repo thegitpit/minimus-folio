@@ -22,7 +22,7 @@ Open a sample guide, draft with reusable sections, and preview the page. Export 
 - **Revision Compare & checkpoints**: Inspect text, structure, and image changes against an earlier baseline, or save your own local checkpoint. **Show changes** offers five views and remembers the choice in this browser: Change list, Edits in place, Only the new words, Current beside updated, and Changes hidden.
 - **Files you can carry**: Copy or download Markdown, download an HTML review report, or export JSON and a ZIP that includes available images. The HTML report and review JSON include comments and decision notes. From **Choose an article**, import Minimus Folio JSON, Tiptap JSON, Markdown, or Storyblok JSON. Importing review JSON restores those notes on the draft the file belongs to. Markdown does not include them. Files larger than 2 MB are refused. Review can also export Storyblok Richtext v2, or Blok JSON from a component mapping stored in this browser.
 - **Shared help center**: Save articles to a center folder and publish a static site with categories, breadcrumbs, and ranked search. Preview the changes, approve revisions, and roll back to the previous build. [Publish a public directory](#publish-a-public-directory)
-- **Local publishing workflow**: Stage Markdown and images from an inbox, review diffs, and let a watcher publish approved revisions after optional browser verification. Generate release-note drafts from JSON or try automatic approval for the generated section pattern reference. [Run the workflow locally](#run-the-workflow-locally)
+- **Local publishing workflow**: Stage Markdown and images from an inbox, review diffs, and let a watcher publish approved revisions after optional browser verification. Generate release-note drafts from JSON, check a local list of steps, defaults, and limits, or try automatic approval for the generated section pattern reference. [Run the workflow locally](#run-the-workflow-locally)
 
 ## Try the portable demo
 
@@ -274,6 +274,34 @@ The command writes `folio-release-1.2.3.md` into the configured inbox and report
 
 After editing the JSON, rerun `generate-release` to update the same Markdown draft. The watcher picks up changes to the generated Markdown in the inbox. Repeating the same input leaves the file untouched. Folio protects direct edits to the generated Markdown and reports competing center edits through the intake conflict check.
 
+### Check the app workflow
+
+Save `app-workflow.json` as the list of what the app does. Folio reads that file and the center. Each entry is a step, a default, or a limit, plus the article ids that state it. The statement is one sentence of at least 20 characters, ending in `.`, `?`, or `!`.
+
+```json
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "horizon",
+      "kind": "limit",
+      "statement": "A forecast horizon is at most 120 months.",
+      "articles": ["inbox-limits-what-money-leaves-out", "inbox-forecast-question-limits"]
+    }
+  ]
+}
+```
+
+`id` uses the same shape as a release fact id. `kind` is `step`, `default`, or `limit`. `articles` names one or more center article ids. The same article id can appear on more than one entry. A statement is unique in the file. Screenshots, analytics, and host setup stay out of the file, and any other key is refused.
+
+```sh
+node scripts/folio-local.mjs check-workflow folio-local.json app-workflow.json
+```
+
+The check is read-only. An article is current when its title or body contains the statement. Spacing can differ. When that sentence changes, the report names each listed article that does not contain the new sentence, and any listed id the catalog does not have. The JSON report uses `status: "complete"` when every listed article states the current fact. A stale article sets `status` to `stale` and the command exits with status 1.
+
+A shared release fact still updates the named articles. Use the entry `id`, put the same sentence in `change`, and name the same articles. A later release of that fact still has to name every article that already carries it. A step that only one article states can use `updates` with that sentence as `change`. Run the check again after `generate-release`. The release section is appended, so an older sentence can remain in the article until someone edits it. The check looks for the current sentence.
+
 ### Pilot automatic approval for the section pattern reference
 
 Set `"patternReference": "report"` in the local workflow config and run `node scripts/folio-local.mjs run folio-local.json`. Folio stages a reference from the checked-in Writer gallery definitions. Read `patternReference.decision`, the source fingerprint, and the exact revision. A decision of `would-approve` means the reference is eligible for the rule. This mode leaves approval of the reference to you, and the rest of the publish run still follows your normal policy. Writer keeps the entries as an editable list and the published page displays them as a table.
@@ -320,7 +348,7 @@ From a clean Git commit, run `corepack pnpm package:demo` to create the archive,
 - `center-library.js`, `center-folder.js` — Center article registry, folder open and save, and the publishable mark.
 - `scripts/publish-center.mjs` — Plans publication, approves article revisions, and installs or rolls back verified public builds.
 - `scripts/folio-local.mjs`, `scripts/watch-local.mjs`, `scripts/verify-staged-site.mjs` — Markdown intake, review queue, local watcher, and Chromium verification.
-- `scripts/generate-release-notes.mjs`, `scripts/pattern-reference.mjs` — Generators for release-note drafts and the section pattern reference.
+- `scripts/generate-release-notes.mjs`, `scripts/app-workflow.mjs`, `scripts/pattern-reference.mjs` — Generators for release-note drafts, the app workflow check, and the section pattern reference.
 - `build.mjs`, `demo/`, `scripts/package-demo.mjs`, `verify.test.mjs` — Offline bundling, local demo server, sample center, allowlist checks, archive packaging, and end-to-end Playwright verification. `build.mjs` bundles `app.js`, so imported modules ship with that file. `publish-center.mjs` is copied beside the demo and is not part of that bundle. Static files copied into `dist-demo/` still have to match `demo/package-allowlist.json`.
 
 ## Contributing

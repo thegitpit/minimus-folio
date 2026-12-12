@@ -269,6 +269,29 @@
           "content": [
             {
               "type": "text",
+              "text": "Save app-workflow.json as the list of what the app does. Each entry is a step, a default, or a limit, and the article ids that state that sentence. The check names every listed article that does not contain the current sentence. It reads that file and the center. A shared release fact still writes the sentence onto the articles it names, using the same id and the same sentence. Screenshots, analytics, and host setup stay out of this file."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "node scripts/folio-local.mjs check-workflow folio-local.json app-workflow.json",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
               "text": "Set patternReference to report to stage a reference from the Writer gallery and inspect the proposed approval. Use approve to allow Folio to approve the eligible generated reference and verify the site in Chromium. Edits or changes to its placement require review."
             }
           ]
@@ -342,6 +365,6 @@
   },
   "content_fingerprint": {
     "algorithm": "fnv1a32-non-security",
-    "value": "fnv1a32-4610994d"
+    "value": "fnv1a32-0351fd2b"
   }
 }

@@ -10,6 +10,7 @@ import { parseImportedMarkdown } from "../draft-portability.js";
 import { readConfluenceZip, readDocx, readOpenApi, readSavedArticleHtml, readTicketText, readZendeskBackup, splitChangelog } from "./inbox-sources.mjs";
 import { inspectWriterLocalImageFile, writerLocalImageAssetId } from "../local-image-drop.js";
 import { compileRevisionComparison } from "../revision-compare.js";
+import { checkAppWorkflow } from "./app-workflow.mjs";
 import { generateReleaseNotes, releaseNoteSkipsIntake, releaseNoteVersion } from "./generate-release-notes.mjs";
 import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
 import { watchLocalWorkflow } from "./watch-local.mjs";
@@ -765,13 +766,16 @@ if (isMain) {
         source: resolve(argument),
       }));
       report = { ...generated, articleId: `inbox-${slug(basename(generated.file, extname(generated.file)))}` };
+    } else if (config && command === "check-workflow" && argument && revisionFlag === undefined) {
+      const { center } = await readConfig(config);
+      report = await checkAppWorkflow({ center, source: resolve(argument) });
     } else if (config && command === "review" && revisionFlag === undefined) {
       report = await reviewLocalWorkflow(config, argument);
     } else if (config && command === "approve" && argument && revisionFlag === "--revision" && expectedRevision && !extra.length) {
       const { center } = await readConfig(config);
       report = await approveCenterArticle({ center, id: argument, expectedRevision });
     } else {
-      throw new Error("Use intake, run, watch, or rollback <config.json>, review <config.json> [article-id], approve <config.json> <article-id> --revision <revision-id>, or generate-release <config.json> <source.json>.");
+      throw new Error("Use intake, run, watch, or rollback <config.json>, review <config.json> [article-id], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, or check-workflow <config.json> <workflow.json>.");
     }
     if (report) {
       process.stdout.write(json(report));

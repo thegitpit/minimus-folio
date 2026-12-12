@@ -6564,3 +6564,109 @@ test("A facts-only release does not become a center article, and a refused follo
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+test("An app workflow check names articles that miss a changed fact", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-app-workflow-"));
+  try {
+    const center = join(temporary, "center");
+    const inbox = join(temporary, "inbox");
+    const config = join(temporary, "folio-local.json");
+    const workflow = join(temporary, "app-workflow.json");
+    const source = join(temporary, "release-notes.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(inbox);
+    const limit = "A forecast horizon is at most 120 months.";
+    const changed = "A forecast horizon is at most 60 months.";
+    const step = "Save writes a forecast file you keep on disk.";
+    const article = (id, title, body) => `${JSON.stringify({
+      article: { local_document_id: id, title },
+      document: { value: { type: "doc", content: [paragraph(body)] } },
+      notes: { comments: [], activity: [] },
+      publishable: false,
+    }, null, 2)}\n`;
+    await writeFile(join(center, "articles", "limits.json"), article("limits", "What the forecast leaves out", limit));
+    await writeFile(join(center, "articles", "question-limits.json"), article(
+      "question-limits", "Questions about limits", `The horizon sentence is ${limit}`,
+    ));
+    await writeFile(join(center, "articles", "save-and-export.json"), article("save-and-export", "Save and export", step));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("limits", "/help/limits/what-money-leaves-out", "Limits"),
+      centerRow("question-limits", "/help/forecast/question-limits", "Forecast"),
+      centerRow("save-and-export", "/help/files/save-and-export", "Files"),
+    ]));
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site", pathPrefix: "/help" }));
+    const call = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], { encoding: "utf8" });
+    const writeWorkflow = (entries, extra = {}) => writeFile(workflow, JSON.stringify({ version: 1, ...extra, entries }));
+    await writeWorkflow([
+      { id: "horizon", kind: "limit", statement: "A forecast horizon is  at most 120 months.", articles: ["limits", "question-limits"] },
+      { id: "save-forecast", kind: "step", statement: step, articles: ["save-and-export"] },
+    ]);
+    const current = call("check-workflow", config, workflow);
+    assert.equal(current.status, 0, current.stderr);
+    const currentReport = JSON.parse(current.stdout);
+    assert.equal(currentReport.format, "minimus-folio-app-workflow.v1");
+    assert.equal(currentReport.status, "complete");
+    assert.deepEqual(currentReport.stale, []);
+    assert.equal(currentReport.entries[0].statement, limit);
+
+    await writeWorkflow([
+      { id: "horizon", kind: "limit", statement: changed, articles: ["limits", "question-limits"] },
+      { id: "save-forecast", kind: "step", statement: step, articles: ["save-and-export"] },
+    ]);
+    const limitsPath = join(center, "articles", "limits.json");
+    const beforeLimits = await readFile(limitsPath, "utf8");
+    const staleRun = call("check-workflow", config, workflow);
+    assert.equal(staleRun.status, 1);
+    const staleReport = JSON.parse(staleRun.stdout);
+    assert.equal(staleReport.status, "stale");
+    assert.deepEqual(staleReport.stale, [
+      { id: "horizon", kind: "limit", articleId: "limits", reason: "The article does not state this fact." },
+      { id: "horizon", kind: "limit", articleId: "question-limits", reason: "The article does not state this fact." },
+    ]);
+    assert.equal(staleReport.entries[1].articles[0].status, "current");
+    assert.equal(await readFile(limitsPath, "utf8"), beforeLimits);
+    assert.deepEqual(await readdir(inbox), []);
+
+    await writeFile(source, JSON.stringify({
+      version: "1.6.0",
+      summary: "The horizon limit changed.",
+      changes: ["The horizon sentence is stated on every named article."],
+      facts: [{ id: "horizon", change: changed, articles: ["limits", "question-limits"] }],
+    }));
+    const released = call("generate-release", config, source);
+    assert.equal(released.status, 0, released.stderr);
+    const after = call("check-workflow", config, workflow);
+    assert.equal(after.status, 0, after.stderr);
+    assert.equal(JSON.parse(after.stdout).status, "complete");
+    assert.match(await readFile(limitsPath, "utf8"), /at most 60 months/);
+
+    await writeWorkflow([{ id: "horizon", kind: "limit", statement: "Too short.", articles: ["limits"] }]);
+    const shortSentence = call("check-workflow", config, workflow);
+    assert.equal(shortSentence.status, 1);
+    assert.match(shortSentence.stderr, /one full sentence/);
+    await writeWorkflow([{ id: "horizon", kind: "screenshot", statement: changed, articles: ["limits"] }]);
+    const screenshot = call("check-workflow", config, workflow);
+    assert.equal(screenshot.status, 1);
+    assert.match(screenshot.stderr, /step, a default, or a limit/);
+    await writeFile(workflow, JSON.stringify({ version: 1, analytics: true, entries: [] }));
+    const analytics = call("check-workflow", config, workflow);
+    assert.equal(analytics.status, 1);
+    assert.match(analytics.stderr, /steps, defaults, and limits/);
+    await writeFile(workflow, JSON.stringify({
+      version: 1,
+      host: "local",
+      entries: [{ id: "horizon", kind: "limit", statement: changed, articles: ["limits"] }],
+    }));
+    const host = call("check-workflow", config, workflow);
+    assert.equal(host.status, 1);
+    assert.match(host.stderr, /steps, defaults, and limits/);
+    await writeWorkflow([{ id: "horizon", kind: "limit", statement: changed, articles: ["missing-article"] }]);
+    const missing = call("check-workflow", config, workflow);
+    assert.equal(missing.status, 1);
+    assert.deepEqual(JSON.parse(missing.stdout).stale, [
+      { id: "horizon", kind: "limit", articleId: "missing-article", reason: "No center article has this id." },
+    ]);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});

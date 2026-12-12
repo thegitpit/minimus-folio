@@ -34,16 +34,24 @@ const normalizeBase = (value) => {
   return trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
 };
 
-const joinBase = (base, catalogPath) => {
-  const prefix = base === "/" ? "" : base.slice(0, -1);
-  const suffix = catalogPath.startsWith("/") ? catalogPath : `/${catalogPath}`;
-  return `${prefix}${suffix}`;
+const pathHead = (value) => {
+  const text = String(value ?? "");
+  const end = text.search(/[?#]/u);
+  return end === -1 ? text : text.slice(0, end);
 };
 
 const repeatedBase = (base, catalogPath) => {
   if (base === "/") return false;
   const prefix = base.slice(0, -1);
-  return catalogPath === prefix || catalogPath.startsWith(`${prefix}/`);
+  const pathname = pathHead(catalogPath);
+  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+};
+
+const joinBase = (base, catalogPath) => {
+  const suffix = catalogPath.startsWith("/") ? catalogPath : `/${catalogPath}`;
+  if (repeatedBase(base, suffix)) return suffix;
+  const prefix = base === "/" ? "" : base.slice(0, -1);
+  return `${prefix}${suffix}`;
 };
 
 const supportConfidenceBlocksPublish = (raw) => raw?.profile === "support" && raw?.confidence !== "validated";
@@ -1180,6 +1188,7 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
     const char = String.fromCharCode(Number.parseInt(encoded.slice(1), 16));
     return /[A-Za-z0-9._~-]/u.test(char) ? char : encoded;
   });
+  const sitePath = (value) => value.replace(/\/index\.html$/u, "").replace(/\/+$/u, "") || "/";
   const mount = normalizePath(new URL(base, origin).pathname);
   const pages = new Map([["/", new Set()]]);
   for (const slug of slugFor.values()) pages.set(`/categories/${slug}`, new Set());
@@ -1196,10 +1205,13 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
       const url = URL.parse(href, sourceURL);
       if (url?.origin !== origin) continue;
       const pathname = normalizePath(url.pathname);
-      if (pathname !== mount.slice(0, -1) && !pathname.startsWith(mount)) continue;
+      const direct = sitePath(pathname);
+      // A path that already starts with the base is published as itself, so it matches the catalog path.
+      const knownDirect = pages.has(direct) || unpublished.has(direct);
+      if (pathname !== mount.slice(0, -1) && !pathname.startsWith(mount) && !knownDirect) continue;
       const file = `/${pathname.slice(mount.length)}`;
-      if (assets.has(file)) continue;
-      const path = file.replace(/\/index\.html$/u, "").replace(/\/+$/u, "") || "/";
+      if (!knownDirect && assets.has(file)) continue;
+      const path = knownDirect ? direct : sitePath(file);
       const anchors = pages.get(path);
       let reason;
       if (!anchors) {

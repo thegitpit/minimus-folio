@@ -67,7 +67,7 @@ the following serves it at http://127.0.0.1:4174/.
 
 For a site served at a subpath, add --base /help/ with your actual URL prefix.
 If that prefix repeats the start of an article path, the report's baseWarnings
-list says so and the page address stays as published. The HTML language follows
+list says so and the page href, canonical URL, and sitemap keep the article path. The HTML language follows
 locale in catalog.json. Each page has a short description and a canonical link.
 The output also includes sitemap.xml and robots.txt. Pages still do not load
 analytics or chat. A support article stays off the site while its confidence

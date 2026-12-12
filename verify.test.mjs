@@ -6223,7 +6223,23 @@ test("Publish copies locale, description, canonical, sitemap, and robots, and wa
     await writeFile(join(center, "articles", "cash.json"), publishReviewJSON({
       id: "cash",
       title: "Cash and accrual",
-      body: "Cash records money when it moves.",
+      publishable: true,
+      document: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Cash records money when it moves." }] },
+          { type: "paragraph", content: [
+            { type: "text", text: "Save the file", marks: [{ type: "link", attrs: { href: "/help/save" } }] },
+            { type: "text", text: " and " },
+            { type: "text", text: "Missing page", marks: [{ type: "link", attrs: { href: "/help/missing" } }] },
+          ] },
+        ],
+      },
+    }));
+    await writeFile(join(center, "articles", "save.json"), publishReviewJSON({
+      id: "save",
+      title: "Save the file",
+      body: "Save writes a forecast file.",
       publishable: true,
     }));
     await writeFile(join(center, "catalog.json"), JSON.stringify({
@@ -6231,7 +6247,10 @@ test("Publish copies locale, description, canonical, sitemap, and robots, and wa
       locale: "fr",
       description: "Forecast help for a small team.",
       categoryDescriptions: { Forecast: "How a forecast is organized." },
-      articles: [centerRow("cash", "/help/cash", "Forecast")],
+      articles: [
+        centerRow("cash", "/help/cash", "Forecast"),
+        centerRow("save", "/help/save", "Forecast"),
+      ],
     }));
     const report = runPublishCenter(center, out, ["--base", "/docs/"]);
     const article = await readFile(join(out, "help/cash/index.html"), "utf8");
@@ -6240,9 +6259,11 @@ test("Publish copies locale, description, canonical, sitemap, and robots, and wa
     const sitemap = await readFile(join(out, "sitemap.xml"), "utf8");
     const robots = await readFile(join(out, "robots.txt"), "utf8");
     assert.deepEqual(report.baseWarnings, []);
+    assert.equal(report.published[0].href, "/docs/help/cash");
     assert.match(article, /<html lang="fr">/);
     assert.match(article, /<meta name="description" content="Cash records money when it moves\.">/);
     assert.match(article, /<link rel="canonical" href="\/docs\/help\/cash">/);
+    assert.match(article, /href="\/docs\/help\/save"/);
     assert.match(article, /<meta property="og:title" content="Cash and accrual · Money Help">/);
     assert.match(article, /<meta property="og:description" content="Cash records money when it moves\.">/);
     assert.doesNotMatch(article, /og:image|https?:\/\//);
@@ -6254,18 +6275,53 @@ test("Publish copies locale, description, canonical, sitemap, and robots, and wa
     assert.match(sitemap, /<loc>\/docs\/categories\/forecast<\/loc>/);
     assert.equal(robots, "User-agent: *\nAllow: /\n\nSitemap: /docs/sitemap.xml\n");
 
-    const doubled = runPublishCenter(center, out, ["--base", "/help/"]);
-    const rewritten = await readFile(join(out, "help/cash/index.html"), "utf8");
-    assert.equal(doubled.published[0].href, "/help/help/cash");
-    assert.deepEqual(doubled.linkWarnings, []);
-    assert.deepEqual(doubled.baseWarnings, [{
-      id: "cash",
-      path: "/help/cash",
-      href: "/help/help/cash",
-      reason: "article path already starts with the publish base",
+    const root = runPublishCenter(center, out, ["--base", "/"]);
+    const rootPage = await readFile(join(out, "help/cash/index.html"), "utf8");
+    const rootSitemap = await readFile(join(out, "sitemap.xml"), "utf8");
+    assert.deepEqual(root.baseWarnings, []);
+    assert.equal(root.published[0].href, "/help/cash");
+    assert.match(rootPage, /<link rel="canonical" href="\/help\/cash">/);
+    assert.match(rootPage, /href="\/help\/save"/);
+    assert.match(rootSitemap, /<loc>\/help\/cash<\/loc>/);
+    assert.doesNotMatch(rootSitemap, /\/help\/help\//);
+
+    const repeated = runPublishCenter(center, out, ["--base", "/help/"]);
+    const kept = await readFile(join(out, "help/cash/index.html"), "utf8");
+    const helpSitemap = await readFile(join(out, "sitemap.xml"), "utf8");
+    const listed = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
+    assert.equal(repeated.base, "/help/");
+    assert.equal(repeated.published[0].href, "/help/cash");
+    assert.equal(repeated.published[0].file, "help/cash/index.html");
+    assert.equal(repeated.published[1].href, "/help/save");
+    assert.deepEqual(repeated.linkWarnings, [{
+      source: { id: "cash", path: "/help/cash", title: "Cash and accrual" },
+      linkText: "Missing page",
+      destination: "/help/missing",
+      reason: "target is missing from the published site",
     }]);
-    assert.match(rewritten, /href="\/help\/help\/cash"/);
-    assert.match(rewritten, /<link rel="canonical" href="\/help\/help\/cash">/);
+    assert.deepEqual(repeated.baseWarnings, [
+      {
+        id: "cash",
+        path: "/help/cash",
+        href: "/help/cash",
+        reason: "article path already starts with the publish base",
+      },
+      {
+        id: "save",
+        path: "/help/save",
+        href: "/help/save",
+        reason: "article path already starts with the publish base",
+      },
+    ]);
+    assert.match(kept, /href="\/help\/save"/);
+    assert.match(kept, /href="\/help\/categories\/forecast"/);
+    assert.match(kept, /<link rel="canonical" href="\/help\/cash">/);
+    assert.doesNotMatch(kept, /\/help\/help\//);
+    assert.match(helpSitemap, /<loc>\/help\/cash<\/loc>/);
+    assert.match(helpSitemap, /<loc>\/help\/save<\/loc>/);
+    assert.match(helpSitemap, /<loc>\/help\/categories\/forecast<\/loc>/);
+    assert.doesNotMatch(helpSitemap, /\/help\/help\//);
+    assert.deepEqual(listed.articles.map((item) => item.url), ["/help/cash", "/help/save"]);
   });
 });
 

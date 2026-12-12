@@ -43,6 +43,7 @@ for (const f of ["serve.mjs", "README.txt"])
   await copyFile("demo/" + f, out + "/" + f);
 await copyFile("scripts/publish-center.mjs", out + "/publish-center.mjs");
 await copyFile("scripts/canonical-json.js", out + "/canonical-json.js");
+await copyFile("scripts/screenshot-slot.js", out + "/screenshot-slot.js");
 await cp("demo/sample-center", out + "/sample-center", { recursive: true });
 const font = "node_modules/@fontsource-variable/atkinson-hyperlegible-next/";
 await copyFile(font + "LICENSE", out + "/assets/atkinson-hyperlegible-next-OFL.txt");

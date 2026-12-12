@@ -3,6 +3,14 @@ import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, r
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { canonicalJSONString, contentFingerprint } from "./canonical-json.js";
+import {
+  parseScreenshotSlots,
+  PREVIEW_FIGURE_ALT,
+  previewFigureContent,
+  previewFigureSlot,
+  revisionScreenshots,
+  slotsForArticle,
+} from "./screenshot-slot.js";
 
 const PAGE_CSP = "default-src 'self'; base-uri 'none'; connect-src 'none'; form-action 'none'; img-src 'self' data: blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'";
 const NO_MATCH_MESSAGE = "No articles match that search.";
@@ -460,7 +468,17 @@ const readCenterCatalog = async (centerRoot) => {
   };
 };
 
+const readScreenshotSlotFile = async (centerRoot) => {
+  try {
+    return parseScreenshotSlots(await readFile(join(centerRoot, "images", "slots.json"), "utf8")).slots;
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw error;
+  }
+};
+
 const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = false } = {}) => {
+  const screenshotSlotFile = await readScreenshotSlotFile(centerRoot);
   const normalized = articles.map((row) => ({
     row: row && typeof row === "object" && !Array.isArray(row) ? row : null,
     id: String(row?.id ?? "").trim(),
@@ -532,6 +550,13 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
       continue;
     }
     const category = String(entry.row.category ?? "").replace(/\s+/gu, " ").trim();
+    const screenshotSlots = slotsForArticle(screenshotSlotFile, id);
+    const screenshots = [];
+    for (const record of revisionScreenshots(screenshotSlots, id)) {
+      const image = await loadImageFile(centerRoot, record.hash);
+      // A recorded hash whose bytes are missing stays out of the approved picture.
+      screenshots.push(image.error ? { ...record, hash: "" } : record);
+    }
     accepted.push({
       id,
       path,
@@ -545,6 +570,8 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
       confidence: raw.confidence,
       approvedRevision: raw.approved_revision,
       approvalPolicy: raw.approval_policy,
+      screenshotSlots,
+      screenshots,
       ...(id === approvalId ? { reviewText } : {}),
     });
   }
@@ -623,7 +650,10 @@ const copyImages = async (centerRoot, accepted) => {
     omittedImages.push({ id: article.id, hash, reason });
   };
   for (const article of accepted) {
-    for (const hash of collectHashes(article.document)) {
+    const slotHashes = (article.screenshotSlots || [])
+      .map((slot) => slot.hash)
+      .filter((hash) => IMAGE_HASH.test(hash));
+    for (const hash of [...collectHashes(article.document), ...slotHashes]) {
       if (files.has(hash)) continue;
       const image = await loadImageFile(centerRoot, hash);
       if (image.error) {
@@ -647,7 +677,6 @@ const DEFAULT_THEME = Object.freeze({
 
 const THEME_LAYOUTS = new Set(["stack", "sidebar", "preview"]);
 const themeLayout = (value) => (THEME_LAYOUTS.has(value) ? value : "stack");
-const PREVIEW_FIGURE_ALT = "Screenshot";
 
 const themeColor = (value, fallback) => (
   typeof value === "string" && /^#[0-9A-Fa-f]{6}$/u.test(value.trim()) ? value.trim() : fallback
@@ -867,8 +896,9 @@ ${descriptionTag}${canonicalTag}${openGraph}
   [data-center-search-status] { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   .related-articles { margin-top: 2rem; }
   .related-articles h2 { font-size: 1.15rem; }
-  .preview-figure { display: flex; align-items: center; justify-content: center; min-height: 8rem; margin: 1.5rem 0 0; padding: 1rem; border: 1px dashed #867f70; }
+  .preview-figure { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 8rem; margin: 1.5rem 0 0; padding: 1rem; border: 1px dashed #867f70; }
   .preview-figure figcaption { margin: 0; }
+  .preview-figure img { max-width: 100%; height: auto; }
   body.layout-sidebar header, body.layout-sidebar .site-columns { max-width: 56rem; }
   body.layout-sidebar .site-columns { display: grid; grid-template-columns: 12rem minmax(0, 40rem); column-gap: 1.5rem; align-items: start; }
   body.layout-sidebar .site-columns > nav { flex-direction: column; align-items: flex-start; gap: .35rem; margin: .75rem 0 0; }
@@ -908,10 +938,11 @@ ${main}
 
 const fileHash = (contents) => createHash("sha256").update(contents).digest("hex");
 
-const publicationContent = ({ id, path, title, category, document, related }) => {
+const publicationContent = ({ id, path, title, category, document, related, screenshots }) => {
   const content = { id, path, title, category, document };
   const names = relatedNames(related);
   if (names.length) content.related = names;
+  if (Array.isArray(screenshots) && screenshots.length) content.screenshots = screenshots;
   return content;
 };
 
@@ -1312,9 +1343,15 @@ const renderEmptyRelatedArticles = (context) => {
   return `<nav class="related-articles" aria-label="Related articles">\n<h2 id="${escapeHTML(anchor)}">Related articles</h2>\n<ul>\n</ul>\n</nav>`;
 };
 
-const renderPreviewFigure = () => (
-  `<figure class="preview-figure" data-preview-figure data-alt="${escapeHTML(PREVIEW_FIGURE_ALT)}"><figcaption>${escapeHTML(PREVIEW_FIGURE_ALT)}</figcaption></figure>`
-);
+const renderPreviewFigure = (article, context) => {
+  const slot = previewFigureSlot(article.screenshotSlots || [], article.id);
+  const src = slot?.hash ? context.imageSrc(slot.hash) : "";
+  const figure = previewFigureContent({ slot, src });
+  if (figure.empty) {
+    return `<figure class="preview-figure" data-preview-figure data-alt="${escapeHTML(PREVIEW_FIGURE_ALT)}"><figcaption>${escapeHTML(PREVIEW_FIGURE_ALT)}</figcaption></figure>`;
+  }
+  return `<figure class="preview-figure" data-preview-figure data-alt="${escapeHTML(figure.alt)}"><img src="${escapeHTML(figure.src)}" alt="${escapeHTML(figure.alt)}"><figcaption>${escapeHTML(figure.alt)}</figcaption></figure>`;
+};
 
 const renderPublicSite = ({
   published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, locale = "",
@@ -1376,7 +1413,7 @@ ${updated}
 ${body}`;
     if (themeLayout(theme.layout) === "preview") {
       if (!related) main += `\n${renderEmptyRelatedArticles(context)}`;
-      main += `\n${renderPreviewFigure()}`;
+      main += `\n${renderPreviewFigure(article, context)}`;
     }
     articleReferences.push({
       article, anchors: context.anchors, links: context.links, images, unresolvedRelated: context.unresolvedRelated,

@@ -45,8 +45,10 @@ import {
   prepareCenterFolderDownload,
   readCenterTheme,
   resolveCenterOpen,
+  readScreenshotSlots,
   saveCenterArticle,
   saveCenterTheme,
+  saveScreenshotSlot,
 } from "./center-folder.js";
 import * as centerFolderApi from "./center-folder.js";
 import { patternDefinition, validateMacroDefinition } from "./section-editor/pattern-definitions.js";
@@ -2615,6 +2617,92 @@ test("Browser center theme: Published page saves colors, type, and a logo hash",
   assert.deepEqual(requests, []);
 });
 
+test("Browser preview figure uses a screenshot slot and stays empty when the image is missing", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => new Promise((done) => server.close(done)));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  const slots = `${JSON.stringify({
+    version: 1,
+    slots: [{ alt: "Password reset form", article: "reset-password", field: "screenshot", hash }],
+  }, null, 2)}\n`;
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    window.showDirectoryPicker = async () => {
+      const root = await navigator.storage.getDirectory();
+      return root.getDirectoryHandle("Slot center");
+    };
+  });
+  const page = await context.newPage();
+  page.on("dialog", (dialog) => dialog.accept());
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  const requests = [];
+  page.on("request", (request) => {
+    const url = request.url();
+    if (!url.startsWith(origin) && !url.startsWith("blob:") && !url.startsWith("data:")) requests.push(url);
+  });
+  await page.goto(origin);
+  await page.evaluate(async ({ catalog, review, theme, slots }) => {
+    const storage = await navigator.storage.getDirectory();
+    const folder = await storage.getDirectoryHandle("Slot center", { create: true });
+    const articles = await folder.getDirectoryHandle("articles", { create: true });
+    await folder.getDirectoryHandle("images", { create: true });
+    const write = async (directory, name, data) => {
+      const handle = await directory.getFileHandle(name, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(data);
+      await writable.close();
+    };
+    await write(folder, "catalog.json", catalog);
+    await write(articles, "reset-password.json", review);
+    await write(folder, "theme.json", theme);
+    const images = await folder.getDirectoryHandle("images");
+    await write(images, "slots.json", slots);
+  }, {
+    catalog: centerCatalogJSON([centerRow("reset-password", "/help/reset")]),
+    review: centerReviewJSON({ id: "reset-password", title: "Reset your password", body: "Before" }),
+    theme: JSON.stringify({ layout: "preview" }),
+    slots,
+  });
+  const openFolder = async () => {
+    await page.locator('[data-action="articles"]:visible').click();
+    await page.getByRole("button", { name: "Open center folder", exact: true }).click();
+    await expect(page.locator("[data-writer-title]")).toHaveText("Reset your password");
+  };
+  await openFolder();
+  await page.locator('[data-surface="preview"]:visible').click();
+  const figure = page.locator("[data-preview-figure]");
+  await expect(figure).toBeVisible();
+  await expect(figure).toHaveAttribute("data-alt", "Screenshot");
+  await expect(figure.locator("figcaption")).toHaveText("Screenshot");
+  await expect(figure.locator("img")).toHaveCount(0);
+  await page.evaluate(async ({ hash, png }) => {
+    const storage = await navigator.storage.getDirectory();
+    const folder = await storage.getDirectoryHandle("Slot center");
+    const images = await folder.getDirectoryHandle("images");
+    const handle = await images.getFileHandle(hash, { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(Uint8Array.from(png));
+    await writable.close();
+  }, { hash, png: [...ONE_PIXEL_PNG] });
+  await openFolder();
+  await page.locator('[data-surface="preview"]:visible').click();
+  await expect(figure).toHaveAttribute("data-alt", "Password reset form");
+  await expect(figure.locator("figcaption")).toHaveText("Password reset form");
+  const image = figure.locator("img");
+  await expect(image).toHaveAttribute("alt", "Password reset form");
+  await expect.poll(() => image.evaluate((element) => element.naturalWidth)).toBeGreaterThan(0);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(requests, []);
+});
+
 test("Browser center folder: tabs serialize writeback and read-only mode downloads changes", async (t) => {
   const server = createDemoServer(root);
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -4287,6 +4375,140 @@ test("A theme file sets colors, type, and a logo, and a bad color stays at the b
     assert.match(listedReset.body, /Related articles/);
     assert.doesNotMatch(listedReset.body, /Screenshot/);
     assert.doesNotMatch(listedChange.body, /Related articles|Screenshot/);
+  });
+});
+
+test("A screenshot slot keeps its article, step or field, and alt text, and new image bytes do not approve the revision", async () => {
+  const otherPng = Buffer.concat([ONE_PIXEL_PNG, Buffer.from([0])]);
+  const stepHash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  const fieldHash = createHash("sha256").update(otherPng).digest("hex");
+  await withPublishDirs(async (center, out) => {
+    const filesystem = createNodeCenterFilesystem(center);
+    const id = "reset-password";
+    const reviewPath = join(center, "articles", `${id}.json`);
+    const articleBefore = publishReviewJSON({
+      id,
+      title: "Reset your password",
+      body: "Send a reset link.",
+      publishable: true,
+    });
+    await writeFile(reviewPath, articleBefore);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow(id, "/help/reset-password"),
+    ]));
+    await writeFile(join(center, "theme.json"), JSON.stringify({ layout: "preview" }));
+    const figureOf = (html) => html.match(/<figure class="preview-figure"[\s\S]*?<\/figure>/u)?.[0] || "";
+    const articleText = () => readFile(reviewPath, "utf8");
+
+    const refused = await saveScreenshotSlot({
+      filesystem,
+      article: id,
+      step: "2",
+      field: "screenshot",
+      alt: "Both",
+    });
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /step or a screenshot field/);
+    const readOnly = await saveScreenshotSlot({
+      filesystem: { kind: "picked-files", writeFile: async () => {} },
+      article: id,
+      field: "screenshot",
+      alt: "Password reset form",
+    });
+    assert.equal(readOnly.ok, false);
+    assert.equal(readOnly.wrote, false);
+    assert.equal(await readFile(join(center, "images", "slots.json")).catch((error) => error.code), "ENOENT");
+
+    const step = await saveScreenshotSlot({
+      filesystem,
+      article: id,
+      step: "2",
+      alt: "Open settings",
+      bytes: ONE_PIXEL_PNG,
+    });
+    assert.equal(step.ok, true);
+    assert.equal(step.slot.article, id);
+    assert.equal(step.slot.step, "2");
+    assert.equal(step.slot.alt, "Open settings");
+    assert.equal(step.slot.hash, stepHash);
+    assert.equal(step.slot.field, undefined);
+    assert.deepEqual(await readFile(join(center, "images", stepHash)), ONE_PIXEL_PNG);
+    assert.equal(await articleText(), articleBefore);
+    const stepOnly = runPublishCenter(center, out);
+    assert.deepEqual(stepOnly.blockers, []);
+    const stepPage = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    const stepFigure = figureOf(stepPage);
+    assert.match(stepFigure, new RegExp(`src="../../images/${stepHash}\\.png"`));
+    assert.match(stepFigure, /alt="Open settings"/);
+    assert.doesNotMatch(await readFile(join(out, "index.html"), "utf8"), /data-preview-figure/);
+
+    const missing = await saveScreenshotSlot({
+      filesystem,
+      article: id,
+      field: "screenshot",
+      alt: "Password reset form",
+      hash: fieldHash,
+    });
+    assert.equal(missing.ok, true);
+    assert.equal(missing.slot.hash, fieldHash);
+    assert.equal(await articleText(), articleBefore);
+    const recorded = await readScreenshotSlots(filesystem);
+    assert.deepEqual(recorded.map((slot) => slot.field || slot.step), ["screenshot", "2"]);
+    const hidden = runPublishCenter(center, out);
+    assert.deepEqual(hidden.blockers, []);
+    const emptyPage = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    const emptyFigure = figureOf(emptyPage);
+    assert.match(emptyFigure, /data-alt="Screenshot"/);
+    assert.match(emptyFigure, /<figcaption>Screenshot<\/figcaption>/);
+    assert.doesNotMatch(emptyFigure, /<img|Open settings|Password reset form/u);
+    const listed = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
+    assert.doesNotMatch(listed.articles.find((article) => article.id === id).body, /Screenshot|Password reset form|Open settings/);
+
+    const shown = await saveScreenshotSlot({
+      filesystem,
+      article: id,
+      field: "screenshot",
+      alt: "Password reset form",
+      bytes: otherPng,
+    });
+    assert.equal(shown.slot.hash, fieldHash);
+    assert.equal((await readScreenshotSlots(filesystem)).length, 2);
+    assert.equal(await articleText(), articleBefore);
+    const withImage = runPublishCenter(center, out);
+    assert.deepEqual(withImage.blockers, []);
+    const imagePage = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    const imageFigure = figureOf(imagePage);
+    assert.match(imageFigure, new RegExp(`src="../../images/${fieldHash}\\.png"`));
+    assert.match(imageFigure, /alt="Password reset form"/);
+    assert.doesNotMatch(imageFigure, /Open settings/);
+    assert.equal((await publicFiles(out)).includes(`images/${fieldHash}.png`), true);
+
+    const approval = spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center, "--approve", id,
+    ], { encoding: "utf8" });
+    assert.equal(approval.status, 0, approval.stderr);
+    const approvedRevision = JSON.parse(await articleText()).approved_revision;
+    assert.match(approvedRevision, /^[a-f0-9]{64}$/u);
+    const replaced = await saveScreenshotSlot({
+      filesystem,
+      article: id,
+      field: "screenshot",
+      alt: "Password reset form",
+      bytes: ONE_PIXEL_PNG,
+    });
+    assert.equal(replaced.ok, true);
+    assert.equal(replaced.slot.hash, stepHash);
+    assert.equal(replaced.slot.field, "screenshot");
+    assert.equal(JSON.parse(await articleText()).approved_revision, approvedRevision);
+    assert.equal(JSON.parse(await articleText()).publishable, true);
+    const blocked = spawnPublishCenter(center, out);
+    assert.equal(blocked.status, 1, blocked.stderr);
+    assert.deepEqual(JSON.parse(blocked.stdout).blockers, [{
+      id,
+      path: "/help/reset-password",
+      reason: "approval is stale",
+    }]);
+    assert.equal(await readFile(join(out, "help/reset-password/index.html"), "utf8"), imagePage);
   });
 });
 

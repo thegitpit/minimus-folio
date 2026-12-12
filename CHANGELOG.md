@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `capture-screenshot.mjs` opens one local page in Chromium and writes a PNG into a screenshot slot. The recipe names the article, the step or screenshot field, the alt text, and a page on this machine. The approved revision stays as it was. The editor does not gain a capture button.
 - A screenshot slot in `images/slots.json` names the article and the step or screenshot field, the alt text, and an image hash under `images/`. The preview figure shows that image. A missing image stays an empty figure labeled Screenshot. New or changed image bytes do not approve the revision.
 - An article can name related articles by catalog path or center id. The published page links to them. A missing target and an unpublished target stay in `linkWarnings`.
 - An app workflow JSON file lists the steps, defaults, and limits an app uses, and the article ids that state each one. `check-workflow` reports the listed articles that do not contain the current sentence. The check is read-only. A shared release fact still updates the named articles. Screenshots, analytics, and host setup stay out of the file.

@@ -2637,6 +2637,7 @@ test("Browser preview figure uses a screenshot slot and stays empty when the ima
     };
   });
   const page = await context.newPage();
+  page.setDefaultTimeout(8000);
   page.on("dialog", (dialog) => dialog.accept());
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -4509,6 +4510,107 @@ test("A screenshot slot keeps its article, step or field, and alt text, and new 
       reason: "approval is stale",
     }]);
     assert.equal(await readFile(join(out, "help/reset-password/index.html"), "utf8"), imagePage);
+  });
+});
+
+test("A local screenshot command fills one slot and does not approve the revision", async () => {
+  await withPublishDirs(async (center, out) => {
+    const id = "reset-password";
+    const reviewPath = join(center, "articles", `${id}.json`);
+    const pagePath = join(center, "reset.html");
+    const recipePath = join(center, "screenshot.json");
+    await writeFile(pagePath, "<!DOCTYPE html><title>Reset</title><h1>Reset your password</h1>\n");
+    await writeFile(reviewPath, publishReviewJSON({
+      id,
+      title: "Reset your password",
+      body: "Send a reset link.",
+      publishable: true,
+    }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow(id, "/help/reset-password"),
+    ]));
+    await writeFile(join(center, "theme.json"), JSON.stringify({ layout: "preview" }));
+    const capture = async (recipe) => {
+      await writeFile(recipePath, JSON.stringify(recipe));
+      return spawnSync(process.execPath, [
+        resolve("scripts/capture-screenshot.mjs"),
+        "--center", center,
+        "--recipe", recipePath,
+      ], { encoding: "utf8", timeout: 30000 });
+    };
+    const remote = await capture({
+      article: id,
+      field: "screenshot",
+      alt: "Password reset form",
+      page: "https://example.com/reset",
+    });
+    assert.equal(remote.status, 1, remote.stdout);
+    assert.match(remote.stderr, /on this machine/);
+    const secret = await capture({
+      article: id,
+      field: "screenshot",
+      alt: "Password reset form",
+      page: "reset.html",
+      password: "nope",
+    });
+    assert.equal(secret.status, 1, secret.stdout);
+    assert.match(secret.stderr, /account or a password/);
+    assert.equal(await readFile(join(center, "images", "slots.json")).catch((error) => error.code), "ENOENT");
+
+    const approval = spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center, "--approve", id,
+    ], { encoding: "utf8" });
+    assert.equal(approval.status, 0, approval.stderr);
+    const approved = await readFile(reviewPath);
+    const published = runPublishCenter(center, out);
+    assert.deepEqual(published.blockers, []);
+    const before = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    assert.match(before, /<figcaption>Screenshot<\/figcaption>/);
+    assert.doesNotMatch(before, /<img/u);
+
+    const first = await capture({
+      article: id,
+      field: "screenshot",
+      alt: "Password reset form",
+      page: "reset.html",
+    });
+    assert.equal(first.status, 0, first.stderr);
+    const report = JSON.parse(first.stdout);
+    assert.equal(report.article, id);
+    assert.equal(report.field, "screenshot");
+    assert.equal(report.alt, "Password reset form");
+    assert.equal(report.approved, false);
+    assert.match(report.hash, /^[a-f0-9]{64}$/u);
+    assert.equal(report.file, `images/${report.hash}`);
+    const png = await readFile(join(center, "images", report.hash));
+    assert.equal(png[0], 0x89);
+    assert.equal(png.subarray(1, 4).toString(), "PNG");
+    assert.equal(createHash("sha256").update(png).digest("hex"), report.hash);
+    const slots = JSON.parse(await readFile(join(center, "images", "slots.json"), "utf8"));
+    assert.deepEqual(slots.slots, [{
+      alt: "Password reset form",
+      article: id,
+      field: "screenshot",
+      hash: report.hash,
+    }]);
+    assert.deepEqual(await readFile(reviewPath), approved);
+    const again = await capture({
+      article: id,
+      field: "screenshot",
+      alt: "Password reset form",
+      page: "reset.html",
+    });
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(JSON.parse(again.stdout).hash, report.hash);
+    assert.deepEqual(await readFile(reviewPath), approved);
+    const blocked = spawnPublishCenter(center, out);
+    assert.equal(blocked.status, 1, blocked.stderr);
+    assert.deepEqual(JSON.parse(blocked.stdout).blockers, [{
+      id,
+      path: "/help/reset-password",
+      reason: "approval is stale",
+    }]);
+    assert.equal(await readFile(join(out, "help/reset-password/index.html"), "utf8"), before);
   });
 });
 

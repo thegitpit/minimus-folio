@@ -114,6 +114,9 @@ command again to switch back. Center articles and approvals stay as they were.
 
 The source checkout includes the local inbox, JSON review queue, watcher,
 Chromium verification, release-note drafts, and section pattern reference.
+A screenshot recipe can write one PNG of a page on this machine into a
+center slot. That command does not approve the revision, and it is not in
+this portable demo.
 A release JSON can add a change section to an existing article, create an
 unpublished draft, or name one fact that updates every article that shares it.
 A later release of that fact has to include each of those articles. Those

@@ -645,6 +645,10 @@ const DEFAULT_THEME = Object.freeze({
   logo: "",
 });
 
+const THEME_LAYOUTS = new Set(["stack", "sidebar", "preview"]);
+const themeLayout = (value) => (THEME_LAYOUTS.has(value) ? value : "stack");
+const PREVIEW_FIGURE_ALT = "Screenshot";
+
 const themeColor = (value, fallback) => (
   typeof value === "string" && /^#[0-9A-Fa-f]{6}$/u.test(value.trim()) ? value.trim() : fallback
 );
@@ -671,7 +675,7 @@ const readTheme = async (centerRoot) => {
     text: themeColor(raw.text, DEFAULT_THEME.text),
     link: themeColor(raw.link, DEFAULT_THEME.link),
     font: raw.font === "sans" || raw.font === "serif" ? raw.font : DEFAULT_THEME.font,
-    layout: raw.layout === "sidebar" ? "sidebar" : "stack",
+    layout: themeLayout(raw.layout),
     logo: typeof raw.logo === "string" && (raw.logo.trim() === "" || IMAGE_HASH.test(raw.logo.trim()))
       ? raw.logo.trim()
       : "",
@@ -819,7 +823,7 @@ const renderPage = ({
   const logo = logoFile
     ? `<img class="site-logo" src="${escapeHTML(siteRelative(pageFile, logoFile))}" alt="">`
     : "";
-  const layout = theme.layout === "sidebar" ? "sidebar" : "stack";
+  const layout = themeLayout(theme.layout);
   const descriptionTag = description ? `<meta name="description" content="${escapeHTML(description)}">\n` : "";
   const canonicalTag = canonical ? `<link rel="canonical" href="${escapeHTML(canonical)}">\n` : "";
   const openGraph = [
@@ -863,6 +867,8 @@ ${descriptionTag}${canonicalTag}${openGraph}
   [data-center-search-status] { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   .related-articles { margin-top: 2rem; }
   .related-articles h2 { font-size: 1.15rem; }
+  .preview-figure { display: flex; align-items: center; justify-content: center; min-height: 8rem; margin: 1.5rem 0 0; padding: 1rem; border: 1px dashed #867f70; }
+  .preview-figure figcaption { margin: 0; }
   body.layout-sidebar header, body.layout-sidebar .site-columns { max-width: 56rem; }
   body.layout-sidebar .site-columns { display: grid; grid-template-columns: 12rem minmax(0, 40rem); column-gap: 1.5rem; align-items: start; }
   body.layout-sidebar .site-columns > nav { flex-direction: column; align-items: flex-start; gap: .35rem; margin: .75rem 0 0; }
@@ -1299,6 +1305,17 @@ const renderRelatedArticles = (article, context, addressable) => {
   return `<nav class="related-articles" aria-label="Related articles">\n<h2 id="${escapeHTML(anchor)}">Related articles</h2>\n<ul>\n${items.join("\n")}\n</ul>\n</nav>`;
 };
 
+const renderEmptyRelatedArticles = (context) => {
+  let anchor = "related-articles";
+  if (context.anchors.has(anchor)) anchor = "related-articles-list";
+  context.anchors.add(anchor);
+  return `<nav class="related-articles" aria-label="Related articles">\n<h2 id="${escapeHTML(anchor)}">Related articles</h2>\n<ul>\n</ul>\n</nav>`;
+};
+
+const renderPreviewFigure = () => (
+  `<figure class="preview-figure" data-preview-figure data-alt="${escapeHTML(PREVIEW_FIGURE_ALT)}"><figcaption>${escapeHTML(PREVIEW_FIGURE_ALT)}</figcaption></figure>`
+);
+
 const renderPublicSite = ({
   published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, locale = "",
   description = "", theme = DEFAULT_THEME, logoFile = "", addressable = [],
@@ -1354,9 +1371,13 @@ const renderPublicSite = ({
       ...(locale ? { locale } : {}),
       draft: false,
     });
-    const main = `<h1>${escapeHTML(article.title)}</h1>
+    let main = `<h1>${escapeHTML(article.title)}</h1>
 ${updated}
 ${body}`;
+    if (themeLayout(theme.layout) === "preview") {
+      if (!related) main += `\n${renderEmptyRelatedArticles(context)}`;
+      main += `\n${renderPreviewFigure()}`;
+    }
     articleReferences.push({
       article, anchors: context.anchors, links: context.links, images, unresolvedRelated: context.unresolvedRelated,
     });
@@ -1555,7 +1576,7 @@ export const publishCenter = async ({
     theme: {
       source: theme.source,
       font: theme.font,
-      layout: theme.layout === "sidebar" ? "sidebar" : "stack",
+      layout: themeLayout(theme.layout),
       logo: Boolean(logoFile),
       ...(theme.ignored ? { ignored: theme.ignored } : {}),
     },

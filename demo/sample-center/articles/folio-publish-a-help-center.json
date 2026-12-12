@@ -299,7 +299,7 @@
           "content": [
             {
               "type": "text",
-              "text": "Set title in catalog.json to name your site. Add categoryDescriptions for the home and category pages. Set helpUrl to show a Get help link. It accepts HTTP, HTTPS, mailto, or a root-relative URL. Folio prefixes root-relative links with the publishing base. Open Choose an article, open the center folder, and use Published page to save theme.json. It sets hex colors, serif or sans, stack or sidebar, and an optional logo hash from the images folder. Sidebar places the category links beside the article. Republish to see the page. A missing theme file keeps the cream stack."
+              "text": "Set title in catalog.json to name your site. Add categoryDescriptions for the home and category pages. Set helpUrl to show a Get help link. It accepts HTTP, HTTPS, mailto, or a root-relative URL. Folio prefixes root-relative links with the publishing base. Open Choose an article, open the center folder, and use Published page to save theme.json. It sets hex colors, serif or sans, stack, sidebar, or preview, and an optional logo hash from the images folder. Sidebar places the category links beside the article. Preview shows the article, the related-articles section, and an empty figure labeled Screenshot. The section lists the related articles that article names, and stays in place when the list is empty. Save that layout, then open Preview to see it in Writer. Republish to see the public page. A missing theme file keeps the cream stack."
             }
           ]
         },

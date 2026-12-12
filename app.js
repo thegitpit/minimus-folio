@@ -66,6 +66,7 @@ import {
   browserWorkflowFromReviewImport,
   IMPORTED_DRAFT_MAX_BYTES,
   parseImportedDraftFile,
+  relatedArticleNames,
 } from "./draft-portability.js";
 import {
   isCenterArticleId,
@@ -2952,6 +2953,21 @@ import {
       metadata: article.metadata || previous.metadata,
       publishable,
     });
+    if (!centerFolderContext?.articles || !article.id) return;
+    const records = centerFolderContext.articles;
+    const index = records.findIndex((row) => row.id === article.id);
+    const stored = index === -1 ? null : records[index];
+    const next = {
+      id: article.id,
+      title: article.title || stored?.title || article.id,
+      path: article.catalogRow?.path || stored?.path || "",
+      category: article.catalogRow?.category || stored?.category || "",
+      publishable: article.publishable === true || article.publishable === false
+        ? article.publishable === true
+        : stored?.publishable === true,
+    };
+    if (index === -1) records.push(next);
+    else records[index] = next;
   };
 
   const applyCenterArticle = async (article) => {
@@ -3173,6 +3189,8 @@ import {
       }));
     }
     showCenterTheme(theme.values, theme.notes, centerThemeWritable(filesystem));
+    if (centerFolderContext) centerFolderContext.layout = theme.values.layout;
+    applyWriterPreviewLayout();
   };
   if (centerThemeSection) {
     centerThemeSection.addEventListener("input", paintCenterThemeSwatches);
@@ -3209,6 +3227,8 @@ import {
           return;
         }
         showCenterTheme(saved.theme, saved.notes, true);
+        if (folder === centerFolderContext) centerFolderContext.layout = saved.theme.layout;
+        applyWriterPreviewLayout();
         showToast(`Saved theme.json to the ${folder.folderName} folder.`);
       } catch {
         showToast("theme.json could not be saved.");
@@ -3235,6 +3255,14 @@ import {
       themeFilesystem: opened.filesystem || filesystem,
       folderName: folderName || "center",
       catalog: opened.catalog,
+      articles: opened.articles.map((article) => ({
+        id: article.id,
+        title: article.title || article.id,
+        path: article.catalogRow?.path || "",
+        category: article.catalogRow?.category || "",
+        publishable: article.publishable === true,
+      })),
+      layout: "stack",
     };
     await refreshCenterThemeForm(centerFolderContext.themeFilesystem);
     for (const button of articlesDialog.querySelectorAll("[data-center-download-check]")) {
@@ -4296,6 +4324,46 @@ import {
     });
   };
 
+  const relatedArticlesForPreview = () => {
+    const names = relatedArticleNames(centerFolderSessions.get(currentDocumentId)?.metadata?.related);
+    const records = centerFolderContext?.articles || [];
+    const items = [];
+    const seen = new Set();
+    for (const name of names) {
+      const match = records.find((row) => row.id !== currentDocumentId && (row.id === name || row.path === name));
+      const href = match?.path || "";
+      const title = match?.title || "";
+      if (!href || !title || seen.has(href)) continue;
+      seen.add(href);
+      items.push({ title, href });
+    }
+    return items;
+  };
+
+  const applyWriterPreviewLayout = () => {
+    if (!pageFrame) return;
+    const preview = centerFolderContext?.layout === "preview";
+    if (preview) pageFrame.dataset.layout = "preview";
+    else delete pageFrame.dataset.layout;
+    const related = pageFrame.querySelector("[data-related-articles]");
+    const figure = pageFrame.querySelector("[data-preview-figure]");
+    if (related) {
+      related.hidden = !preview;
+      const list = related.querySelector("[data-related-articles-list]");
+      if (list) {
+        list.replaceChildren(...relatedArticlesForPreview().map((item) => {
+          const row = document.createElement("li");
+          const link = document.createElement("a");
+          link.href = item.href;
+          link.textContent = item.title;
+          row.append(link);
+          return row;
+        }));
+      }
+    }
+    if (figure) figure.hidden = !preview;
+  };
+
   const showSurface = (surface, { preserveDrawer = false } = {}) => {
     currentSurface = surface === "preview" ? "preview" : "write";
     writerSurface.hidden = currentSurface !== "write";
@@ -4312,6 +4380,7 @@ import {
     updateWriterToolbar();
     updateHistoryButtons();
     updatePreviewStaleness();
+    applyWriterPreviewLayout();
   };
 
   const refreshPreview = () => {

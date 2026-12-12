@@ -2053,6 +2053,34 @@ textarea:focus-visible,
   margin: 0;
 }
 
+.related-articles {
+  margin-top: var(--space-6);
+}
+
+.related-articles h2 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-lg);
+}
+
+.related-articles ul {
+  margin: 0;
+}
+
+.preview-figure {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 8rem;
+  margin-top: var(--space-6);
+  padding: var(--space-4);
+  border: 1px dashed #867f70;
+  background: transparent;
+}
+
+.preview-figure figcaption {
+  margin: 0;
+}
+
 .page-frame.is-narrow .article-layout {
   grid-template-columns: 1fr;
   gap: var(--space-5);

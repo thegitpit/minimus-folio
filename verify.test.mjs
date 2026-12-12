@@ -4773,8 +4773,10 @@ test("Local workflow imports Markdown and images, publishes approved revisions, 
     assert.equal(queue.status, 0, queue.stderr);
     assert.match(JSON.parse(queue.stdout).inboxIssues[0].reason, /edited after import/u);
     const conflict = run(1);
-    assert.equal(conflict.intake.applied, false);
+    assert.equal(conflict.status, "blocked");
+    assert.equal(conflict.intake.applied, true);
     assert.match(conflict.intake.issues[0].reason, /edited after import/u);
+    assert.equal(conflict.intake.issues[0].file, "getting-started.md");
     assert.equal(await readFile(articlePath, "utf8"), editedText);
     assert.deepEqual(JSON.parse(await readFile(join(root, "folio-run-report.json"), "utf8")), conflict);
   });
@@ -6403,6 +6405,161 @@ test("A shared release fact updates every named article and intake does not copy
     assert.match(partial.stderr, /add-subscription/);
     assert.equal(await readFile(join(center, "articles", "save-and-export.json"), "utf8"), beforeSave);
     assert.equal(await readFile(join(center, "articles", "add-subscription.json"), "utf8"), beforeSubscription);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("One inbox conflict does not block the other files", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-inbox-conflict-"));
+  try {
+    const center = join(temporary, "center");
+    const inbox = join(temporary, "inbox");
+    const config = join(temporary, "folio-local.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(inbox);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site", pathPrefix: "/help" }));
+    const save = join(inbox, "save-and-export.md");
+    const subscription = join(inbox, "add-subscription.md");
+    await writeFile(save, "# Save and export\n\nSave the forecast file.\n");
+    await writeFile(subscription, "# Add subscription revenue\n\nAdd a subscription line.\n");
+    const call = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], { encoding: "utf8" });
+    const first = call("intake", config);
+    assert.equal(first.status, 0, first.stderr);
+    const savePath = join(center, "articles", "inbox-save-and-export.json");
+    const subscriptionPath = join(center, "articles", "inbox-add-subscription.json");
+    const imported = JSON.parse(await readFile(savePath, "utf8"));
+    imported.document.value.content.push(...centerParagraph("An edit made in the center.").content);
+    const conflicted = JSON.stringify(imported, null, 2) + "\n";
+    await writeFile(savePath, conflicted);
+    const catalogBefore = await readFile(join(center, "catalog.json"), "utf8");
+    const saveRow = JSON.parse(catalogBefore).articles.find((row) => row.id === "inbox-save-and-export");
+    await writeFile(save, "# Save and export\n\nSave the forecast file.\n\nA competing inbox edit.\n");
+    await writeFile(subscription, "# Add subscription revenue\n\nAdd a subscription line.\n\nName the billing period.\n");
+    await writeFile(join(inbox, "read-a-cell.md"), "# Read a cell\n\nShow the math for one cell.\n");
+    const second = call("intake", config);
+    assert.equal(second.status, 1, second.stdout);
+    const report = JSON.parse(second.stdout);
+    assert.equal(report.status, "blocked");
+    assert.equal(report.intake.applied, true);
+    assert.deepEqual(report.intake.issues, [{
+      file: "save-and-export.md",
+      reason: "The center article was edited after import. Reconcile the inbox file and the center article first.",
+    }]);
+    assert.deepEqual(report.intake.articles.map(({ file, status }) => ({ file, status })), [
+      { file: "add-subscription.md", status: "updated" },
+      { file: "read-a-cell.md", status: "added" },
+    ]);
+    assert.equal(await readFile(savePath, "utf8"), conflicted);
+    assert.equal(JSON.parse(await readFile(join(center, "catalog.json"), "utf8")).articles
+      .find((row) => row.id === "inbox-save-and-export").updated, saveRow.updated);
+    assert.match(await readFile(subscriptionPath, "utf8"), /Name the billing period/);
+    assert.match(await readFile(join(center, "articles", "inbox-read-a-cell.json"), "utf8"), /Show the math for one cell/);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("A facts-only release does not become a center article, and a refused follow-up leaves the named articles unchanged", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-facts-only-"));
+  try {
+    const center = join(temporary, "center");
+    const inbox = join(temporary, "inbox");
+    const config = join(temporary, "folio-local.json");
+    const source = join(temporary, "release-notes.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(inbox);
+    const article = (id, title, body) => `${JSON.stringify({
+      article: { local_document_id: id, title },
+      document: { value: { type: "doc", content: [paragraph(body)] } },
+      notes: { comments: [], activity: [] },
+      publishable: false,
+    }, null, 2)}\n`;
+    await writeFile(join(center, "articles", "save-and-export.json"), article(
+      "save-and-export", "Save and export", "Save the forecast file.",
+    ));
+    await writeFile(join(center, "articles", "add-subscription.json"), article(
+      "add-subscription", "Add subscription revenue", "Add a subscription line.",
+    ));
+    await writeFile(join(center, "articles", "read-a-cell.json"), article(
+      "read-a-cell", "Read a cell", "Show the math for one cell.",
+    ));
+    await writeFile(join(center, "catalog.json"), JSON.stringify({
+      version: 1,
+      articles: [
+        centerRow("save-and-export", "/help/files/save-and-export", "Files"),
+        centerRow("add-subscription", "/help/forecast/add-subscription-revenue", "Forecast"),
+        centerRow("read-a-cell", "/help/forecast/read-a-cell", "Forecast"),
+      ],
+    }, null, 2) + "\n");
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site", pathPrefix: "/help" }));
+    const call = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], { encoding: "utf8" });
+    const change = "Subscription revenue is recognized when the invoice is recorded.";
+    await writeFile(source, JSON.stringify({
+      version: "1.4.0",
+      summary: "A private facts-only release.",
+      changes: ["The revenue rule is stated once."],
+      facts: [{ id: "revenue-rule", change, articles: ["save-and-export", "add-subscription"] }],
+    }));
+    const created = call("generate-release", config, source);
+    assert.equal(created.status, 0, created.stderr);
+    const report = JSON.parse(created.stdout);
+    assert.equal(report.file, "folio-release-1.4.0.md");
+    assert.deepEqual(report.updates.map((item) => item.action), ["updated", "updated"]);
+    assert.match(await readFile(join(inbox, "folio-release-1.4.0.md"), "utf8"), /facts-only/u);
+    const beforeSave = await readFile(join(center, "articles", "save-and-export.json"), "utf8");
+    const beforeSubscription = await readFile(join(center, "articles", "add-subscription.json"), "utf8");
+    const beforeCell = await readFile(join(center, "articles", "read-a-cell.json"), "utf8");
+    assert.match(beforeSave, new RegExp(change));
+    assert.match(beforeSubscription, new RegExp(change));
+    const intake = call("intake", config);
+    assert.equal(intake.status, 0, intake.stderr);
+    assert.deepEqual(JSON.parse(intake.stdout).intake.articles, [{
+      file: "folio-release-1.4.0.md",
+      status: "skipped",
+      reason: "A facts-only release does not add this file as a center article.",
+    }]);
+    assert.equal(await readFile(join(center, "articles", "inbox-folio-release-1-4-0.json"), "utf8").catch((error) => error.code), "ENOENT");
+    assert.equal(JSON.parse(await readFile(join(center, "catalog.json"), "utf8")).articles
+      .some((row) => String(row.id).startsWith("release-") || String(row.id).startsWith("inbox-folio-release-")), false);
+
+    await writeFile(source, JSON.stringify({
+      version: "1.5.0",
+      summary: "A later private facts-only release.",
+      changes: ["The revenue rule changed again."],
+      facts: [{
+        id: "revenue-rule",
+        change: "Subscription revenue is recognized when cash arrives.",
+        articles: ["save-and-export", "read-a-cell"],
+      }],
+    }));
+    const partial = call("generate-release", config, source);
+    assert.equal(partial.status, 1);
+    assert.match(partial.stderr, /add-subscription/);
+    assert.match(await readFile(join(inbox, "folio-release-1.5.0.md"), "utf8"), /facts-only/u);
+    assert.equal(await readFile(join(center, "articles", "save-and-export.json"), "utf8"), beforeSave);
+    assert.equal(await readFile(join(center, "articles", "add-subscription.json"), "utf8"), beforeSubscription);
+    assert.equal(await readFile(join(center, "articles", "read-a-cell.json"), "utf8"), beforeCell);
+    const again = call("intake", config);
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(JSON.parse(again.stdout).intake.articles, [
+      {
+        file: "folio-release-1.4.0.md",
+        status: "skipped",
+        reason: "A facts-only release does not add this file as a center article.",
+      },
+      {
+        file: "folio-release-1.5.0.md",
+        status: "skipped",
+        reason: "A facts-only release does not add this file as a center article.",
+      },
+    ]);
+    assert.equal(await readFile(join(center, "articles", "inbox-folio-release-1-4-0.json"), "utf8").catch((error) => error.code), "ENOENT");
+    assert.equal(await readFile(join(center, "articles", "inbox-folio-release-1-5-0.json"), "utf8").catch((error) => error.code), "ENOENT");
+    assert.equal(await readFile(join(center, "articles", "save-and-export.json"), "utf8"), beforeSave);
+    assert.equal(await readFile(join(center, "articles", "add-subscription.json"), "utf8"), beforeSubscription);
+    assert.equal(await readFile(join(center, "articles", "read-a-cell.json"), "utf8"), beforeCell);
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

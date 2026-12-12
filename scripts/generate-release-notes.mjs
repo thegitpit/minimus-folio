@@ -9,9 +9,16 @@ import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
 import { replaceCenterInput } from "./publish-center.mjs";
 
 const VERSION = /^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/u;
-const RECEIPT = /^<!-- minimus-folio-release-notes\.v1 version=([0-9A-Za-z.+-]+) sha256=([a-f0-9]{64}) -->\n/u;
+const RECEIPT = /^<!-- minimus-folio-release-notes\.v1 version=([0-9A-Za-z.+-]+) sha256=([a-f0-9]{64})( facts-only)? -->\n/u;
 
-export const releaseNoteVersion = (text) => RECEIPT.exec(String(text ?? ""))?.[1] || "";
+const releaseReceipt = (text) => {
+  const match = RECEIPT.exec(String(text ?? ""));
+  if (!match) return null;
+  return { version: match[1], factsOnly: Boolean(match[3]) };
+};
+
+export const releaseNoteVersion = (text) => releaseReceipt(text)?.version || "";
+export const releaseNoteSkipsIntake = (text) => releaseReceipt(text)?.factsOnly === true;
 const digest = (text) => createHash("sha256").update(text).digest("hex");
 
 const plainText = (value, field) => {
@@ -360,7 +367,8 @@ export const generateReleaseNotes = async ({ inbox, center, pathPrefix = "/guide
   const { version, file, body } = releaseMarkdown(parsed);
   const plan = noticePlan(parsed, version);
   const path = join(inbox, file);
-  const contents = `<!-- minimus-folio-release-notes.v1 version=${version} sha256=${digest(body)} -->\n${body}`;
+  const factsOnly = plan.facts.length > 0 && plan.articles.length === 0;
+  const contents = `<!-- minimus-folio-release-notes.v1 version=${version} sha256=${digest(body)}${factsOnly ? " facts-only" : ""} -->\n${body}`;
   if (Buffer.byteLength(contents) > IMPORTED_DRAFT_MAX_BYTES) {
     throw new Error("The generated Markdown exceeds Folio's 2 MB import limit.");
   }

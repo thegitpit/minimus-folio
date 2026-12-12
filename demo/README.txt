@@ -109,7 +109,8 @@ unpublished draft, or name one fact that updates every article that shares it.
 A later release of that fact has to include each of those articles. Those
 drafts stay off the public site until someone marks them. Intake does not
 create a second center article from the generated Markdown when the release
-command already created the note.
+command already created the note. A facts-only release does not create that
+note, and intake does not add its generated Markdown as a center article.
 See the "Run the local publishing workflow" guide in the sample center or
 https://github.com/thegitpit/minimus-folio/blob/main/README.md#run-the-workflow-locally
 

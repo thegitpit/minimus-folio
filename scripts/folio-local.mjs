@@ -10,7 +10,7 @@ import { parseImportedMarkdown } from "../draft-portability.js";
 import { readConfluenceZip, readDocx, readOpenApi, readSavedArticleHtml, readTicketText, readZendeskBackup, splitChangelog } from "./inbox-sources.mjs";
 import { inspectWriterLocalImageFile, writerLocalImageAssetId } from "../local-image-drop.js";
 import { compileRevisionComparison } from "../revision-compare.js";
-import { generateReleaseNotes, releaseNoteVersion } from "./generate-release-notes.mjs";
+import { generateReleaseNotes, releaseNoteSkipsIntake, releaseNoteVersion } from "./generate-release-notes.mjs";
 import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
 import { watchLocalWorkflow } from "./watch-local.mjs";
 import {
@@ -401,9 +401,14 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
   for (const file of names) {
     try {
       const bytes = await readFile(join(inbox, file));
-      const releaseVersion = releaseNoteVersion(bytes.toString("utf8"));
-      if (releaseVersion && catalogOwnsReleaseNote(catalog, releaseVersion)) {
-        articles.push({ file, status: "skipped", reason: "The release command already created this note." });
+      const text = bytes.toString("utf8");
+      const releaseVersion = releaseNoteVersion(text);
+      const factsOnly = releaseNoteSkipsIntake(text);
+      if (releaseVersion && (factsOnly || catalogOwnsReleaseNote(catalog, releaseVersion))) {
+        const reason = !factsOnly
+          ? "The release command already created this note."
+          : "A facts-only release does not add this file as a center article.";
+        articles.push({ file, status: "skipped", reason });
         continue;
       }
       units.push(...(await expandInboxFile(file, bytes, inbox, sourcePaths, pathPrefix)).map((item) => ({ file, bytes, ...item })));
@@ -487,8 +492,8 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
     }
   }
 
-  if (check || issues.length) return { applied: false, articles, issues };
-  if (!planned.length) return { applied: true, articles, issues };
+  if (check) return { applied: false, articles, issues };
+  if (!planned.length) return { applied: issues.length === 0, articles, issues };
   for (const name of ["articles", "images"]) {
     const folder = join(center, name);
     await mkdir(folder, { recursive: true });
@@ -608,7 +613,7 @@ const runConfiguredWorkflow = async (config, { intakeOnly = false, onInputWrite 
       const assessment = await decidePatternReference(config, reference);
       report.patternReference = assessment;
       if (assessment.decision === "would-approve" && config.patternReference === "approve"
-          && report.intake.applied && !intakeOnly) {
+          && report.intake.applied && !report.intake.issues.length && !intakeOnly) {
         await approveLockedCenterArticle({
           root: config.center, id: assessment.id, expectedRevision: assessment.revision, onInputWrite,
           policy: { rule: assessment.rule, sourceFingerprint: assessment.sourceFingerprint },
@@ -616,11 +621,12 @@ const runConfiguredWorkflow = async (config, { intakeOnly = false, onInputWrite 
         assessment.decision = "approved";
       }
     }
+    const intakeBlocked = !report.intake.applied || report.intake.issues.length > 0;
     if (!intakeOnly) {
       const verifyStaged = config.verifySite ? (await import("./verify-staged-site.mjs")).verifyStagedSite : undefined;
-      report.publish = await publishCenter({ ...config, check: !report.intake.applied, verifyStaged });
+      report.publish = await publishCenter({ ...config, check: intakeBlocked, verifyStaged });
     }
-    if (!report.intake.applied || report.publish?.blockers.length) report.status = "blocked";
+    if (intakeBlocked || report.publish?.blockers.length) report.status = "blocked";
   } catch (error) {
     report.status = "failed";
     report.error = error.message;

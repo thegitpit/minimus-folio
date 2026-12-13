@@ -91,6 +91,7 @@ import {
   saveCenterTheme,
 } from "./center-folder.js";
 import { previewFigureContent, previewFigureSlot } from "./scripts/screenshot-slot.js";
+import { articleForReviewQueue, centerReviewQueue } from "./scripts/publication-revision.js";
 import {
   createCustomDraftEntry,
   deleteCustomDraftEntry,
@@ -3264,7 +3265,62 @@ import {
         ...(step ? { step } : { field }),
       })),
       screenshotUrls,
+      verifiedScreenshotHashes: figures.filter((figure) => figure.bytes).map((figure) => figure.hash),
     };
+  };
+
+  let reviewQueueToken = 0;
+
+  const renderCenterReviewQueue = (rows) => {
+    const section = reviewDialog?.querySelector("[data-review-queue]");
+    if (!section) return;
+    const folder = centerFolderContext;
+    section.hidden = !folder;
+    const list = section.querySelector("[data-review-queue-list]");
+    const note = section.querySelector("[data-review-queue-note]");
+    if (!list) return;
+    list.replaceChildren();
+    if (!folder) return;
+    if (!rows.length) {
+      if (note) note.textContent = "Every publishable article in this folder is approved.";
+      return;
+    }
+    if (note) note.textContent = "Publishable articles whose approval is missing or stale. Publish keeps the previous page.";
+    for (const row of rows) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.reviewQueueArticle = row.id;
+      const status = row.status === "missing" ? "Not approved" : "Approval is stale";
+      const copy = document.createElement("span");
+      const title = document.createElement("strong");
+      title.textContent = row.title || row.id;
+      const detail = document.createElement("small");
+      detail.textContent = row.reason ? `${status} · ${row.reason}` : status;
+      copy.append(title, detail);
+      button.append(copy);
+      button.addEventListener("click", () => {
+        if (reviewDialog.open) reviewDialog.close();
+        void acceptPendingCenterArticle(row.id);
+      });
+      list.append(button);
+    }
+  };
+
+  const refreshCenterReviewQueue = async () => {
+    const token = ++reviewQueueToken;
+    const folder = centerFolderContext;
+    if (!folder?.queueArticles) {
+      renderCenterReviewQueue([]);
+      return;
+    }
+    const rows = await centerReviewQueue({
+      articles: folder.queueArticles,
+      slots: folder.queueSlots,
+      verifiedHashes: folder.queueVerified,
+    });
+    if (token !== reviewQueueToken || folder !== centerFolderContext) return;
+    folder.reviewQueue = rows;
+    renderCenterReviewQueue(rows);
   };
 
   const presentCenterFolder = async ({ filesystem, files, folderName }) => {
@@ -3295,6 +3351,9 @@ import {
       })),
       layout: "stack",
       ...figures,
+      queueArticles: opened.articles.map(articleForReviewQueue),
+      queueSlots: figures.screenshotSlots,
+      queueVerified: figures.verifiedScreenshotHashes,
     };
     for (let index = assets.length - 1; index >= 0; index -= 1) {
       if (assets[index].centerImage) assets.splice(index, 1);
@@ -3335,6 +3394,7 @@ import {
     if (opened.articles.length === 1) await acceptPendingCenterArticle(opened.articles[0].id);
     else if (opened.articles.length > 1) showToast("Choose a center article.");
     else showToast(skipMessage || "The center folder has no article to open.");
+    await refreshCenterReviewQueue();
   };
 
   const openCenterFolderFromEditor = async () => {
@@ -3575,6 +3635,19 @@ import {
             catalogRow: result.catalogRow,
             metadata: result.metadata,
           });
+          const stored = folder.queueArticles?.find((article) => article.id === input.id);
+          if (stored) {
+            stored.document = input.document;
+            stored.title = input.title || stored.title;
+            stored.publishable = input.publishable === true;
+            stored.related = result.metadata?.related ?? stored.related;
+            stored.approvedRevision = result.metadata?.approved_revision ?? stored.approvedRevision;
+            stored.inboxFile = result.metadata?.inbox_source?.file || stored.inboxFile;
+            stored.releaseNotice = result.metadata?.release_notice ?? stored.releaseNotice;
+            stored.profile = result.metadata?.profile ?? stored.profile;
+            stored.confidence = result.metadata?.confidence ?? stored.confidence;
+          }
+          await refreshCenterReviewQueue();
         }
         showToast(`Saved ${input.title || input.id} to the ${folder.folderName} folder.`);
         return;

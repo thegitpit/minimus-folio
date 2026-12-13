@@ -3,6 +3,7 @@ import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, r
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { canonicalJSONString, contentFingerprint } from "./canonical-json.js";
+import { publicationCanonicalJSON, publicationContent, relatedNames } from "./publication-revision.js";
 import {
   parseScreenshotSlots,
   PREVIEW_FIGURE_ALT,
@@ -94,25 +95,6 @@ const articleLead = (document) => {
 const normalizeCatalogPath = (value) => {
   const path = String(value ?? "").trim().replace(/\/+$/u, "");
   return CATALOG_PATH.test(path) ? path : "";
-};
-
-// Same shape intake stores from a Markdown `related` list: a catalog path, a
-// center id, or another token that publish reports as a missing target.
-const relatedNames = (value) => {
-  const list = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
-  const seen = new Set();
-  const names = [];
-  for (const entry of list) {
-    let text = String(entry ?? "").trim();
-    if (text.length >= 2 && ((text.startsWith("\"") && text.endsWith("\"")) || (text.startsWith("'") && text.endsWith("'")))) {
-      text = text.slice(1, -1).trim();
-    }
-    text = text.replace(/[?#].*$/u, "").replace(/\/+$/u, "").trim();
-    if (!text || text.length > 240 || /[\u0000-\u001f\u007f]/u.test(text) || seen.has(text)) continue;
-    seen.add(text);
-    names.push(text);
-  }
-  return names;
 };
 
 const fileForCatalogPath = (catalogPath) => {
@@ -938,15 +920,7 @@ ${main}
 
 const fileHash = (contents) => createHash("sha256").update(contents).digest("hex");
 
-const publicationContent = ({ id, path, title, category, document, related, screenshots }) => {
-  const content = { id, path, title, category, document };
-  const names = relatedNames(related);
-  if (names.length) content.related = names;
-  if (Array.isArray(screenshots) && screenshots.length) content.screenshots = screenshots;
-  return content;
-};
-
-export const publicationRevision = (article) => fileHash(canonicalJSONString(publicationContent(article)));
+export const publicationRevision = (article) => fileHash(publicationCanonicalJSON(article));
 
 export const readCenterRevisions = async (center) => {
   const root = await realpath(center);

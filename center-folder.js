@@ -578,6 +578,76 @@ export const loadCenterScreenshotFigures = async (filesystem) => {
   return figures;
 };
 
+const articleImageAlts = (document) => {
+  const alts = new Map();
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "assetBlock") {
+      const hash = String(node.attrs?.contentHash || "");
+      const alt = String(node.attrs?.alt || "").replace(/\s+/gu, " ").trim();
+      if (/^[a-f0-9]{64}$/u.test(hash) && alt && !alts.has(hash)) alts.set(hash, alt);
+    }
+    for (const child of node.content || []) visit(child);
+  };
+  visit(document);
+  return alts;
+};
+
+// Images already stored under images/, with alt text taken from an article that uses the hash.
+export const readCenterGalleryImages = async (filesystem, articles = []) => {
+  const alts = new Map();
+  for (const article of articles || []) {
+    for (const [hash, alt] of articleImageAlts(article?.document)) alts.set(hash, alts.get(hash) || alt);
+  }
+  const slots = await readScreenshotSlots(filesystem);
+  for (const slot of slots) {
+    if (slot.hash && slot.alt && !alts.has(slot.hash)) alts.set(slot.hash, slot.alt);
+  }
+  const hashes = await listCenterImageHashes(filesystem);
+  const images = [];
+  for (const hash of hashes) {
+    let bytes = null;
+    try {
+      bytes = await filesystem.readFile(imagePath(hash));
+    } catch {
+      bytes = null;
+    }
+    const view = bytes ? asBytes(bytes) : null;
+    if (!view?.byteLength || await sha256(view) !== hash) continue;
+    images.push({
+      hash,
+      alt: alts.get(hash) || "",
+      contentType: sniffContentType(view),
+      bytes: view,
+    });
+  }
+  return images;
+};
+
+// Writes one chosen image into images/ by hash. It does not change an article or its approval.
+export const saveCenterGalleryImage = async ({ filesystem, bytes } = {}) => {
+  if (!screenshotSlotWritable(filesystem)) {
+    return { ok: false, wrote: false, error: "This center folder is read-only. The image stays in this browser." };
+  }
+  const view = asBytes(bytes);
+  if (!view.byteLength) return { ok: false, wrote: false, error: "Image bytes are empty." };
+  const hash = await sha256(view);
+  const path = imagePath(hash);
+  try {
+    const existing = await filesystem.readFile(path);
+    if (existing && asBytes(existing).byteLength) {
+      if (await sha256(existing) !== hash) {
+        return { ok: false, wrote: false, error: "Existing image fails its content hash." };
+      }
+      return { ok: true, wrote: false, hash };
+    }
+    await filesystem.writeFile(path, view);
+  } catch {
+    return { ok: false, wrote: false, error: "The image could not be saved in the center folder." };
+  }
+  return { ok: true, wrote: true, hash };
+};
+
 const catalogArticles = (catalog) => (Array.isArray(catalog?.articles) ? catalog.articles : []);
 
 const replaceCatalogRow = (catalog, id, row) => {
@@ -685,6 +755,7 @@ export const openCenterFolder = async ({ filesystem, files, browserCopies = {}, 
     filesystem: port,
     catalog: catalogFile.catalog,
     articles: loaded,
+    galleryImages: await readCenterGalleryImages(port, loaded),
     skipped: skippedRows,
   };
 };

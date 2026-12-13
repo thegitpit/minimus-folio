@@ -83,6 +83,7 @@ import {
   listCenterImageHashes,
   loadCenterScreenshotFigures,
   openCenterFolder,
+  saveCenterGalleryImage,
   prepareCenterFolderDownload,
   readCenterTheme,
   resolveCenterOpen,
@@ -3295,6 +3296,30 @@ import {
       layout: "stack",
       ...figures,
     };
+    for (let index = assets.length - 1; index >= 0; index -= 1) {
+      if (assets[index].centerImage) assets.splice(index, 1);
+    }
+    for (const image of opened.galleryImages || []) {
+      const objectUrl = objectUrlForLocalImageBytes(image.hash, image.bytes, image.contentType);
+      const extension = image.contentType === "image/jpeg" ? "jpg"
+        : image.contentType === "image/gif" ? "gif"
+          : image.contentType === "image/webp" ? "webp"
+            : "png";
+      rememberLocalAsset({
+        ...writerLocalImageAssetFromStage({
+          contentHash: image.hash,
+          filename: `center.${extension}`,
+          contentType: image.contentType,
+          byteLength: image.bytes.byteLength,
+          mediaKind: image.contentType === "image/gif" ? "gif" : "image",
+          objectUrl,
+        }),
+        alt: image.alt,
+        title: image.alt || "Center image",
+        centerImage: true,
+        tags: ["center-folder"],
+      });
+    }
     await refreshCenterThemeForm(centerFolderContext.themeFilesystem);
     for (const button of articlesDialog.querySelectorAll("[data-center-download-check]")) {
       button.hidden = Boolean(filesystem);
@@ -3664,6 +3689,11 @@ import {
         byteLength: inspection.byteLength,
         bytes,
       });
+      const folder = centerFolderContext;
+      const saved = folder?.filesystem
+        ? await saveCenterGalleryImage({ filesystem: folder.filesystem, bytes })
+        : null;
+      if (saved && !saved.ok) showToast(saved.error);
       const objectUrl = objectUrlForLocalImageBytes(contentHash, bytes, inspection.contentType);
       const asset = writerLocalImageAssetFromStage({
         contentHash,
@@ -3673,6 +3703,7 @@ import {
         mediaKind: inspection.mediaKind,
         objectUrl,
       });
+      if (saved?.ok) asset.centerImage = true;
       rememberLocalAsset(asset);
       return { asset, gifOverThreshold: inspection.gifOverThreshold };
     } catch {
@@ -3685,7 +3716,9 @@ import {
     openDrawer("Image", "Alt text", "image-alt", { initialFocus: "[data-new-figure-alt]" });
     const note = document.createElement("p");
     note.className = "drawer-note";
-    note.textContent = "Describe what this image communicates. This alt text belongs to the new figure and stays in this browser.";
+    note.textContent = asset.centerImage
+      ? "Describe what this image communicates. The file is stored in the center folder by its hash. This alt text stays on the article."
+      : "Describe what this image communicates. This alt text belongs to the new figure and stays in this browser.";
     const form = document.createElement("div");
     form.className = "focused-form";
     const label = document.createElement("label");

@@ -234,8 +234,13 @@ export const createAssetUI = ({
     sourceTopline.className = "asset-source-status__topline";
     const sourceTitle = el("strong", "Minimus Folio Help Center");
     const sourceMode = el("span", "Local", "asset-source-status__mode");
-    const sourceDetail = el("p", "These images ship with the guides.");
-    const sourceFallback = el("small", "You can also drop an image into your draft. It stays in this browser.");
+    const centerImages = assets.filter((asset) => asset.centerImage);
+    const sourceDetail = el("p", centerImages.length
+      ? "The center folder’s images are listed here, with the alt text stored on an article."
+      : "These images ship with the guides.");
+    const sourceFallback = el("small", centerImages.length
+      ? "A file you choose is written into the folder by its hash. Alt text stays on the article."
+      : "You can also drop an image into your draft. It stays in this browser.");
     sourceTopline.append(sourceTitle, sourceMode);
     sourceStatus.append(sourceTopline, sourceDetail, sourceFallback);
     const sourceLine = el("p", `${assetCatalog.mode === "read-receipt" ? "Source catalog" : "Guide images"} · ${formatAssetCaptureDate(assetCatalog.capturedAt)}`, "asset-source-line");
@@ -324,9 +329,11 @@ export const createAssetUI = ({
           ? " from the related set"
           : "";
       const tagSuffix = selectedTag ? ` tagged ${humanizeAssetTag(selectedTag)}` : "";
-      const stagedCount = matches.filter((asset) => asset.localStaged).length;
+      const stagedCount = matches.filter((asset) => asset.localStaged && !asset.centerImage).length;
+      const centerCount = matches.filter((asset) => asset.centerImage).length;
       const catalogLabel = assetCatalog.mode === "read-receipt" ? "from the source catalog" : "guide images";
-      resultSummary.textContent = `${matches.length} of ${assets.length} images · ${matches.length - stagedCount} ${catalogLabel} · ${stagedCount} only in this browser${scopeSuffix}${tagSuffix}`;
+      const centerSuffix = centerCount ? ` · ${centerCount} from the center folder` : "";
+      resultSummary.textContent = `${matches.length} of ${assets.length} images · ${matches.length - stagedCount - centerCount} ${catalogLabel}${centerSuffix} · ${stagedCount} only in this browser${scopeSuffix}${tagSuffix}`;
       const cards = matches.map((asset) => {
         const card = document.createElement("article");
         card.className = "asset-card";
@@ -351,6 +358,7 @@ export const createAssetUI = ({
         topLine.append(el("strong", humanizeAssetName(asset)), el("span", assetFormatLabel(asset.contentType), "asset-format"));
         const dimensions = el("span", `${formatAssetDimensions(asset)} · ${formatBytes(asset.bytes)}`, "asset-card__meta");
         const detail = el("span", asset.alt ? `Alt: ${asset.alt}` : "Alt text missing · review will be blocked", asset.alt ? "asset-alt" : "asset-alt asset-alt--missing");
+        if (asset.centerImage) detail.dataset.centerImage = asset.contentHash || asset.id;
         copy.append(topLine, dimensions, detail);
         if (assetNameCounts.get(humanizeAssetName(asset).trim().toLocaleLowerCase()) > 1) {
           const identity = el("span", `Asset ID: ${asset.id} · Last updated: ${Number.isFinite(Date.parse(asset.updatedAt)) ? formatAssetCaptureDate(asset.updatedAt) : "unavailable"}`, "asset-card__meta");

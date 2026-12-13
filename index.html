@@ -636,6 +636,11 @@
           <button class="icon-button" value="cancel" aria-label="Close">×</button>
         </header>
         <p class="review-dialog__save"><span data-review-save-state>Not saved</span><time data-last-saved hidden></time></p>
+        <section class="review-dialog__group" data-review-queue hidden aria-labelledby="review-queue-title">
+          <h3 id="review-queue-title">Center folder</h3>
+          <p class="review-dialog__group-note" data-review-queue-note>Publishable articles whose approval is missing or stale. Publish keeps the previous page.</p>
+          <div class="review-dialog__paths" data-review-queue-list></div>
+        </section>
         <section class="review-dialog__group" aria-labelledby="review-check-title">
           <h3 id="review-check-title">Check this draft</h3>
           <p class="review-dialog__group-note">Inspect this draft in the Writer; nothing is uploaded.</p>

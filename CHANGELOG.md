@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When a center folder is open, Review lists each publishable article whose approval is missing or stale. The row names the inbox file, the release, or Screenshot when the picture is what changed. Choosing the row opens that article. Publish keeps the previous page until that revision is approved.
 - When a center folder is open, the image gallery lists the images in that folder, with the alt text stored on an article. A file you choose is written into `images/` by its hash. The article’s approved revision stays as it was.
 - `capture-screenshot.mjs` opens one local page in Chromium and writes a PNG into a screenshot slot. The recipe names the article, the step or screenshot field, the alt text, and a page on this machine. The approved revision stays as it was. The editor does not gain a capture button.
 - A screenshot slot in `images/slots.json` names the article and the step or screenshot field, the alt text, and an image hash under `images/`. The preview figure shows that image. A missing image stays an empty figure labeled Screenshot. New or changed image bytes do not approve the revision.

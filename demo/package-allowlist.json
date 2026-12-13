@@ -17,6 +17,7 @@
     "brand-tokens.css",
     "canonical-json.js",
     "index.html",
+    "publication-revision.js",
     "publish-center.mjs",
     "robots.txt",
     "routes.mjs",

@@ -72,6 +72,8 @@ import {
   saveCenterTheme,
   saveScreenshotSlot,
 } from "./center-folder.js";
+import { publicationRevision } from "./scripts/publish-center.mjs";
+import { centerReviewQueue, publicationCanonicalJSON, sha256Hex } from "./scripts/publication-revision.js";
 import * as centerFolderApi from "./center-folder.js";
 import { patternDefinition, validateMacroDefinition } from "./section-editor/pattern-definitions.js";
 import {
@@ -4582,6 +4584,72 @@ test("Center gallery lists folder images with article alt text and writes a chos
   });
 });
 
+test("Center review queue lists a missing approval and a stale screenshot", async () => {
+  const document = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Send a reset link." }] }],
+  };
+  const picture = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  const words = {
+    id: "billing-help",
+    path: "/help/billing",
+    title: "Billing",
+    category: "Account",
+    document,
+  };
+  const canonical = publicationCanonicalJSON(words);
+  assert.equal(await sha256Hex(canonical), createHash("sha256").update(canonical).digest("hex"));
+  assert.equal(publicationRevision(words), createHash("sha256").update(canonical).digest("hex"));
+  const approved = publicationRevision(words);
+  await withCenterFixture(async (root) => {
+    const filesystem = createNodeCenterFilesystem(root);
+    const missing = JSON.parse(centerReviewJSON({
+      id: "reset-password",
+      title: "Reset your password",
+      document,
+    }));
+    missing.publishable = true;
+    missing.inbox_source = { file: "reset.md" };
+    const stale = JSON.parse(centerReviewJSON({
+      id: "billing-help",
+      title: "Billing",
+      document,
+    }));
+    stale.publishable = true;
+    stale.approved_revision = approved;
+    const quiet = JSON.parse(centerReviewJSON({
+      id: "draft-note",
+      title: "Draft note",
+      document,
+    }));
+    await writeFile(join(root, "articles", "reset-password.json"), `${JSON.stringify(missing, null, 2)}\n`);
+    await writeFile(join(root, "articles", "billing-help.json"), `${JSON.stringify(stale, null, 2)}\n`);
+    await writeFile(join(root, "articles", "draft-note.json"), `${JSON.stringify(quiet, null, 2)}\n`);
+    await writeFile(join(root, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset"),
+      centerRow("billing-help", "/help/billing"),
+      centerRow("draft-note", "/help/draft"),
+    ]));
+    await writeFile(join(root, "images", picture), ONE_PIXEL_PNG);
+    await writeFile(join(root, "images", "slots.json"), `${JSON.stringify({
+      version: 1,
+      slots: [{ alt: "Password reset form", article: "billing-help", field: "screenshot", hash: picture }],
+    }, null, 2)}\n`);
+    const opened = await openCenterFolder({ filesystem, imageStore: emptyImageStore });
+    assert.equal(opened.ok, true);
+    const rows = await centerReviewQueue({
+      articles: opened.articles,
+      slots: await readScreenshotSlots(filesystem),
+      verifiedHashes: (await readCenterGalleryImages(filesystem, opened.articles)).map((image) => image.hash),
+    });
+    assert.deepEqual(rows.map((row) => row.id), ["reset-password", "billing-help"]);
+    assert.equal(rows[0].status, "missing");
+    assert.equal(rows[0].reason, "reset.md");
+    assert.equal(rows[1].status, "stale");
+    assert.equal(rows[1].reason, "Screenshot");
+  });
+});
+
 test("Browser image gallery lists a center-folder image and its article alt text", async (t) => {
   const server = createDemoServer(root);
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -4642,6 +4710,93 @@ test("Browser image gallery lists a center-folder image and its article alt text
   await expect(card).toHaveText("Alt: Password reset form");
   await expect(page.locator("[data-asset-source-status]")).toContainText("center folder");
   assert.deepEqual(errors, []);
+});
+
+test("Browser review queue lists a missing approval and a stale screenshot", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => closeListeningServer(server));
+  const browser = await chromium.launch({ timeout: 15000 });
+  t.after(() => closeBrowser(browser));
+  const document = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Send a reset link." }] }],
+  };
+  const picture = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  const approved = publicationRevision({
+    id: "billing-help",
+    path: "/help/billing",
+    title: "Billing",
+    category: "Account",
+    document,
+  });
+  const missing = JSON.parse(centerReviewJSON({
+    id: "reset-password",
+    title: "Reset your password",
+    document,
+  }));
+  missing.publishable = true;
+  missing.inbox_source = { file: "reset.md" };
+  const stale = JSON.parse(centerReviewJSON({
+    id: "billing-help",
+    title: "Billing",
+    document,
+  }));
+  stale.publishable = true;
+  stale.approved_revision = approved;
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.addInitScript(() => {
+    window.showDirectoryPicker = async () => {
+      const storage = await navigator.storage.getDirectory();
+      return storage.getDirectoryHandle("Queue center");
+    };
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await page.evaluate(async ({ catalog, missingReview, staleReview, slots, picture, png }) => {
+    const storage = await navigator.storage.getDirectory();
+    const folder = await storage.getDirectoryHandle("Queue center", { create: true });
+    const articles = await folder.getDirectoryHandle("articles", { create: true });
+    const images = await folder.getDirectoryHandle("images", { create: true });
+    const write = async (directory, name, data) => {
+      const handle = await directory.getFileHandle(name, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(data);
+      await writable.close();
+    };
+    await write(folder, "catalog.json", catalog);
+    await write(articles, "reset-password.json", missingReview);
+    await write(articles, "billing-help.json", staleReview);
+    await write(images, "slots.json", slots);
+    await write(images, picture, Uint8Array.from(png));
+  }, {
+    catalog: centerCatalogJSON([
+      centerRow("reset-password", "/help/reset"),
+      centerRow("billing-help", "/help/billing"),
+    ]),
+    missingReview: `${JSON.stringify(missing, null, 2)}\n`,
+    staleReview: `${JSON.stringify(stale, null, 2)}\n`,
+    slots: `${JSON.stringify({
+      version: 1,
+      slots: [{ alt: "Password reset form", article: "billing-help", field: "screenshot", hash: picture }],
+    }, null, 2)}\n`,
+    picture,
+    png: [...ONE_PIXEL_PNG],
+  });
+  await page.locator('[data-action="articles"]:visible').click();
+  await page.getByRole("button", { name: "Open center folder", exact: true }).click();
+  await page.locator("[data-articles-dialog]").getByRole("button", { name: "Close", exact: true }).click();
+  await page.locator('[data-surface="review"]').click();
+  const missingRow = page.locator('[data-review-queue-article="reset-password"]');
+  const staleRow = page.locator('[data-review-queue-article="billing-help"]');
+  await expect(missingRow).toContainText("Not approved");
+  await expect(missingRow).toContainText("reset.md");
+  await expect(staleRow).toContainText("Approval is stale");
+  await expect(staleRow).toContainText("Screenshot");
+  await staleRow.click();
+  await expect(page.locator("[data-writer-title]")).toHaveText("Billing");
 });
 
 test("A local screenshot command fills one slot and does not approve the revision", async () => {

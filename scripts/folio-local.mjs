@@ -452,6 +452,10 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
         bytes.toString("utf8"), document, Array.from(images.keys()), nextCategory, path,
         prepared.profile || "", prepared.job || "",
       ]));
+      if (previous?.dismissed?.inbox?.[file] === input) {
+        articles.push({ file, id, status: "dismissed", reason: "This inbox file was marked not relevant." });
+        continue;
+      }
       if (receipt?.input === input) {
         const recovered = !row || Date.parse(receipt.updated) > Date.parse(row.updated || 0);
         articles.push({

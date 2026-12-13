@@ -7,6 +7,7 @@ import { compileCenterReview } from "../center-folder.js";
 import { compileArticleMarkdown, IMPORTED_DRAFT_MAX_BYTES } from "../draft-portability.js";
 import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
 import { replaceCenterInput } from "./publish-center.mjs";
+import { releaseChangeDismissed } from "./publication-revision.js";
 
 const VERSION = /^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/u;
 const RECEIPT = /^<!-- minimus-folio-release-notes\.v1 version=([0-9A-Za-z.+-]+) sha256=([a-f0-9]{64})( facts-only)? -->\n/u;
@@ -280,6 +281,14 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
     const factMatches = !item.fact
       || (recordedFact?.version === version && JSON.stringify(recordedFact.articles) === JSON.stringify(item.fact.articles));
     const noted = item.fact ? { fact: item.fact.id } : {};
+    if (releaseChangeDismissed(current.value?.dismissed, {
+      version,
+      factId: item.fact?.id,
+      changeDigest: digest(item.change),
+    })) {
+      updates.push({ id: row.id, action: "dismissed", ...noted });
+      continue;
+    }
     if (present === item.change && factMatches) {
       updates.push({ id: row.id, action: "unchanged", ...noted });
       continue;

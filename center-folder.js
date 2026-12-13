@@ -379,7 +379,7 @@ const readCatalogFile = async (filesystem) => catalogFromBytes(await filesystem.
 const skipped = (id, reason, path = "") => ({ id: String(id || ""), path: String(path || ""), reason });
 
 const centerReviewMetadata = (raw) => Object.fromEntries(
-  ["approved_revision", "approval_policy", "inbox_source", "profile", "confidence", "release_notice", "related"].filter((key) => raw && Object.hasOwn(raw, key)).map((key) => [key, raw[key]]),
+  ["approved_revision", "approval_policy", "inbox_source", "profile", "confidence", "release_notice", "related", "dismissed"].filter((key) => raw && Object.hasOwn(raw, key)).map((key) => [key, raw[key]]),
 );
 
 const reviewMetadataFromBytes = (bytes) => {
@@ -915,6 +915,23 @@ const writeCenterArticle = async ({
     catalogRowHash: await hashCatalogRow(writtenRow),
     catalogRow: writtenRow,
   };
+};
+
+export const saveCenterDismissal = async ({ filesystem, id, dismissed } = {}) => {
+  if (!filesystem || filesystem.kind === "picked-files" || typeof filesystem.writeFile !== "function") {
+    return { ok: false, error: "This center folder is read-only. The dismissal was not written." };
+  }
+  if (!id) return { ok: false, error: "Name the center article to dismiss." };
+  return withCenterWriteLock(filesystem, async () => {
+    const review = await readReviewFile(filesystem, id);
+    if (!review.ok || !review.raw) return { ok: false, error: "The center article could not be read." };
+    const raw = review.raw;
+    if (dismissed && typeof dismissed === "object" && Object.keys(dismissed).length) raw.dismissed = dismissed;
+    else delete raw.dismissed;
+    const bytes = textEncoder.encode(`${JSON.stringify(raw, null, 2)}\n`);
+    await replaceCenterFile(filesystem, articlePath(id), reviewTempPath(id), bytes);
+    return { ok: true, reviewHash: await sha256(bytes), metadata: centerReviewMetadata(raw) };
+  });
 };
 
 export const saveCenterArticle = async (input = {}) => {

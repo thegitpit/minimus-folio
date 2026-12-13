@@ -4516,6 +4516,39 @@ textarea:focus-visible,
   gap: var(--space-2);
 }
 
+.review-queue-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: stretch;
+}
+
+.review-queue-row > button:first-child {
+  display: flex;
+  width: 100%;
+  min-height: 62px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  padding: var(--space-3);
+  text-align: left;
+  font: inherit;
+}
+
+.review-queue-row > button:first-child > span {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.review-queue-row small {
+  color: var(--muted);
+}
+
 .review-dialog__group + .review-dialog__group {
   margin-top: var(--space-5);
 }

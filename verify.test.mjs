@@ -68,11 +68,14 @@ import {
   readCenterGalleryImages,
   readScreenshotSlots,
   saveCenterArticle,
+  saveCenterDismissal,
   saveCenterGalleryImage,
   saveCenterTheme,
   saveScreenshotSlot,
 } from "./center-folder.js";
 import { publicationRevision } from "./scripts/publish-center.mjs";
+import { importMarkdownInbox } from "./scripts/folio-local.mjs";
+import { generateReleaseNotes } from "./scripts/generate-release-notes.mjs";
 import { centerReviewQueue, publicationCanonicalJSON, sha256Hex } from "./scripts/publication-revision.js";
 import * as centerFolderApi from "./center-folder.js";
 import { patternDefinition, validateMacroDefinition } from "./section-editor/pattern-definitions.js";
@@ -4650,6 +4653,96 @@ test("Center review queue lists a missing approval and a stale screenshot", asyn
   });
 });
 
+test("A dismissed inbox file stays out until its contents change, and a dismissed release update is not written again", async () => {
+  await withPublishDirs(async (center, out) => {
+    const inbox = join(center, "inbox");
+    await mkdir(inbox);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    const sourceFile = join(inbox, "reset.md");
+    await writeFile(sourceFile, "# Reset your password\n\nSend a reset link.\n");
+    const added = await importMarkdownInbox({ center, inbox, category: "Account", pathPrefix: "/help" });
+    assert.equal(added.issues.length, 0, JSON.stringify(added.issues));
+    assert.equal(added.articles[0].status, "added");
+    const id = added.articles[0].id;
+    const articlePath = join(center, "articles", `${id}.json`);
+    const saved = JSON.parse(await readFile(articlePath, "utf8"));
+    const filesystem = createNodeCenterFilesystem(center);
+    const dismissed = await saveCenterDismissal({
+      filesystem,
+      id,
+      dismissed: { inbox: { "reset.md": saved.inbox_source.input } },
+    });
+    assert.equal(dismissed.ok, true);
+    assert.equal(publicationRevision({
+      id,
+      path: "/help/reset",
+      title: saved.article.title,
+      category: "Account",
+      document: saved.document.value,
+    }), publicationRevision({
+      id,
+      path: "/help/reset",
+      title: saved.article.title,
+      category: "Account",
+      document: JSON.parse(await readFile(articlePath, "utf8")).document.value,
+    }));
+    const skipped = await importMarkdownInbox({ center, inbox, category: "Account", pathPrefix: "/help" });
+    assert.equal(skipped.articles[0].status, "dismissed");
+    await writeFile(sourceFile, "# Reset your password\n\nSend a new link.\n");
+    const changed = await importMarkdownInbox({ center, inbox, category: "Account", pathPrefix: "/help" });
+    assert.equal(changed.articles[0].status, "updated");
+
+    const releaseArticle = "billing-help";
+    const document = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Read the invoice." }] }] };
+    const review = JSON.parse(centerReviewJSON({ id: releaseArticle, title: "Billing", document }));
+    review.publishable = true;
+    await writeFile(join(center, "articles", `${releaseArticle}.json`), `${JSON.stringify(review, null, 2)}\n`);
+    const catalog = JSON.parse(await readFile(join(center, "catalog.json"), "utf8"));
+    catalog.articles.push(centerRow(releaseArticle, "/help/billing"));
+    await writeFile(join(center, "catalog.json"), `${JSON.stringify(catalog, null, 2)}\n`);
+    const source = join(center, "release.json");
+    const change = "The reset link now expires after one hour.";
+    await writeFile(source, JSON.stringify({
+      version: "1.2.3",
+      summary: "Password reset links expire sooner.",
+      changes: ["Reset links expire after one hour."],
+      updates: [{ id: releaseArticle, change }],
+    }));
+    const first = await generateReleaseNotes({ inbox, center, source, category: "Account", pathPrefix: "/help" });
+    assert.equal(first.updates[0].action, "updated");
+    const written = JSON.parse(await readFile(join(center, "articles", `${releaseArticle}.json`), "utf8"));
+    written.dismissed = { updates: { "1.2.3": written.release_notice.updates["1.2.3"] } };
+    written.document.value.content = document.content;
+    await writeFile(join(center, "articles", `${releaseArticle}.json`), `${JSON.stringify(written, null, 2)}\n`);
+    const second = await generateReleaseNotes({ inbox, center, source, category: "Account", pathPrefix: "/help" });
+    assert.equal(second.updates[0].action, "dismissed");
+    const held = JSON.parse(await readFile(join(center, "articles", `${releaseArticle}.json`), "utf8"));
+    assert.equal(JSON.stringify(held.document.value.content), JSON.stringify(document.content));
+    delete held.dismissed;
+    delete held.release_notice.updates["1.2.3"];
+    await writeFile(join(center, "articles", `${releaseArticle}.json`), `${JSON.stringify(held, null, 2)}\n`);
+    const third = await generateReleaseNotes({ inbox, center, source, category: "Account", pathPrefix: "/help" });
+    assert.equal(third.updates[0].action, "updated");
+    const restored = await readFile(join(center, "articles", `${releaseArticle}.json`), "utf8");
+    assert.match(restored, /expires after one hour/);
+    const approved = spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"),
+      "--center", center,
+      "--approve", releaseArticle,
+    ], { encoding: "utf8" });
+    assert.equal(approved.status, 0, approved.stderr);
+    const before = runPublishCenter(center, out);
+    assert.deepEqual(before.blockers, []);
+    const page = await readFile(join(out, "help/billing/index.html"), "utf8");
+    const marked = JSON.parse(await readFile(join(center, "articles", `${releaseArticle}.json`), "utf8"));
+    marked.dismissed = { updates: { "1.2.3": marked.release_notice.updates["1.2.3"] } };
+    await writeFile(join(center, "articles", `${releaseArticle}.json`), `${JSON.stringify(marked, null, 2)}\n`);
+    const after = runPublishCenter(center, out);
+    assert.deepEqual(after.blockers, []);
+    assert.equal(await readFile(join(out, "help/billing/index.html"), "utf8"), page);
+  });
+});
+
 test("Browser image gallery lists a center-folder image and its article alt text", async (t) => {
   const server = createDemoServer(root);
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -4797,6 +4890,14 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
   await expect(staleRow).toContainText("Screenshot");
   await staleRow.click();
   await expect(page.locator("[data-writer-title]")).toHaveText("Billing");
+  await page.locator('[data-surface="review"]').click();
+  await page.locator('[data-review-queue-dismiss="reset-password"]').click();
+  await expect(page.locator('[data-review-queue-article="reset-password"]')).toBeHidden();
+  await page.locator("[data-review-queue] summary").click();
+  await expect(page.locator('[data-review-queue-dismiss="reset-password"]')).toHaveText("Restore");
+  await page.locator('[data-review-queue-dismiss="reset-password"]').click();
+  await expect(page.locator('[data-review-queue-article="reset-password"]')).toBeVisible();
+  await expect(page.locator('[data-review-queue-dismiss="reset-password"]')).toHaveText("Not relevant");
 });
 
 test("A local screenshot command fills one slot and does not approve the revision", async () => {

@@ -42,7 +42,8 @@ this browser.
 
 Open center folder reads a shared catalog, review files, and images. Review
 lists each publishable article whose approval is missing or stale. Choosing
-a row opens that article. Publish keeps the previous page until that revision
+a row opens that article. Not relevant hides that row until the inbox file
+or release sentence changes, or the row is restored. Publish keeps the previous page until that revision
 is approved. With
 write access, Save center article writes back to the folder. Add to center
 gives a My drafts article an ID, path, and category. If write access is

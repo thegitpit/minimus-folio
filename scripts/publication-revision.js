@@ -67,6 +67,95 @@ export const reviewQueueReason = ({ inboxFile, releaseNotice, pictureOnly }) => 
 
 const blocksPublish = (article) => article?.profile === "support" && article?.confidence !== "validated";
 
+const copyMap = (value) => (
+  value && typeof value === "object" && !Array.isArray(value) ? { ...value } : {}
+);
+
+export const dismissalProposal = ({
+  inboxFile,
+  inboxInput,
+  releaseNotice,
+  pictureOnly,
+  screenshotDigest,
+  revision,
+}) => {
+  if (pictureOnly && screenshotDigest) return { screenshots: screenshotDigest };
+  if (inboxFile && inboxInput) return { inbox: { [inboxFile]: inboxInput } };
+  const updates = releaseNotice?.updates;
+  if (updates && typeof updates === "object" && !Array.isArray(updates) && Object.keys(updates).length) {
+    const proposal = { updates: { ...updates } };
+    const facts = releaseNotice?.facts;
+    if (facts && typeof facts === "object" && !Array.isArray(facts)) {
+      const recorded = {};
+      for (const [id, fact] of Object.entries(facts)) {
+        const digest = fact?.version && updates[fact.version];
+        if (digest) recorded[id] = digest;
+      }
+      if (Object.keys(recorded).length) proposal.facts = recorded;
+    }
+    return proposal;
+  }
+  return revision ? { revision } : null;
+};
+
+export const withDismissal = (current, proposal, restore = false) => {
+  if (!proposal) return current && typeof current === "object" ? current : null;
+  const next = {
+    inbox: copyMap(current?.inbox),
+    updates: copyMap(current?.updates),
+    facts: copyMap(current?.facts),
+  };
+  let screenshots = typeof current?.screenshots === "string" ? current.screenshots : "";
+  let revision = typeof current?.revision === "string" ? current.revision : "";
+  const apply = (bucket, patch) => {
+    if (!patch) return;
+    for (const [key, value] of Object.entries(patch)) {
+      if (restore) delete bucket[key];
+      else bucket[key] = value;
+    }
+  };
+  apply(next.inbox, proposal.inbox);
+  apply(next.updates, proposal.updates);
+  apply(next.facts, proposal.facts);
+  if (proposal.screenshots) {
+    if (restore) {
+      if (screenshots === proposal.screenshots) screenshots = "";
+    } else {
+      screenshots = proposal.screenshots;
+    }
+  }
+  if (proposal.revision) {
+    if (restore) {
+      if (revision === proposal.revision) revision = "";
+    } else {
+      revision = proposal.revision;
+    }
+  }
+  const dismissed = {};
+  if (Object.keys(next.inbox).length) dismissed.inbox = next.inbox;
+  if (Object.keys(next.updates).length) dismissed.updates = next.updates;
+  if (Object.keys(next.facts).length) dismissed.facts = next.facts;
+  if (screenshots) dismissed.screenshots = screenshots;
+  if (revision) dismissed.revision = revision;
+  return Object.keys(dismissed).length ? dismissed : null;
+};
+
+export const proposalDismissed = (dismissed, proposal) => {
+  if (!dismissed || !proposal || typeof dismissed !== "object") return false;
+  if (proposal.revision && dismissed.revision === proposal.revision) return true;
+  if (proposal.screenshots && dismissed.screenshots === proposal.screenshots) return true;
+  const sameMap = (stored, patch) => patch && stored && Object.entries(patch).every(([key, value]) => stored[key] === value);
+  return sameMap(dismissed.inbox, proposal.inbox)
+    || sameMap(dismissed.updates, proposal.updates)
+    || sameMap(dismissed.facts, proposal.facts);
+};
+
+export const releaseChangeDismissed = (dismissed, { version, factId, changeDigest }) => {
+  if (!dismissed || !changeDigest) return false;
+  if (version && dismissed.updates?.[version] === changeDigest) return true;
+  return Boolean(factId && dismissed.facts?.[factId] === changeDigest);
+};
+
 export const articleForReviewQueue = (article) => ({
   id: article.id,
   path: article.catalogRow?.path || article.path || "",
@@ -79,7 +168,9 @@ export const articleForReviewQueue = (article) => ({
   publishable: article.publishable === true,
   approvedRevision: article.metadata?.approved_revision ?? article.approvedRevision ?? "",
   inboxFile: article.metadata?.inbox_source?.file || article.inboxFile || "",
+  inboxInput: article.metadata?.inbox_source?.input || article.inboxInput || "",
   releaseNotice: article.metadata?.release_notice ?? article.releaseNotice,
+  dismissed: article.metadata?.dismissed ?? article.dismissed ?? null,
   profile: article.metadata?.profile ?? article.profile,
   confidence: article.metadata?.confidence ?? article.confidence,
 });
@@ -97,6 +188,15 @@ export const centerReviewQueue = async ({ articles, slots, verifiedHashes, hashH
     const approved = String(article.approvedRevision || "").trim().toLowerCase();
     if (approved === current) continue;
     const pictureOnly = APPROVED.test(approved) && approved === wordsOnly && wordsOnly !== current;
+    const screenshotDigest = screenshots.length ? await hashHex(canonicalJSONString(screenshots)) : "";
+    const proposal = dismissalProposal({
+      inboxFile: article.inboxFile,
+      inboxInput: article.inboxInput,
+      releaseNotice: article.releaseNotice,
+      pictureOnly,
+      screenshotDigest,
+      revision: current,
+    });
     rows.push({
       id: article.id,
       title: article.title,
@@ -106,6 +206,8 @@ export const centerReviewQueue = async ({ articles, slots, verifiedHashes, hashH
         releaseNotice: article.releaseNotice,
         pictureOnly,
       }),
+      dismissed: proposalDismissed(article.dismissed, proposal),
+      proposal,
     });
   }
   return rows;

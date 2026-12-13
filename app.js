@@ -88,10 +88,11 @@ import {
   readCenterTheme,
   resolveCenterOpen,
   saveCenterArticle,
+  saveCenterDismissal,
   saveCenterTheme,
 } from "./center-folder.js";
 import { previewFigureContent, previewFigureSlot } from "./scripts/screenshot-slot.js";
-import { articleForReviewQueue, centerReviewQueue } from "./scripts/publication-revision.js";
+import { articleForReviewQueue, centerReviewQueue, withDismissal } from "./scripts/publication-revision.js";
 import {
   createCustomDraftEntry,
   deleteCustomDraftEntry,
@@ -3281,12 +3282,20 @@ import {
     if (!list) return;
     list.replaceChildren();
     if (!folder) return;
-    if (!rows.length) {
+    const waiting = rows.filter((row) => !row.dismissed);
+    const dismissed = rows.filter((row) => row.dismissed);
+    if (!waiting.length && !dismissed.length) {
       if (note) note.textContent = "Every publishable article in this folder is approved.";
       return;
     }
-    if (note) note.textContent = "Publishable articles whose approval is missing or stale. Publish keeps the previous page.";
-    for (const row of rows) {
+    if (note) {
+      note.textContent = waiting.length
+        ? "Publishable articles whose approval is missing or stale. Not relevant hides a row until the source changes. Publish keeps the previous page."
+        : "The waiting rows were marked not relevant. Publish keeps the previous page.";
+    }
+    const addRow = (row, restore) => {
+      const wrap = document.createElement("div");
+      wrap.className = "review-queue-row";
       const button = document.createElement("button");
       button.type = "button";
       button.dataset.reviewQueueArticle = row.id;
@@ -3302,8 +3311,48 @@ import {
         if (reviewDialog.open) reviewDialog.close();
         void acceptPendingCenterArticle(row.id);
       });
-      list.append(button);
+      const mark = document.createElement("button");
+      mark.type = "button";
+      mark.className = "quiet-button";
+      mark.dataset.reviewQueueDismiss = row.id;
+      mark.textContent = restore ? "Restore" : "Not relevant";
+      mark.addEventListener("click", () => { void markReviewQueueRow(row, restore); });
+      wrap.append(button, mark);
+      return wrap;
+    };
+    for (const row of waiting) list.append(addRow(row, false));
+    if (dismissed.length) {
+      const kept = document.createElement("details");
+      kept.className = "review-dialog__technical";
+      const summary = document.createElement("summary");
+      summary.textContent = `Not relevant (${dismissed.length})`;
+      const restored = document.createElement("div");
+      restored.className = "review-dialog__paths";
+      for (const row of dismissed) restored.append(addRow(row, true));
+      kept.append(summary, restored);
+      list.append(kept);
     }
+  };
+
+  const markReviewQueueRow = async (row, restore) => {
+    const folder = centerFolderContext;
+    const stored = folder?.queueArticles?.find((article) => article.id === row.id);
+    if (!folder?.filesystem || !stored || !row.proposal) return;
+    const dismissed = withDismissal(stored.dismissed, row.proposal, restore);
+    const saved = await saveCenterDismissal({ filesystem: folder.filesystem, id: row.id, dismissed });
+    if (!saved?.ok) {
+      showToast(saved?.error || "The row could not be updated.");
+      return;
+    }
+    if (folder !== centerFolderContext) return;
+    stored.dismissed = saved.metadata?.dismissed || null;
+    rememberCenterSession({
+      id: row.id,
+      reviewHash: saved.reviewHash,
+      metadata: saved.metadata,
+    });
+    await refreshCenterReviewQueue();
+    showToast(restore ? `Restored ${row.title || row.id}.` : `Marked ${row.title || row.id} not relevant.`);
   };
 
   const refreshCenterReviewQueue = async () => {
@@ -3644,6 +3693,8 @@ import {
             stored.approvedRevision = result.metadata?.approved_revision ?? stored.approvedRevision;
             stored.inboxFile = result.metadata?.inbox_source?.file || stored.inboxFile;
             stored.releaseNotice = result.metadata?.release_notice ?? stored.releaseNotice;
+            stored.dismissed = result.metadata?.dismissed ?? stored.dismissed;
+            stored.inboxInput = result.metadata?.inbox_source?.input || stored.inboxInput;
             stored.profile = result.metadata?.profile ?? stored.profile;
             stored.confidence = result.metadata?.confidence ?? stored.confidence;
           }

@@ -11,6 +11,26 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import vm from "node:vm";
 import { chromium, expect } from "@playwright/test";
+
+const closeListeningServer = (server) => new Promise((resolve) => {
+  const timer = setTimeout(resolve, 2000);
+  server.close(() => {
+    clearTimeout(timer);
+    resolve();
+  });
+});
+
+const closeBrowser = async (browser) => {
+  const closed = browser.close();
+  const finished = await Promise.race([
+    closed.then(() => true, () => false),
+    delay(3000).then(() => false),
+  ]);
+  if (!finished) {
+    browser.process()?.kill("SIGKILL");
+    await Promise.race([closed.then(() => {}, () => {}), delay(1000)]);
+  }
+};
 import { guides, related, catalog } from "./guides.js";
 import { compileRelatedLinkFinder } from "./related-link-finder.js";
 import { compileArticlePackage, serializeArticlePackage } from "./article-package.js";
@@ -2623,9 +2643,9 @@ test("Browser preview figure uses a screenshot slot and stays empty when the ima
   const server = createDemoServer(root);
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  t.after(() => new Promise((done) => server.close(done)));
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
+  t.after(() => closeListeningServer(server));
+  const browser = await chromium.launch({ timeout: 15000 });
+  t.after(() => closeBrowser(browser));
   const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
   const slots = `${JSON.stringify({
     version: 1,
@@ -2701,7 +2721,12 @@ test("Browser preview figure uses a screenshot slot and stays empty when the ima
   await expect(figure.locator("figcaption")).toHaveText("Password reset form");
   const image = figure.locator("img");
   await expect(image).toHaveAttribute("alt", "Password reset form");
-  await expect.poll(() => image.evaluate((element) => element.naturalWidth)).toBeGreaterThan(0);
+  let width = 0;
+  for (let attempt = 0; attempt < 20 && !(width > 0); attempt += 1) {
+    width = await image.evaluate((element) => element.naturalWidth);
+    if (!(width > 0)) await delay(100);
+  }
+  assert.ok(width > 0);
   assert.deepEqual(errors, []);
   assert.deepEqual(requests, []);
 });
@@ -4560,9 +4585,9 @@ test("Center gallery lists folder images with article alt text and writes a chos
 test("Browser image gallery lists a center-folder image and its article alt text", async (t) => {
   const server = createDemoServer(root);
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => new Promise((done) => server.close(done)));
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
+  t.after(() => closeListeningServer(server));
+  const browser = await chromium.launch({ timeout: 15000 });
+  t.after(() => closeBrowser(browser));
   const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
   const document = {
     type: "doc",
@@ -4580,6 +4605,7 @@ test("Browser image gallery lists a center-folder image and its article alt text
   });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
+  page.on("dialog", (dialog) => dialog.accept());
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);

@@ -317,6 +317,23 @@ node scripts/folio-local.mjs draft-workflow folio-local.json app-workflow.json -
 
 `draft-workflow` writes an unapproved release draft for each stale sentence. A fact with two or more articles uses a shared release fact. A fact with one article uses `updates`. The new section stays off the public site until that revision is approved. A missing catalog id stops the command and names the article. An edited release section still has to be reconciled before the command will write it again. Review shows the fact id on the queue row.
 
+### Check a dropped list of searches
+
+Save the phrases customers typed as `searches.json`. Folio reads that file and the center. It does not load an analytics script, and it does not cluster tickets.
+
+```json
+{
+  "version": 1,
+  "queries": ["export a spreadsheet", "reset a password"]
+}
+```
+
+```sh
+node scripts/folio-local.mjs check-searches folio-local.json searches.json
+```
+
+The check is read-only. A search is answered when an article title or heading contains that phrase. Spacing and capitals can differ. The body does not count. The report uses `status: "complete"` when every phrase is answered. A missing phrase sets `status` to `gaps` and the command exits with status 1. Analytics, a host, and any other key are refused.
+
 A shared release fact still updates the named articles. Use the entry `id`, put the same sentence in `change`, and name the same articles. A later release of that fact still has to name every article that already carries it. A step that only one article states can use `updates` with that sentence as `change`. Run the check again after `generate-release`. The release section is appended, so an older sentence can remain in the article until someone edits it. The check looks for the current sentence.
 
 ### Pilot automatic approval for the section pattern reference
@@ -365,7 +382,7 @@ From a clean Git commit, run `corepack pnpm package:demo` to create the archive,
 - `center-library.js`, `center-folder.js` — Center article registry, folder open and save, and the publishable mark.
 - `scripts/publish-center.mjs` — Plans publication, approves article revisions, and installs or rolls back verified public builds.
 - `scripts/folio-local.mjs`, `scripts/watch-local.mjs`, `scripts/verify-staged-site.mjs` — Markdown intake, review queue, local watcher, and Chromium verification.
-- `scripts/generate-release-notes.mjs`, `scripts/app-workflow.mjs`, `scripts/pattern-reference.mjs` — Generators for release-note drafts, the app workflow check, and the section pattern reference.
+- `scripts/generate-release-notes.mjs`, `scripts/app-workflow.mjs`, `scripts/search-gaps.mjs`, `scripts/pattern-reference.mjs` — Generators for release-note drafts, the app workflow check, the search-gap check, and the section pattern reference.
 - `build.mjs`, `demo/`, `scripts/package-demo.mjs`, `verify.test.mjs` — Offline bundling, local demo server, sample center, allowlist checks, archive packaging, and end-to-end Playwright verification. `build.mjs` bundles `app.js`, so imported modules ship with that file. `publish-center.mjs` is copied beside the demo and is not part of that bundle. Static files copied into `dist-demo/` still have to match `demo/package-allowlist.json`.
 
 ## Contributing

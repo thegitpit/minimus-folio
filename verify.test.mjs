@@ -7880,6 +7880,69 @@ test("A stale app workflow fact becomes an unapproved draft", async () => {
   }
 });
 
+test("A dropped search list names queries the center does not answer", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-search-gaps-"));
+  try {
+    const center = join(temporary, "center");
+    const config = join(temporary, "folio-local.json");
+    const searches = join(temporary, "searches.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(join(temporary, "inbox"));
+    const article = {
+      article: { local_document_id: "export-file", title: "Save and export" },
+      document: {
+        value: {
+          type: "doc",
+          content: [
+            { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Export a spreadsheet" }] },
+            { type: "paragraph", content: [{ type: "text", text: "The body mentions a password reset without a heading." }] },
+          ],
+        },
+      },
+      publishable: true,
+    };
+    const articlePath = join(center, "articles", "export-file.json");
+    await writeFile(articlePath, `${JSON.stringify(article, null, 2)}\n`);
+    const before = await readFile(articlePath, "utf8");
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("export-file", "/help/files/export"),
+    ]));
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site", pathPrefix: "/help" }));
+    const call = (file) => spawnSync(process.execPath, [
+      resolve("scripts/folio-local.mjs"), "check-searches", config, file,
+    ], { cwd: temporary, encoding: "utf8" });
+    await writeFile(searches, JSON.stringify({
+      version: 1,
+      queries: ["export a spreadsheet", "Save  and export", "reset a password"],
+    }));
+    const gaps = call(searches);
+    assert.equal(gaps.status, 1);
+    const report = JSON.parse(gaps.stdout);
+    assert.equal(report.format, "minimus-folio-search-gaps.v1");
+    assert.equal(report.status, "gaps");
+    assert.deepEqual(report.queries, [
+      { query: "export a spreadsheet", status: "answered", articleId: "export-file" },
+      { query: "Save and export", status: "answered", articleId: "export-file" },
+      { query: "reset a password", status: "missing" },
+    ]);
+    assert.deepEqual(report.missing, ["reset a password"]);
+    assert.equal(await readFile(articlePath, "utf8"), before);
+
+    await writeFile(searches, JSON.stringify({ version: 1, queries: ["export a spreadsheet"] }));
+    const complete = call(searches);
+    assert.equal(complete.status, 0, complete.stderr);
+    assert.equal(JSON.parse(complete.stdout).status, "complete");
+
+    await writeFile(searches, JSON.stringify({ version: 1, analytics: true, queries: ["export a spreadsheet"] }));
+    const analytics = call(searches);
+    assert.equal(analytics.status, 1);
+    assert.match(analytics.stderr, /Analytics and host setup stay out/);
+    assert.equal(await readFile(articlePath, "utf8"), before);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
 test("Intake stores the related articles a draft names", async () => {
   const named = parseImportedMarkdown([
     "---",

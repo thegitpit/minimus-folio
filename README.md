@@ -334,6 +334,12 @@ node scripts/folio-local.mjs check-searches folio-local.json searches.json
 
 The check is read-only. A search is answered when an article title or heading contains that phrase. Spacing and capitals can differ. The body does not count. The report uses `status: "complete"` when every phrase is answered. A missing phrase sets `status` to `gaps` and the command exits with status 1. Analytics, a host, and any other key are refused.
 
+```sh
+node scripts/folio-local.mjs draft-searches folio-local.json searches.json
+```
+
+`draft-searches` writes an unpublished article for each missing phrase. The title is the phrase. The body says the page does not have an answer yet. It does not invent that answer, and it does not approve the article. A later run leaves an edited draft in place.
+
 ### Draft from a saved issue export
 
 Save a GitHub or Linear issue export on this machine. Folio does not call GitHub or Linear. A closed or completed issue that names center articles becomes an unapproved release draft. An open issue and a pull request are skipped. A token or a password in the file stops the command before it writes.

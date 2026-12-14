@@ -1,7 +1,10 @@
-import { lstat, readFile, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { articlePlainText } from "../article-package.js";
+import { compileCenterReview } from "../center-folder.js";
 import { IMPORTED_DRAFT_MAX_BYTES } from "../draft-portability.js";
+import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
+import { replaceCenterInput } from "./publish-center.mjs";
 
 const FILE_KEYS = new Set(["version", "queries"]);
 const QUERY_LIMIT = 80;
@@ -93,7 +96,17 @@ export const checkSearchGaps = async ({ center, source }) => {
     const id = typeof row?.id === "string" ? row.id : "";
     if (!id || phrases.has(id)) continue;
     const article = await readJson(join(center, "articles", `${id}.json`));
-    phrases.set(id, article.missing ? [] : articlePhrases(article.value));
+    if (article.missing) {
+      phrases.set(id, []);
+      continue;
+    }
+    const document = article.value?.document?.value?.type === "doc"
+      ? article.value.document.value
+      : article.value?.document?.type === "doc"
+        ? article.value.document
+        : null;
+    const body = normalize(articlePlainText(document));
+    phrases.set(id, body === STUB ? [] : articlePhrases(article.value));
   }
   const checked = queries.map((query) => {
     for (const [id, lines] of phrases) {
@@ -108,4 +121,61 @@ export const checkSearchGaps = async ({ center, source }) => {
     queries: checked,
     missing,
   };
+};
+
+const STUB = "This search does not have a page yet.";
+const ARTICLE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+
+const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "");
+
+const stubDocument = () => ({
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text: STUB }] }],
+});
+
+const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
+
+export const draftSearchGaps = async ({ center, source, pathPrefix = "/guides", category = "Guides" }) => {
+  const report = await checkSearchGaps({ center, source });
+  if (!report.missing.length) {
+    return { format: "minimus-folio-search-draft.v1", status: "complete", drafted: [] };
+  }
+  const catalogPath = join(center, "catalog.json");
+  const catalogFile = await readJson(catalogPath);
+  const catalog = catalogFile.value;
+  const rows = catalog.articles.map((row) => ({ ...row }));
+  const paths = new Map(rows.filter((row) => row?.id && row?.path).map((row) => [row.path, row.id]));
+  const drafted = [];
+  await mkdir(join(center, "articles"), { recursive: true });
+  for (const query of report.missing) {
+    const stem = slug(query);
+    const id = `search-${stem}`.slice(0, 80).replace(/-$/u, "");
+    if (!stem || !ARTICLE_ID.test(id)) throw new Error(`Use a search phrase Folio can turn into an id for ${query}.`);
+    const path = `${pathPrefix}/${stem}`.slice(0, 240);
+    const owner = paths.get(path);
+    if (owner && owner !== id) throw new Error(`The catalog already uses ${path}.`);
+    const articlePath = join(center, "articles", `${id}.json`);
+    const existing = await readJson(articlePath);
+    if (!existing.missing) {
+      const text = articlePlainText(existing.value?.document?.value || existing.value?.document);
+      drafted.push({ id, path, query, action: text === STUB ? "unchanged" : "kept" });
+      continue;
+    }
+    if (rows.some((row) => row?.id === id)) throw new Error(`The catalog already uses ${id}.`);
+    const review = compileCenterReview({
+      id,
+      title: query,
+      document: stubDocument(),
+      notes: notesWithStartedBy(undefined, startedByNote({ source: "Release", filename: "searches.json" })),
+      publishable: false,
+    });
+    await replaceCenterInput(articlePath, jsonText(review), null);
+    rows.push({ id, path, category, updated: new Date().toISOString() });
+    paths.set(path, id);
+    drafted.push({ id, path, query, action: "created" });
+  }
+  const nextCatalog = jsonText({ ...catalog, articles: rows });
+  const previous = await readFile(catalogPath, "utf8");
+  if (nextCatalog !== previous) await replaceCenterInput(catalogPath, nextCatalog, previous);
+  return { format: "minimus-folio-search-draft.v1", status: "complete", drafted };
 };

@@ -138,7 +138,9 @@ A missing article stops the command. Screenshots, analytics, and host
 setup stay out of that file.
 A dropped searches.json lists phrases customers typed. check-searches names
 the phrases no article title or heading contains. The check is read-only.
-It does not load an analytics script.
+It does not load an analytics script. draft-searches writes an unpublished
+article for each missing phrase and does not invent the answer. An edited
+draft is left in place.
 A saved GitHub or Linear issue export can draft what shipped.
 draft-issues writes an unapproved release section for each closed or
 completed issue that names center articles. The command does not call

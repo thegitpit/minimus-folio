@@ -1,7 +1,9 @@
-import { lstat, readFile, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { articlePlainText } from "../article-package.js";
 import { IMPORTED_DRAFT_MAX_BYTES } from "../draft-portability.js";
+import { generateReleaseNotes } from "./generate-release-notes.mjs";
 
 const KINDS = new Set(["step", "default", "limit"]);
 const FILE_KEYS = new Set(["version", "entries"]);
@@ -147,4 +149,57 @@ export const checkAppWorkflow = async ({ center, source }) => {
     entries: checked,
     stale,
   };
+};
+
+const STALE_SENTENCE = "The article does not state this fact.";
+
+export const draftAppWorkflow = async ({ center, inbox, pathPrefix, category, source, version }) => {
+  const before = await checkAppWorkflow({ center, source });
+  const blocked = before.stale.filter((item) => item.reason !== STALE_SENTENCE);
+  if (blocked.length) {
+    throw new Error(`The workflow draft stopped. ${blocked.map((item) => `${item.articleId} (${item.reason})`).join("; ")}`);
+  }
+  if (!before.stale.length) {
+    return { format: "minimus-folio-workflow-draft.v1", status: "complete", drafted: [], updates: [] };
+  }
+  const staleIds = new Set(before.stale.map((item) => item.id));
+  const entries = before.entries.filter((entry) => staleIds.has(entry.id));
+  const facts = [];
+  const updates = [];
+  for (const entry of entries) {
+    const articleIds = entry.articles.map((article) => article.id);
+    if (articleIds.length >= 2) facts.push({ id: entry.id, change: entry.statement, articles: articleIds });
+    else updates.push({ id: articleIds[0], change: entry.statement });
+  }
+  const release = {
+    version,
+    summary: "The app workflow changed.",
+    changes: entries.map((entry) => entry.statement),
+    ...(facts.length ? { facts } : {}),
+    ...(updates.length ? { updates } : {}),
+  };
+  const dir = await mkdtemp(join(tmpdir(), "folio-workflow-draft-"));
+  try {
+    const releasePath = join(dir, "workflow-release.json");
+    await writeFile(releasePath, JSON.stringify(release));
+    const generated = await generateReleaseNotes({
+      inbox,
+      center,
+      pathPrefix,
+      category,
+      source: releasePath,
+    });
+    const after = await checkAppWorkflow({ center, source });
+    return {
+      format: "minimus-folio-workflow-draft.v1",
+      status: after.status,
+      version: generated.version,
+      file: generated.file,
+      drafted: entries.map((entry) => entry.id),
+      updates: generated.updates,
+      stale: after.stale,
+    };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 };

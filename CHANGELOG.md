@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `draft-workflow` turns a stale app-workflow sentence into an unapproved release draft. The check stays read-only. A missing article stops the command. Review names the fact id. Publish keeps the previous page until that revision is approved.
 - Review can mark a waiting article not relevant. The same inbox file or release sentence stays out until it changes or the row is restored. Dismissing does not approve the article, and the public page stays as it was.
 - When a center folder is open, Review lists each publishable article whose approval is missing or stale. The row names the inbox file, the release, or Screenshot when the picture is what changed. Choosing the row opens that article. Publish keeps the previous page until that revision is approved.
 - When a center folder is open, the image gallery lists the images in that folder, with the alt text stored on an article. A file you choose is written into `images/` by its hash. The article’s approved revision stays as it was.

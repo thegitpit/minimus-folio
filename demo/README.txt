@@ -130,7 +130,9 @@ command already created the note. A facts-only release does not create that
 note, and intake does not add its generated Markdown as a center article.
 An app workflow JSON file lists each step, default, or limit and the article
 ids that state it. check-workflow names the articles that do not contain the
-current sentence. The check is read-only. Screenshots, analytics, and host
+current sentence. The check is read-only. draft-workflow writes that
+sentence into an unapproved release draft. Name the version, such as 1.6.0.
+A missing article stops the command. Screenshots, analytics, and host
 setup stay out of that file.
 See the "Run the local publishing workflow" guide in the sample center or
 https://github.com/thegitpit/minimus-folio/blob/main/README.md#run-the-workflow-locally

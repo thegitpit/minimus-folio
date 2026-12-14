@@ -51,6 +51,11 @@ export const verifiedScreenshotRecords = (slots, articleId, verifiedHashes) => {
 
 export const reviewQueueReason = ({ inboxFile, releaseNotice, pictureOnly }) => {
   if (pictureOnly) return "Screenshot";
+  const facts = releaseNotice?.facts;
+  if (facts && typeof facts === "object" && !Array.isArray(facts)) {
+    const ids = Object.keys(facts).sort();
+    if (ids.length) return ids.join(", ");
+  }
   const file = String(inboxFile || "").trim();
   if (file) return file;
   const updates = releaseNotice?.updates;
@@ -58,8 +63,6 @@ export const reviewQueueReason = ({ inboxFile, releaseNotice, pictureOnly }) => 
     const version = Object.keys(updates)[0];
     if (version) return `Release ${version}`;
   }
-  const facts = releaseNotice?.facts;
-  if (facts && typeof facts === "object" && !Array.isArray(facts) && Object.keys(facts).length) return "Release fact";
   const articles = releaseNotice?.articles;
   if (articles && typeof articles === "object" && !Array.isArray(articles) && Object.keys(articles).length) return "Release note";
   return "";

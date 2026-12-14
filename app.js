@@ -34,6 +34,7 @@ import {
   FOLIO_REVISION_COMPARE_VERSION,
   compileRevisionComparison,
   revisionHealthSignals,
+  screenshotChangeNote,
 } from "./revision-compare.js";
 import { relatedLinkBridgeForDocument } from "./related-link-finder.js";
 import { createRelatedLinksDrawer } from "./ui/related-links-drawer.js";
@@ -3306,7 +3307,24 @@ import {
       const detail = document.createElement("small");
       detail.textContent = row.reason ? `${status} · ${row.reason}` : status;
       copy.append(title, detail);
+      const pictureNote = screenshotChangeNote(row.picture || {});
+      if (pictureNote) {
+        const picture = document.createElement("small");
+        picture.dataset.reviewQueuePicture = row.id;
+        picture.textContent = pictureNote;
+        copy.append(picture);
+      }
       button.append(copy);
+      if (row.picture?.hash && !row.picture.missing) {
+        const src = folder.screenshotUrls?.get(row.picture.hash) || "";
+        if (src) {
+          const image = document.createElement("img");
+          image.dataset.reviewQueueFigure = row.id;
+          image.src = src;
+          image.alt = row.picture.afterAlt || "Screenshot";
+          button.append(image);
+        }
+      }
       button.addEventListener("click", () => {
         if (reviewDialog.open) reviewDialog.close();
         void acceptPendingCenterArticle(row.id);
@@ -3362,10 +3380,32 @@ import {
       renderCenterReviewQueue([]);
       return;
     }
+    const snapshots = {};
+    if (folder.filesystem?.readFile) {
+      for (const article of folder.queueArticles) {
+        const revision = String(article.approvedRevision || "").trim().toLowerCase();
+        if (!/^[a-f0-9]{64}$/u.test(revision)) continue;
+        let bytes = null;
+        try {
+          bytes = await folder.filesystem.readFile(`.folio-approved/${revision}.json`);
+        } catch {
+          bytes = null;
+        }
+        if (!bytes) continue;
+        try {
+          const text = typeof bytes === "string" ? bytes : new TextDecoder().decode(bytes);
+          const parsed = JSON.parse(text);
+          if (parsed?.id) snapshots[parsed.id] = parsed;
+        } catch {
+          /* A bad snapshot leaves the row on the hashes the article already has. */
+        }
+      }
+    }
     const rows = await centerReviewQueue({
       articles: folder.queueArticles,
       slots: folder.queueSlots,
       verifiedHashes: folder.queueVerified,
+      snapshots,
     });
     if (token !== reviewQueueToken || folder !== centerFolderContext) return;
     folder.reviewQueue = rows;

@@ -7,6 +7,17 @@ import {
 
 export const FOLIO_REVISION_COMPARE_VERSION = "minimus-folio-revision-compare.v1";
 
+// A screenshot change is its own sentence. The hash stays out of the prose diff.
+export const screenshotChangeNote = ({ beforeAlt = "", afterAlt = "", missing = false } = {}) => {
+  const before = String(beforeAlt || "").replace(/\s+/gu, " ").trim();
+  const after = String(afterAlt || "").replace(/\s+/gu, " ").trim();
+  if (missing) return before ? `The screenshot “${before}” is missing.` : "The screenshot file is missing.";
+  if (before && after && before !== after) return `The screenshot alt text changed from “${before}” to “${after}”.`;
+  if (!before && after) return `The screenshot is “${after}”.`;
+  if (before && !after) return `The screenshot “${before}” was removed.`;
+  return "";
+};
+
 const CATEGORY_DEFINITIONS = Object.freeze([
   Object.freeze({ id: "title_metadata", label: "Title and metadata" }),
   Object.freeze({ id: "sections", label: "Sections and headings" }),

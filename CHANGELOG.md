@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A review row says words, picture, or both. A missing image says picture missing. The row names the old alt text and the new alt text, and it does not print the image hash. Choosing the row still opens that article.
 - A screenshot recipe can list slots. `capture-screenshot.mjs` writes a PNG for each one and leaves the approved revision as it was. A failed slot is reported and the other slots are still written. A password on the recipe stops the command before it writes.
 - `draft-workflow` turns a stale app-workflow sentence into an unapproved release draft. The check stays read-only. A missing article stops the command. Review names the fact id. Publish keeps the previous page until that revision is approved.
 - Review can mark a waiting article not relevant. The same inbox file or release sentence stays out until it changes or the row is restored. Dismissing does not approve the article, and the public page stays as it was.

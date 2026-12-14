@@ -7540,6 +7540,109 @@ test("An app workflow check names articles that miss a changed fact", async () =
   }
 });
 
+test("A stale app workflow fact becomes an unapproved draft", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-workflow-draft-"));
+  const workspace = await mkdtemp(join(tmpdir(), "folio-workflow-draft-site-"));
+  const out = join(workspace, "output");
+  try {
+    await mkdir(out);
+    const center = join(temporary, "center");
+    const inbox = join(temporary, "inbox");
+    const config = join(temporary, "folio-local.json");
+    const workflow = join(temporary, "app-workflow.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(inbox);
+    const limit = "A forecast horizon is at most 120 months.";
+    const changed = "A forecast horizon is at most 60 months.";
+    const article = (id, title, body) => `${JSON.stringify({
+      article: { local_document_id: id, title },
+      document: { value: { type: "doc", content: [paragraph(body)] } },
+      notes: { comments: [], activity: [] },
+      publishable: true,
+    }, null, 2)}\n`;
+    const limitsPath = join(center, "articles", "limits.json");
+    const questionsPath = join(center, "articles", "question-limits.json");
+    await writeFile(limitsPath, article("limits", "What the forecast leaves out", limit));
+    await writeFile(questionsPath, article("question-limits", "Questions about limits", `The horizon sentence is ${limit}`));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("limits", "/help/limits/what-money-leaves-out", "Limits"),
+      centerRow("question-limits", "/help/forecast/question-limits", "Forecast"),
+    ]));
+    await writeFile(config, JSON.stringify({
+      center: "center", inbox: "inbox", out: "site", pathPrefix: "/help", category: "Limits",
+    }));
+    const call = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], {
+      cwd: temporary,
+      encoding: "utf8",
+    });
+    const approve = (id) => spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center, "--approve", id,
+    ], { encoding: "utf8" });
+    assert.equal(approve("limits").status, 0, approve("limits").stderr);
+    assert.equal(approve("question-limits").status, 0, approve("question-limits").stderr);
+    const published = runPublishCenter(center, out);
+    assert.deepEqual(published.blockers, []);
+    const beforePage = await readFile(join(out, "help/limits/what-money-leaves-out/index.html"), "utf8");
+    assert.match(beforePage, /120 months/);
+    assert.doesNotMatch(beforePage, /60 months/);
+    const approvedLimits = JSON.parse(await readFile(limitsPath, "utf8")).approved_revision;
+
+    const beforeDraft = await readFile(limitsPath, "utf8");
+    await writeFile(workflow, JSON.stringify({
+      version: 1,
+      entries: [{ id: "horizon", kind: "limit", statement: changed, articles: ["missing-article", "limits"] }],
+    }));
+    const blocked = call("draft-workflow", config, workflow, "--version", "1.6.0");
+    assert.equal(blocked.status, 1);
+    assert.match(blocked.stderr, /missing-article/);
+    assert.equal(await readFile(limitsPath, "utf8"), beforeDraft);
+
+    await writeFile(workflow, JSON.stringify({
+      version: 1,
+      entries: [{ id: "horizon", kind: "limit", statement: changed, articles: ["limits", "question-limits"] }],
+    }));
+    const drafted = call("draft-workflow", config, workflow, "--version", "1.6.0");
+    assert.equal(drafted.status, 0, drafted.stderr);
+    const report = JSON.parse(drafted.stdout);
+    assert.equal(report.status, "complete");
+    assert.deepEqual(report.drafted, ["horizon"]);
+    const limits = JSON.parse(await readFile(limitsPath, "utf8"));
+    const questions = JSON.parse(await readFile(questionsPath, "utf8"));
+    assert.match(JSON.stringify(limits.document), /60 months/);
+    assert.match(JSON.stringify(questions.document), /60 months/);
+    assert.equal(limits.approved_revision, approvedLimits);
+    assert.equal(limits.publishable, true);
+    const rows = await centerReviewQueue({
+      articles: [{
+        id: "limits",
+        path: "/help/limits/what-money-leaves-out",
+        title: limits.article.title,
+        category: "Limits",
+        document: limits.document.value,
+        publishable: true,
+        metadata: limits,
+      }],
+      slots: [],
+      verifiedHashes: [],
+    });
+    assert.equal(rows[0].status, "stale");
+    assert.equal(rows[0].reason, "horizon");
+    const blockedPublish = spawnPublishCenter(center, out);
+    assert.equal(blockedPublish.status, 1);
+    assert.match(blockedPublish.stdout, /approval is stale/);
+    assert.equal(await readFile(join(out, "help/limits/what-money-leaves-out/index.html"), "utf8"), beforePage);
+
+    const draftedText = await readFile(limitsPath, "utf8");
+    await writeFile(limitsPath, draftedText.replace("60 months", "60 months today"));
+    const edited = call("draft-workflow", config, workflow, "--version", "1.6.0");
+    assert.equal(edited.status, 1);
+    assert.match(edited.stderr, /limits/);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("Intake stores the related articles a draft names", async () => {
   const named = parseImportedMarkdown([
     "---",

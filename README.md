@@ -311,6 +311,12 @@ node scripts/folio-local.mjs check-workflow folio-local.json app-workflow.json
 
 The check is read-only. An article is current when its title or body contains the statement. Spacing can differ. When that sentence changes, the report names each listed article that does not contain the new sentence, and any listed id the catalog does not have. The JSON report uses `status: "complete"` when every listed article states the current fact. A stale article sets `status` to `stale` and the command exits with status 1.
 
+```sh
+node scripts/folio-local.mjs draft-workflow folio-local.json app-workflow.json --version 1.6.0
+```
+
+`draft-workflow` writes an unapproved release draft for each stale sentence. A fact with two or more articles uses a shared release fact. A fact with one article uses `updates`. The new section stays off the public site until that revision is approved. A missing catalog id stops the command and names the article. An edited release section still has to be reconciled before the command will write it again. Review shows the fact id on the queue row.
+
 A shared release fact still updates the named articles. Use the entry `id`, put the same sentence in `change`, and name the same articles. A later release of that fact still has to name every article that already carries it. A step that only one article states can use `updates` with that sentence as `change`. Run the check again after `generate-release`. The release section is appended, so an older sentence can remain in the article until someone edits it. The check looks for the current sentence.
 
 ### Pilot automatic approval for the section pattern reference

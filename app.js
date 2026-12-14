@@ -818,9 +818,15 @@ import {
   const revisionSourceKind = (documentId) => templateDocument(documentId)
     ? "template_initial"
     : "imported_source";
-  const revisionReferenceLabel = (selection = revisionBaselineSelection) => selection === "checkpoint" || isBlankLikeDocument(currentDocumentId)
-    ? "Since your checkpoint"
-    : templateDocument(currentDocumentId) ? "Since the initial template" : "Since the starting guide";
+  const revisionReferenceLabel = (selection = revisionBaselineSelection) => {
+    if (selection === "baseline") {
+      const approved = readRevisionSnapshot(currentDocumentId, "baseline");
+      if (approved.record?.source_kind === "approved") return "Since the last approved revision";
+    }
+    return selection === "checkpoint" || isBlankLikeDocument(currentDocumentId)
+      ? "Since your checkpoint"
+      : templateDocument(currentDocumentId) ? "Since the initial template" : "Since the starting guide";
+  };
   const revisionSourceLabel = (documentId) => templateDocument(documentId)
     ? "Initial template"
     : "Starting guide";
@@ -894,6 +900,34 @@ import {
       immutable: read.record.immutable,
       document: read.record.document,
     });
+  };
+
+  const seedApprovedRevisionBaseline = (documentId) => {
+    if (documentId === "existing" || !isCenterArticleId(documentId)) return false;
+    const snapshot = centerFolderContext?.approvedSnapshots?.[documentId];
+    const documentValue = snapshot?.document;
+    if (!documentValue || documentValue.type !== "doc" || !Array.isArray(documentValue.content)) return false;
+    try {
+      if (!demoStorage) return false;
+      const key = revisionBaselineStorageKey(documentId);
+      if (demoStorage.getItem(key) !== null) return false;
+      const document = normalizedRevisionDocument(documentValue);
+      demoStorage.setItem(key, JSON.stringify({
+        schema_version: FOLIO_REVISION_COMPARE_VERSION,
+        source_kind: "approved",
+        captured_at: new Date().toISOString(),
+        prototype_version: FOLIO_PROTOTYPE_VERSION,
+        fixture_fingerprint: contentFingerprint(document),
+        title: snapshot.title || articleConfigs[documentId]?.title || "",
+        label: "Last approved revision",
+        document,
+      }));
+      invalidateRevisionBaselineCache(documentId);
+      revisionStorageUnavailable.delete(documentId);
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const ensureRevisionBaseline = (documentId, documentValue, title) => {
@@ -997,10 +1031,15 @@ import {
       record: {
         ...stored,
         source_id: key,
-        label: checkpoint ? "Checkpoint" : revisionSourceLabel(documentId),
+        label: checkpoint
+          ? "Checkpoint"
+          : stored.source_kind === "approved"
+            ? "Last approved revision"
+            : revisionSourceLabel(documentId),
         immutable: !checkpoint,
         source_drift: Boolean(
           !checkpoint
+            && stored.source_kind !== "approved"
             && fixtureFingerprint
             && baselineProjectionFingerprint !== fixtureFingerprint
         ),
@@ -3408,6 +3447,7 @@ import {
       snapshots,
     });
     if (token !== reviewQueueToken || folder !== centerFolderContext) return;
+    folder.approvedSnapshots = snapshots;
     folder.reviewQueue = rows;
     renderCenterReviewQueue(rows);
   };
@@ -4732,7 +4772,9 @@ import {
     const state = documentStates.get(documentId) || createDocumentState(documentId);
     const restoreDocument = () => {
       invalidateRevisionBaselineCache(documentId);
-      if (currentDocumentId !== documentId) revisionBaselineSelection = isBlankLikeDocument(documentId) ? "checkpoint" : "baseline";
+      const seededApproved = seedApprovedRevisionBaseline(documentId);
+      if (seededApproved) revisionBaselineSelection = "baseline";
+      else if (currentDocumentId !== documentId) revisionBaselineSelection = isBlankLikeDocument(documentId) ? "checkpoint" : "baseline";
       currentDocumentId = documentId;
       const draftQuery = documentId === "new" ? "template"
         : documentId === "scratch" ? "blank"

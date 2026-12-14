@@ -4943,7 +4943,14 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
   page.setDefaultTimeout(8000);
   page.on("dialog", (dialog) => dialog.accept());
   await page.goto(`http://127.0.0.1:${server.address().port}`);
-  await page.evaluate(async ({ catalog, missingReview, staleReview, bothReview, snapshotName, snapshot, slots, picture, png }) => {
+  const billingSnapshot = {
+    id: "billing-help",
+    path: "/help/billing",
+    title: "Billing",
+    category: "Account",
+    document,
+  };
+  await page.evaluate(async ({ catalog, missingReview, staleReview, bothReview, snapshotName, snapshot, billingSnapshotName, billingSnapshot, slots, picture, png }) => {
     const storage = await navigator.storage.getDirectory();
     const folder = await storage.getDirectoryHandle("Queue center", { create: true });
     const articles = await folder.getDirectoryHandle("articles", { create: true });
@@ -4960,6 +4967,7 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
     await write(articles, "billing-help.json", staleReview);
     await write(articles, "both-help.json", bothReview);
     await write(approved, snapshotName, snapshot);
+    await write(approved, billingSnapshotName, billingSnapshot);
     await write(images, "slots.json", slots);
     await write(images, picture, Uint8Array.from(png));
   }, {
@@ -4973,6 +4981,8 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
     bothReview: `${JSON.stringify(both, null, 2)}\n`,
     snapshotName: `${bothApproved}.json`,
     snapshot: `${JSON.stringify(bothSnapshot, null, 2)}\n`,
+    billingSnapshotName: `${approved}.json`,
+    billingSnapshot: `${JSON.stringify(billingSnapshot, null, 2)}\n`,
     slots: `${JSON.stringify({
       version: 1,
       slots: [
@@ -5002,6 +5012,22 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
   await expect(bothRow).not.toContainText(picture);
   await staleRow.click();
   await expect(page.locator("[data-writer-title]")).toHaveText("Billing");
+  await page.locator('[data-surface="review"]').click();
+  await page.locator('[data-action="revision-compare"]:visible').click();
+  const drawer = page.locator("[data-drawer]");
+  await expect(drawer.locator(".revision-compare__status")).toContainText("No changes since the last approved revision");
+  await expect(drawer).not.toContainText(picture);
+  await page.locator('[data-action="close-drawer"]').click();
+  await page.locator('[data-surface="review"]').click();
+  await bothRow.click();
+  await expect(page.locator("[data-writer-title]")).toHaveText("Both");
+  await page.locator('[data-surface="review"]').click();
+  await expect(page.locator("[data-review-revision-reference]")).toContainText("Since the last approved revision");
+  await page.locator('[data-action="revision-compare"]:visible').click();
+  await expect(drawer.locator(".revision-compare__status")).toContainText("since the last approved revision");
+  await expect(drawer).toContainText("Read the new invoice.");
+  await expect(drawer).not.toContainText(picture);
+  await page.locator('[data-action="close-drawer"]').click();
   await page.locator('[data-surface="review"]').click();
   await page.locator('[data-review-queue-dismiss="reset-password"]').click();
   await expect(page.locator('[data-review-queue-article="reset-password"]')).toBeHidden();

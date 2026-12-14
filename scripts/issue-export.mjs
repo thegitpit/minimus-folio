@@ -1,6 +1,7 @@
 import { lstat, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { articlePlainText } from "../article-package.js";
 import { IMPORTED_DRAFT_MAX_BYTES } from "../draft-portability.js";
 import { generateReleaseNotes } from "./generate-release-notes.mjs";
 
@@ -77,7 +78,9 @@ const articleIds = (item, name) => {
   return ids;
 };
 
-const readCatalogIds = async (center) => {
+const matchKey = (text) => normalize(text).toLowerCase();
+
+const readCatalogArticles = async (center) => {
   let text;
   try {
     text = await readFile(join(center, "catalog.json"), "utf8");
@@ -93,12 +96,41 @@ const readCatalogIds = async (center) => {
   }
   if (!Array.isArray(catalog?.articles)) throw new Error("The center must contain a catalog.json with an articles array.");
   const counts = new Map();
+  const phrases = new Map();
   for (const row of catalog.articles) {
     const id = typeof row?.id === "string" ? row.id : "";
     if (!id) continue;
     counts.set(id, (counts.get(id) || 0) + 1);
+    phrases.set(id, new Set());
   }
-  return counts;
+  for (const id of phrases.keys()) {
+    if (counts.get(id) !== 1) continue;
+    let article;
+    try {
+      article = JSON.parse(await readFile(join(center, "articles", `${id}.json`), "utf8"));
+    } catch (error) {
+      if (error?.code === "ENOENT") continue;
+      throw error;
+    }
+    const keys = phrases.get(id);
+    const title = matchKey(article?.article?.title || "");
+    if (title) keys.add(title);
+    for (const node of article?.document?.value?.content || []) {
+      if (node?.type !== "heading") continue;
+      const heading = matchKey(articlePlainText(node));
+      if (heading) keys.add(heading);
+    }
+  }
+  return { counts, phrases };
+};
+
+const articlesForTitle = (title, phrases) => {
+  const key = matchKey(title);
+  const matches = [];
+  for (const [id, keys] of phrases) {
+    if (keys.has(key)) matches.push(id);
+  }
+  return matches;
 };
 
 export const draftIssueExport = async ({ center, inbox, pathPrefix, category, source, version }) => {
@@ -120,13 +152,48 @@ export const draftIssueExport = async ({ center, inbox, pathPrefix, category, so
     if (!title || /[\u0000-\u001f\u007f]/u.test(title) || title.length > 400) {
       throw new Error(`Use a title for ${label.name}.`);
     }
-    shipped.push({ id: label.id, name: label.name, title, articles: articleIds(item, label.name) });
+    const named = Array.isArray(item.articles);
+    shipped.push({
+      id: label.id,
+      name: label.name,
+      title,
+      articles: named ? articleIds(item, label.name) : null,
+    });
   });
   const seenIssues = new Set();
-  const seenArticles = new Map();
   for (const item of shipped) {
     if (seenIssues.has(item.id)) throw new Error(`Name ${item.name} once in this file.`);
     seenIssues.add(item.id);
+  }
+  if (!shipped.length) {
+    return { format: "minimus-folio-issue-draft.v1", status: "complete", drafted: [], skipped, updates: [] };
+  }
+  const catalog = await readCatalogArticles(center);
+  const resolved = [];
+  for (const item of shipped) {
+    if (item.articles) {
+      for (const id of item.articles) {
+        if (catalog.counts.get(id) !== 1) throw new Error(`No single center article matches ${id}.`);
+      }
+      resolved.push(item);
+      continue;
+    }
+    const matches = articlesForTitle(item.title, catalog.phrases);
+    if (matches.length !== 1) {
+      skipped.push({
+        id: item.id,
+        reason: matches.length
+          ? "More than one article matches this issue."
+          : "No article title or heading matches this issue.",
+      });
+      continue;
+    }
+    resolved.push({ ...item, articles: matches });
+  }
+  shipped.length = 0;
+  shipped.push(...resolved);
+  const seenArticles = new Map();
+  for (const item of shipped) {
     for (const id of item.articles) {
       const previous = seenArticles.get(id);
       if (previous) throw new Error(`${item.name} and ${previous} both name ${id}. A release can update that article once.`);
@@ -135,12 +202,6 @@ export const draftIssueExport = async ({ center, inbox, pathPrefix, category, so
   }
   if (!shipped.length) {
     return { format: "minimus-folio-issue-draft.v1", status: "complete", drafted: [], skipped, updates: [] };
-  }
-  const catalog = await readCatalogIds(center);
-  for (const item of shipped) {
-    for (const id of item.articles) {
-      if (catalog.get(id) !== 1) throw new Error(`No single center article matches ${id}.`);
-    }
   }
   const facts = [];
   const updates = [];

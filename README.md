@@ -363,6 +363,16 @@ node scripts/folio-local.mjs draft-issues folio-local.json issues.json --version
 
 Name the release version. The new section stays off the public site until that revision is approved. Two shipped issues cannot name the same article in one release. If `CHANGELOG.md` is already the notice, intake already makes one draft per heading, and this command is not needed.
 
+### Write a file for Zendesk
+
+```sh
+node scripts/folio-local.mjs export-desk folio-local.json desk-export
+```
+
+The command writes `zendesk-articles.json` for articles that are the approved revision. Each entry has the title, `draft: false`, a locale, and an HTML body. Headings, paragraphs, lists, links, and a figure with alt text are included. The file does not contain a script. Folio does not log in and does not push the file. A person uploads it. An article that is not the approved revision is named in `omitted` and left out.
+
+HubSpot's HTML allowlist is not published. The command does not write a HubSpot file. Images larger than 200 KB are copied beside the JSON instead of being placed in the HTML, because Zendesk does not keep a relative image address.
+
 A shared release fact still updates the named articles. Use the entry `id`, put the same sentence in `change`, and name the same articles. A later release of that fact still has to name every article that already carries it. A step that only one article states can use `updates` with that sentence as `change`. Run the check again after `generate-release`. The release section is appended, so an older sentence can remain in the article until someone edits it. The check looks for the current sentence.
 
 ### Pilot automatic approval for the section pattern reference
@@ -411,7 +421,7 @@ From a clean Git commit, run `corepack pnpm package:demo` to create the archive,
 - `center-library.js`, `center-folder.js` — Center article registry, folder open and save, and the publishable mark.
 - `scripts/publish-center.mjs` — Plans publication, approves article revisions, and installs or rolls back verified public builds.
 - `scripts/folio-local.mjs`, `scripts/watch-local.mjs`, `scripts/verify-staged-site.mjs` — Markdown intake, review queue, local watcher, and Chromium verification.
-- `scripts/generate-release-notes.mjs`, `scripts/app-workflow.mjs`, `scripts/search-gaps.mjs`, `scripts/issue-export.mjs`, `scripts/pattern-reference.mjs` — Generators for release-note drafts, the app workflow check, the search-gap check, a saved issue export, and the section pattern reference.
+- `scripts/generate-release-notes.mjs`, `scripts/app-workflow.mjs`, `scripts/search-gaps.mjs`, `scripts/issue-export.mjs`, `scripts/desk-export.mjs`, `scripts/pattern-reference.mjs` — Generators for release-note drafts, the app workflow check, the search-gap check, a saved issue export, a Zendesk article file, and the section pattern reference.
 - `build.mjs`, `demo/`, `scripts/package-demo.mjs`, `verify.test.mjs` — Offline bundling, local demo server, sample center, allowlist checks, archive packaging, and end-to-end Playwright verification. `build.mjs` bundles `app.js`, so imported modules ship with that file. `publish-center.mjs` is copied beside the demo and is not part of that bundle. Static files copied into `dist-demo/` still have to match `demo/package-allowlist.json`.
 
 ## Contributing

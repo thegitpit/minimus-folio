@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `export-desk` writes `zendesk-articles.json` for approved articles. The file has a title, an HTML body, and `draft: false`. Folio does not log in and does not push. HubSpot is not written, because its HTML allowlist is not published.
 - `draft-searches` writes an unpublished article for each search phrase that no title or heading contains. The body says the page does not have an answer yet. An edited draft is left in place. The article is not approved.
 - `draft-issues` reads a saved GitHub or Linear export and writes an unapproved release draft for each shipped issue that names center articles. The command does not call GitHub or Linear. A token or a password stops it before it writes. Open issues and pull requests are skipped.
 - `check-searches` reads a dropped list of search phrases and names the ones no article title or heading contains. The check is read-only. It does not load an analytics script.

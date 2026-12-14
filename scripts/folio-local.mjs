@@ -13,6 +13,7 @@ import { compileRevisionComparison } from "../revision-compare.js";
 import { checkAppWorkflow, draftAppWorkflow } from "./app-workflow.mjs";
 import { checkSearchGaps, draftSearchGaps } from "./search-gaps.mjs";
 import { draftIssueExport } from "./issue-export.mjs";
+import { exportDeskArticles } from "./desk-export.mjs";
 import { generateReleaseNotes, releaseNoteSkipsIntake, releaseNoteVersion } from "./generate-release-notes.mjs";
 import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
 import { watchLocalWorkflow } from "./watch-local.mjs";
@@ -796,6 +797,9 @@ if (isMain) {
         pathPrefix: settings.pathPrefix,
         category: settings.category,
       }));
+    } else if (config && command === "export-desk" && argument && revisionFlag === undefined) {
+      const settings = await readConfig(config);
+      report = await exportDeskArticles({ center: settings.center, out: resolve(argument) });
     } else if (config && command === "draft-issues" && argument && revisionFlag === "--version" && expectedRevision && !extra.length) {
       const settings = await readConfig(config);
       report = await withLocalCenterLock(settings.center, () => draftIssueExport({
@@ -822,7 +826,7 @@ if (isMain) {
       const { center } = await readConfig(config);
       report = await approveCenterArticle({ center, id: argument, expectedRevision });
     } else {
-      throw new Error("Use intake, run, watch, or rollback <config.json>, review <config.json> [article-id], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, check-workflow <config.json> <workflow.json>, draft-workflow <config.json> <workflow.json> --version <version>, check-searches <config.json> <searches.json>, draft-searches <config.json> <searches.json>, or draft-issues <config.json> <issues.json> --version <version>.");
+      throw new Error("Use intake, run, watch, or rollback <config.json>, review <config.json> [article-id], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, check-workflow <config.json> <workflow.json>, draft-workflow <config.json> <workflow.json> --version <version>, check-searches <config.json> <searches.json>, draft-searches <config.json> <searches.json>, draft-issues <config.json> <issues.json> --version <version>, or export-desk <config.json> <folder>.");
     }
     if (report) {
       process.stdout.write(json(report));

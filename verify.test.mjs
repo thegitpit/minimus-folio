@@ -8031,6 +8031,67 @@ test("A dropped search list names queries the center does not answer", async () 
   }
 });
 
+test("A missing search becomes an unpublished draft and an edited draft is kept", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-search-draft-"));
+  try {
+    const center = join(temporary, "center");
+    const config = join(temporary, "folio-local.json");
+    const searches = join(temporary, "searches.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(join(temporary, "inbox"));
+    await writeFile(join(center, "articles", "export-file.json"), publishReviewJSON({
+      id: "export-file",
+      title: "Save and export",
+      document: {
+        type: "doc",
+        content: [
+          { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Export a spreadsheet" }] },
+        ],
+      },
+      publishable: true,
+    }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("export-file", "/help/files/export"),
+    ]));
+    await writeFile(config, JSON.stringify({
+      center: "center", inbox: "inbox", out: "site", pathPrefix: "/help", category: "Files",
+    }));
+    await writeFile(searches, JSON.stringify({
+      version: 1,
+      queries: ["export a spreadsheet", "reset a password"],
+    }));
+    const call = () => spawnSync(process.execPath, [
+      resolve("scripts/folio-local.mjs"), "draft-searches", config, searches,
+    ], { cwd: temporary, encoding: "utf8" });
+    const created = call();
+    assert.equal(created.status, 0, created.stderr);
+    const report = JSON.parse(created.stdout);
+    assert.deepEqual(report.drafted, [{
+      id: "search-reset-a-password",
+      path: "/help/reset-a-password",
+      query: "reset a password",
+      action: "created",
+    }]);
+    const draftPath = join(center, "articles", "search-reset-a-password.json");
+    const draft = JSON.parse(await readFile(draftPath, "utf8"));
+    assert.equal(draft.publishable, false);
+    assert.equal(draft.article.title, "reset a password");
+    assert.match(JSON.stringify(draft.document), /This search does not have a page yet/);
+    assert.equal(draft.approved_revision, undefined);
+    const catalog = JSON.parse(await readFile(join(center, "catalog.json"), "utf8"));
+    assert.equal(catalog.articles.some((row) => row.id === "search-reset-a-password"), true);
+    assert.equal(JSON.parse(call().stdout).drafted[0].action, "unchanged");
+
+    draft.document.value.content[0].content[0].text = "Send a reset link from the sign-in page.";
+    await writeFile(draftPath, `${JSON.stringify(draft, null, 2)}\n`);
+    const afterEdit = JSON.parse(call().stdout);
+    assert.equal(afterEdit.drafted.length, 0);
+    assert.match(await readFile(draftPath, "utf8"), /Send a reset link from the sign-in page/);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
 test("Intake stores the related articles a draft names", async () => {
   const named = parseImportedMarkdown([
     "---",

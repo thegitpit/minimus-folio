@@ -145,6 +145,8 @@ A saved GitHub or Linear issue export can draft what shipped.
 draft-issues writes an unapproved release section for each closed or
 completed issue that names center articles. The command does not call
 GitHub or Linear. A token in the file stops it before it writes.
+export-desk writes zendesk-articles.json for approved articles. Folio does
+not log in and does not push. HubSpot is not written.
 See the "Run the local publishing workflow" guide in the sample center or
 https://github.com/thegitpit/minimus-folio/blob/main/README.md#run-the-workflow-locally
 

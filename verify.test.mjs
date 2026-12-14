@@ -7968,6 +7968,67 @@ test("A saved issue export becomes an unapproved draft", async () => {
   }
 });
 
+test("An approved article exports as a Zendesk file and HubSpot is not written", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-desk-export-"));
+  try {
+    const center = join(temporary, "center");
+    const out = join(temporary, "desk");
+    const config = join(temporary, "folio-local.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(join(temporary, "inbox"));
+    await mkdir(out);
+    await writeFile(join(center, "articles", "save-and-export.json"), publishReviewJSON({
+      id: "save-and-export",
+      title: "Save and export",
+      document: {
+        type: "doc",
+        content: [
+          { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Export a spreadsheet" }] },
+          { type: "paragraph", content: [{ type: "text", text: "Save writes a file." }] },
+        ],
+      },
+      publishable: true,
+    }));
+    await writeFile(join(center, "articles", "draft-note.json"), publishReviewJSON({
+      id: "draft-note",
+      title: "Still a draft",
+      body: "Do not export this.",
+      publishable: true,
+    }));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("save-and-export", "/help/files/save-and-export", "Files"),
+      centerRow("draft-note", "/help/files/draft", "Files"),
+    ]));
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site", pathPrefix: "/help" }));
+    const approve = spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center, "--approve", "save-and-export",
+    ], { encoding: "utf8" });
+    assert.equal(approve.status, 0, approve.stderr);
+    const call = spawnSync(process.execPath, [
+      resolve("scripts/folio-local.mjs"), "export-desk", config, out,
+    ], { cwd: temporary, encoding: "utf8" });
+    assert.equal(call.status, 0, call.stderr);
+    const report = JSON.parse(call.stdout);
+    assert.deepEqual(report.zendesk, ["save-and-export"]);
+    assert.equal(report.omitted[0].id, "draft-note");
+    assert.match(report.hubspot, /does not write a HubSpot file/);
+    const exported = JSON.parse(await readFile(join(out, "zendesk-articles.json"), "utf8"));
+    assert.equal(exported.articles[0].draft, false);
+    assert.equal(exported.articles[0].title, "Save and export");
+    assert.match(exported.articles[0].body, /<h2>Export a spreadsheet<\/h2>/);
+    assert.match(exported.articles[0].body, /<p>Save writes a file\.<\/p>/);
+    assert.doesNotMatch(exported.articles[0].body, /<script|<style|javascript:/iu);
+    assert.equal(await readFile(join(out, "hubspot-articles.json"), "utf8").catch((error) => error.code), "ENOENT");
+    const inside = spawnSync(process.execPath, [
+      resolve("scripts/folio-local.mjs"), "export-desk", config, center,
+    ], { cwd: temporary, encoding: "utf8" });
+    assert.equal(inside.status, 1);
+    assert.match(inside.stderr, /outside the center/);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
 test("A dropped search list names queries the center does not answer", async () => {
   const temporary = await mkdtemp(join(tmpdir(), "folio-search-gaps-"));
   try {

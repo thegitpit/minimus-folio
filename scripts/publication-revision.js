@@ -2,7 +2,7 @@
 // the publisher must build the same JSON. Each side supplies the hash.
 
 import { canonicalJSONString } from "./canonical-json.js";
-import { revisionScreenshots } from "./screenshot-slot.js";
+import { previewFigureSlot, revisionScreenshots } from "./screenshot-slot.js";
 
 const APPROVED = /^[a-f0-9]{64}$/u;
 
@@ -49,8 +49,7 @@ export const verifiedScreenshotRecords = (slots, articleId, verifiedHashes) => {
   ));
 };
 
-export const reviewQueueReason = ({ inboxFile, releaseNotice, pictureOnly }) => {
-  if (pictureOnly) return "Screenshot";
+export const reviewQueueReason = ({ inboxFile, releaseNotice }) => {
   const facts = releaseNotice?.facts;
   if (facts && typeof facts === "object" && !Array.isArray(facts)) {
     const ids = Object.keys(facts).sort();
@@ -65,6 +64,17 @@ export const reviewQueueReason = ({ inboxFile, releaseNotice, pictureOnly }) => 
   }
   const articles = releaseNotice?.articles;
   if (articles && typeof articles === "object" && !Array.isArray(articles) && Object.keys(articles).length) return "Release note";
+  return "";
+};
+
+const IMAGE_HASH = /^[a-f0-9]{64}$/u;
+
+export const reviewChangeLabel = ({ wordsChanged, pictureChanged, pictureMissing }) => {
+  if (wordsChanged && pictureMissing) return "Words and picture missing";
+  if (wordsChanged && pictureChanged) return "Words and picture";
+  if (pictureMissing) return "Picture missing";
+  if (pictureChanged) return "Picture";
+  if (wordsChanged) return "Words";
   return "";
 };
 
@@ -178,7 +188,7 @@ export const articleForReviewQueue = (article) => ({
   confidence: article.metadata?.confidence ?? article.confidence,
 });
 
-export const centerReviewQueue = async ({ articles, slots, verifiedHashes, hashHex = sha256Hex } = {}) => {
+export const centerReviewQueue = async ({ articles, slots, verifiedHashes, snapshots, hashHex = sha256Hex } = {}) => {
   const rows = [];
   for (const source of articles || []) {
     const article = articleForReviewQueue(source);
@@ -189,14 +199,47 @@ export const centerReviewQueue = async ({ articles, slots, verifiedHashes, hashH
     const current = await hashHex(currentJSON);
     const wordsOnly = await hashHex(wordsJSON);
     const approved = String(article.approvedRevision || "").trim().toLowerCase();
+    const verified = verifiedSet(verifiedHashes);
+    const verifiedProvided = verifiedHashes instanceof Set || Array.isArray(verifiedHashes);
+    const articleSlots = (slots || []).filter((slot) => slot?.article === article.id);
+    const pictureMissing = screenshots.some((shot) => !shot.hash) || articleSlots.some((slot) => {
+      const hash = String(slot?.hash || "");
+      if (!IMAGE_HASH.test(hash)) return true;
+      return verifiedProvided && !verified.has(hash);
+    });
     if (approved === current) continue;
+    const prior = snapshots?.[article.id];
+    const priorShots = prior ? (Array.isArray(prior.screenshots) ? prior.screenshots : []) : null;
+    const priorWords = prior ? await hashHex(publicationCanonicalJSON({
+      id: prior.id || article.id,
+      path: prior.path || article.path,
+      title: prior.title ?? article.title,
+      category: prior.category ?? article.category,
+      document: prior.document || article.document,
+      related: prior.related,
+      screenshots: [],
+    })) : "";
     const pictureOnly = APPROVED.test(approved) && approved === wordsOnly && wordsOnly !== current;
+    const wordsChanged = prior
+      ? priorWords !== wordsOnly
+      : Boolean(APPROVED.test(approved) && !pictureOnly && approved !== wordsOnly);
+    const pictureChanged = pictureMissing || (priorShots
+      ? canonicalJSONString(priorShots) !== canonicalJSONString(screenshots)
+      : pictureOnly);
+    const change = reviewChangeLabel({ wordsChanged, pictureChanged, pictureMissing });
+    const sourceReason = reviewQueueReason({
+      inboxFile: article.inboxFile,
+      releaseNotice: article.releaseNotice,
+    });
+    const reason = change && sourceReason && change.startsWith("Words") ? `${change} · ${sourceReason}` : (change || sourceReason);
+    const beforeFigure = priorShots ? previewFigureSlot(priorShots.map((shot) => ({ ...shot, article: article.id })), article.id) : null;
+    const afterFigure = previewFigureSlot(articleSlots, article.id);
     const screenshotDigest = screenshots.length ? await hashHex(canonicalJSONString(screenshots)) : "";
     const proposal = dismissalProposal({
       inboxFile: article.inboxFile,
       inboxInput: article.inboxInput,
       releaseNotice: article.releaseNotice,
-      pictureOnly,
+      pictureOnly: pictureChanged && !wordsChanged,
       screenshotDigest,
       revision: current,
     });
@@ -204,11 +247,13 @@ export const centerReviewQueue = async ({ articles, slots, verifiedHashes, hashH
       id: article.id,
       title: article.title,
       status: APPROVED.test(approved) ? "stale" : "missing",
-      reason: reviewQueueReason({
-        inboxFile: article.inboxFile,
-        releaseNotice: article.releaseNotice,
-        pictureOnly,
-      }),
+      reason,
+      picture: pictureChanged ? {
+        beforeAlt: beforeFigure?.alt || "",
+        afterAlt: afterFigure?.alt || "",
+        missing: pictureMissing,
+        hash: afterFigure?.hash || "",
+      } : null,
       dismissed: proposalDismissed(article.dismissed, proposal),
       proposal,
     });

@@ -47,7 +47,7 @@ import {
   sectionKindsFromContent,
   startedByNote,
 } from "./review-bundle.js";
-import { FOLIO_REVISION_COMPARE_VERSION, compileRevisionComparison, revisionHealthSignals } from "./revision-compare.js";
+import { FOLIO_REVISION_COMPARE_VERSION, compileRevisionComparison, revisionHealthSignals, screenshotChangeNote } from "./revision-compare.js";
 import { createDraftSummary, DRAFT_SUMMARY_VERSION, isDraftSummary } from "./draft-summary.js";
 import {
   articleMarkdownFilename,
@@ -4649,8 +4649,83 @@ test("Center review queue lists a missing approval and a stale screenshot", asyn
     assert.equal(rows[0].status, "missing");
     assert.equal(rows[0].reason, "reset.md");
     assert.equal(rows[1].status, "stale");
-    assert.equal(rows[1].reason, "Screenshot");
+    assert.equal(rows[1].reason, "Picture");
+    assert.equal(rows[1].picture.afterAlt, "Password reset form");
+    assert.equal(screenshotChangeNote(rows[1].picture), "The screenshot is “Password reset form”.");
   });
+});
+
+test("A review row names words, a picture, or both", async () => {
+  const oldDocument = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Read an invoice." }] }],
+  };
+  const newDocument = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Read the new invoice." }] }],
+  };
+  const picture = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  const replacement = createHash("sha256").update(Uint8Array.of(1, 2, 3, 4)).digest("hex");
+  const bothPrior = {
+    id: "both-help",
+    path: "/help/both",
+    title: "Both",
+    category: "Account",
+    document: oldDocument,
+    screenshots: [{ alt: "Old invoice", field: "screenshot", hash: picture }],
+  };
+  const missingPrior = {
+    id: "missing-picture",
+    path: "/help/missing",
+    title: "Missing",
+    category: "Account",
+    document: oldDocument,
+    screenshots: [{ alt: "Password reset form", field: "screenshot", hash: picture }],
+  };
+  const wordsPrior = {
+    id: "words-only",
+    path: "/help/words",
+    title: "Words",
+    category: "Account",
+    document: oldDocument,
+  };
+  const article = (id, path, title, document, approved) => ({
+    id,
+    path,
+    title,
+    category: "Account",
+    document,
+    publishable: true,
+    metadata: { approved_revision: approved },
+  });
+  const rows = await centerReviewQueue({
+    articles: [
+      article("both-help", "/help/both", "Both", newDocument, publicationRevision(bothPrior)),
+      article("missing-picture", "/help/missing", "Missing", oldDocument, publicationRevision(missingPrior)),
+      article("words-only", "/help/words", "Words", newDocument, publicationRevision(wordsPrior)),
+    ],
+    slots: [
+      { alt: "New invoice", article: "both-help", field: "screenshot", hash: replacement },
+      { alt: "Password reset form", article: "missing-picture", field: "screenshot", hash: picture },
+    ],
+    verifiedHashes: [replacement],
+    snapshots: {
+      "both-help": bothPrior,
+      "missing-picture": missingPrior,
+      "words-only": wordsPrior,
+    },
+  });
+  assert.equal(rows.find((row) => row.id === "both-help").reason, "Words and picture");
+  assert.equal(screenshotChangeNote(rows.find((row) => row.id === "both-help").picture), "The screenshot alt text changed from “Old invoice” to “New invoice”.");
+  assert.equal(rows.find((row) => row.id === "missing-picture").reason, "Picture missing");
+  assert.equal(screenshotChangeNote(rows.find((row) => row.id === "missing-picture").picture), "The screenshot “Password reset form” is missing.");
+  assert.equal(rows.find((row) => row.id === "words-only").reason, "Words");
+  assert.equal(rows.find((row) => row.id === "words-only").picture, null);
+  for (const row of rows) {
+    assert.doesNotMatch(row.reason, new RegExp(picture));
+    assert.doesNotMatch(screenshotChangeNote(row.picture || {}), new RegExp(picture));
+    assert.doesNotMatch(screenshotChangeNote(row.picture || {}), new RegExp(replacement));
+  }
 });
 
 test("A dismissed inbox file stays out until its contents change, and a dismissed release update is not written again", async () => {
@@ -4837,6 +4912,26 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
   }));
   stale.publishable = true;
   stale.approved_revision = approved;
+  const oldDocument = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Read an invoice." }] }],
+  };
+  const newDocument = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Read the new invoice." }] }],
+  };
+  const bothSnapshot = {
+    id: "both-help",
+    path: "/help/both",
+    title: "Both",
+    category: "Account",
+    document: oldDocument,
+    screenshots: [{ alt: "Old invoice", field: "screenshot", hash: picture }],
+  };
+  const bothApproved = publicationRevision(bothSnapshot);
+  const both = JSON.parse(centerReviewJSON({ id: "both-help", title: "Both", document: newDocument }));
+  both.publishable = true;
+  both.approved_revision = bothApproved;
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.addInitScript(() => {
     window.showDirectoryPicker = async () => {
@@ -4848,11 +4943,12 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
   page.setDefaultTimeout(8000);
   page.on("dialog", (dialog) => dialog.accept());
   await page.goto(`http://127.0.0.1:${server.address().port}`);
-  await page.evaluate(async ({ catalog, missingReview, staleReview, slots, picture, png }) => {
+  await page.evaluate(async ({ catalog, missingReview, staleReview, bothReview, snapshotName, snapshot, slots, picture, png }) => {
     const storage = await navigator.storage.getDirectory();
     const folder = await storage.getDirectoryHandle("Queue center", { create: true });
     const articles = await folder.getDirectoryHandle("articles", { create: true });
     const images = await folder.getDirectoryHandle("images", { create: true });
+    const approved = await folder.getDirectoryHandle(".folio-approved", { create: true });
     const write = async (directory, name, data) => {
       const handle = await directory.getFileHandle(name, { create: true });
       const writable = await handle.createWritable();
@@ -4862,18 +4958,27 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
     await write(folder, "catalog.json", catalog);
     await write(articles, "reset-password.json", missingReview);
     await write(articles, "billing-help.json", staleReview);
+    await write(articles, "both-help.json", bothReview);
+    await write(approved, snapshotName, snapshot);
     await write(images, "slots.json", slots);
     await write(images, picture, Uint8Array.from(png));
   }, {
     catalog: centerCatalogJSON([
       centerRow("reset-password", "/help/reset"),
       centerRow("billing-help", "/help/billing"),
+      centerRow("both-help", "/help/both"),
     ]),
     missingReview: `${JSON.stringify(missing, null, 2)}\n`,
     staleReview: `${JSON.stringify(stale, null, 2)}\n`,
+    bothReview: `${JSON.stringify(both, null, 2)}\n`,
+    snapshotName: `${bothApproved}.json`,
+    snapshot: `${JSON.stringify(bothSnapshot, null, 2)}\n`,
     slots: `${JSON.stringify({
       version: 1,
-      slots: [{ alt: "Password reset form", article: "billing-help", field: "screenshot", hash: picture }],
+      slots: [
+        { alt: "Password reset form", article: "billing-help", field: "screenshot", hash: picture },
+        { alt: "New invoice", article: "both-help", field: "screenshot", hash: picture },
+      ],
     }, null, 2)}\n`,
     picture,
     png: [...ONE_PIXEL_PNG],
@@ -4887,7 +4992,14 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
   await expect(missingRow).toContainText("Not approved");
   await expect(missingRow).toContainText("reset.md");
   await expect(staleRow).toContainText("Approval is stale");
-  await expect(staleRow).toContainText("Screenshot");
+  await expect(staleRow).toContainText("Picture");
+  await expect(staleRow).toContainText("The screenshot is “Password reset form”.");
+  await expect(staleRow.locator("img")).toHaveAttribute("alt", "Password reset form");
+  const bothRow = page.locator('[data-review-queue-article="both-help"]');
+  await expect(bothRow).toContainText("Words and picture");
+  await expect(bothRow).toContainText("The screenshot alt text changed from “Old invoice” to “New invoice”.");
+  await expect(bothRow.locator("img")).toHaveAttribute("alt", "New invoice");
+  await expect(bothRow).not.toContainText(picture);
   await staleRow.click();
   await expect(page.locator("[data-writer-title]")).toHaveText("Billing");
   await page.locator('[data-surface="review"]').click();
@@ -5093,7 +5205,7 @@ test("A screenshot list refreshes every slot and a password writes nothing", asy
     });
     assert.deepEqual(rows.map((row) => row.id), ["reset-password", "billing-help"]);
     assert.deepEqual(rows.map((row) => row.status), ["stale", "stale"]);
-    assert.deepEqual(rows.map((row) => row.reason), ["Screenshot", "Screenshot"]);
+    assert.deepEqual(rows.map((row) => row.reason), ["Picture", "Picture"]);
     const blocked = spawnPublishCenter(center, out);
     assert.equal(blocked.status, 1);
     assert.match(blocked.stdout, /approval is stale/);
@@ -7751,7 +7863,7 @@ test("A stale app workflow fact becomes an unapproved draft", async () => {
       verifiedHashes: [],
     });
     assert.equal(rows[0].status, "stale");
-    assert.equal(rows[0].reason, "horizon");
+    assert.equal(rows[0].reason, "Words · horizon");
     const blockedPublish = spawnPublishCenter(center, out);
     assert.equal(blockedPublish.status, 1);
     assert.match(blockedPublish.stdout, /approval is stale/);

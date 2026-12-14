@@ -4549,6 +4549,14 @@ textarea:focus-visible,
   color: var(--muted);
 }
 
+.review-queue-row img {
+  width: 72px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: var(--radius-control);
+  background: var(--surface-muted, var(--line));
+}
+
 .review-dialog__group + .review-dialog__group {
   margin-top: var(--space-5);
 }

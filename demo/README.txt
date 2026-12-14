@@ -41,7 +41,8 @@ Storyblok export writes Richtext v2 or Blok JSON. The Blok mapping stays in
 this browser.
 
 Open center folder reads a shared catalog, review files, and images. Review
-lists each publishable article whose approval is missing or stale. Choosing
+lists each publishable article whose approval is missing or stale. The row
+says words, picture, or both. A missing image says picture missing. Choosing
 a row opens that article. Not relevant hides that row until the inbox file
 or release sentence changes, or the row is restored. Publish keeps the previous page until that revision
 is approved. With

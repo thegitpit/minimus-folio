@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "@playwright/test";
 import { saveScreenshotSlot } from "../center-folder.js";
-import { compileScreenshotSlot } from "./screenshot-slot.js";
+import { compileScreenshotSlot, slotIdentity } from "./screenshot-slot.js";
 
 const VIEWPORT = Object.freeze({ width: 1440, height: 960 });
 const MAX_PAGE_BYTES = 2 * 1024 * 1024;
@@ -89,6 +89,63 @@ export const readCaptureRecipe = (text, { recipeDirectory = "." } = {}) => {
   return { ok: true, slot: compiled.slot, url: page.url };
 };
 
+const hasSecret = (value) => (
+  Boolean(value) && typeof value === "object" && !Array.isArray(value)
+  && SECRET_KEYS.some((key) => Object.hasOwn(value, key))
+);
+
+const PASSWORD_ERROR = "The screenshot recipe cannot carry an account or a password.";
+
+const slotLabel = (raw) => {
+  const label = {};
+  if (typeof raw?.article === "string" && raw.article.trim()) label.article = raw.article.trim();
+  if (typeof raw?.step === "string" && raw.step.trim()) label.step = raw.step.trim();
+  else if (typeof raw?.field === "string" && raw.field.trim()) label.field = raw.field.trim();
+  return label;
+};
+
+export const readCaptureBatch = (text, { recipeDirectory = "." } = {}) => {
+  let raw;
+  try {
+    raw = JSON.parse(String(text ?? ""));
+  } catch {
+    return { ok: false, error: "The screenshot recipe is not valid JSON." };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "The screenshot recipe must be a JSON object." };
+  }
+  if (hasSecret(raw)) return { ok: false, error: PASSWORD_ERROR };
+  if (!Object.hasOwn(raw, "slots")) {
+    const one = readCaptureRecipe(text, { recipeDirectory });
+    return one.ok ? { ok: true, list: false, items: [one] } : one;
+  }
+  if (Object.hasOwn(raw, "version") && raw.version !== 1) {
+    return { ok: false, error: "Use version 1 for the screenshot recipe." };
+  }
+  if (!Array.isArray(raw.slots) || !raw.slots.length) {
+    return { ok: false, error: "Name at least one screenshot in the recipe." };
+  }
+  if (raw.slots.some((item) => hasSecret(item))) return { ok: false, error: PASSWORD_ERROR };
+  const items = [];
+  const seen = new Set();
+  for (const item of raw.slots) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      items.push({ ok: false, error: "Name the article, the step or screenshot field, the alt text, and a local page." });
+      continue;
+    }
+    const parsed = readCaptureRecipe(JSON.stringify(item), { recipeDirectory });
+    if (!parsed.ok) {
+      items.push({ ...slotLabel(item), ok: false, error: parsed.error });
+      continue;
+    }
+    const key = slotIdentity(parsed.slot);
+    if (seen.has(key)) return { ok: false, error: "Name each screenshot once." };
+    seen.add(key);
+    items.push({ ...parsed, ok: true });
+  }
+  return { ok: true, list: true, items };
+};
+
 const servePage = (html) => new Promise((ready, reject) => {
   const server = createServer((request, response) => {
     const url = new URL(request.url || "/", "http://127.0.0.1");
@@ -111,14 +168,15 @@ const servePage = (html) => new Promise((ready, reject) => {
   });
 });
 
-const capturePng = async (url) => {
+const capturePng = async (url, browser) => {
   const origin = new URL(url).origin;
-  const browser = await chromium.launch();
+  const ownBrowser = !browser;
+  const active = browser || await chromium.launch();
+  const context = await active.newContext({
+    viewport: VIEWPORT,
+    serviceWorkers: "block",
+  });
   try {
-    const context = await browser.newContext({
-      viewport: VIEWPORT,
-      serviceWorkers: "block",
-    });
     let blocked = false;
     await context.route("**/*", async (route) => {
       const target = new URL(route.request().url());
@@ -142,7 +200,8 @@ const capturePng = async (url) => {
     if (pageError) throw new Error("The screenshot page hit a script error.");
     return await page.screenshot({ type: "png" });
   } finally {
-    await browser.close();
+    await context.close();
+    if (ownBrowser) await active.close();
   }
 };
 
@@ -162,17 +221,7 @@ const pageUrl = async (recipe) => {
   return server;
 };
 
-export const captureScreenshot = async ({ center, recipe }) => {
-  const recipePath = resolve(recipe);
-  let recipeText;
-  try {
-    recipeText = await readFile(recipePath, "utf8");
-  } catch (error) {
-    if (error?.code === "ENOENT") throw new Error("The screenshot recipe was not found.");
-    throw error;
-  }
-  const parsed = readCaptureRecipe(recipeText, { recipeDirectory: dirname(recipePath) });
-  if (!parsed.ok) throw new Error(parsed.error);
+const resolveCenter = async (center) => {
   let root;
   try {
     root = await realpath(center);
@@ -181,6 +230,10 @@ export const captureScreenshot = async ({ center, recipe }) => {
     throw error;
   }
   if (!(await lstat(root)).isDirectory()) throw new Error("Use a center folder.");
+  return root;
+};
+
+const captureParsed = async ({ root, parsed, browser }) => {
   const reviewPath = join(root, "articles", `${parsed.slot.article}.json`);
   let reviewBefore;
   try {
@@ -192,7 +245,7 @@ export const captureScreenshot = async ({ center, recipe }) => {
   const opened = await pageUrl(parsed);
   let png;
   try {
-    png = await capturePng(opened.url);
+    png = await capturePng(opened.url, browser);
   } finally {
     await opened.close();
   }
@@ -220,6 +273,45 @@ export const captureScreenshot = async ({ center, recipe }) => {
   };
 };
 
+export const captureScreenshot = async ({ center, recipe }) => {
+  const recipePath = resolve(recipe);
+  let recipeText;
+  try {
+    recipeText = await readFile(recipePath, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") throw new Error("The screenshot recipe was not found.");
+    throw error;
+  }
+  const batch = readCaptureBatch(recipeText, { recipeDirectory: dirname(recipePath) });
+  if (!batch.ok) throw new Error(batch.error);
+  const root = await resolveCenter(center);
+  if (!batch.list) return captureParsed({ root, parsed: batch.items[0] });
+  const slots = [];
+  const failures = [];
+  const runnable = batch.items.some((item) => item.ok);
+  const browser = runnable ? await chromium.launch() : null;
+  try {
+    for (const item of batch.items) {
+      if (!item.ok) {
+        failures.push({ ...slotLabel(item), error: item.error });
+        continue;
+      }
+      try {
+        slots.push(await captureParsed({ root, parsed: item, browser }));
+      } catch (error) {
+        failures.push({
+          article: item.slot.article,
+          ...(item.slot.step ? { step: item.slot.step } : { field: item.slot.field }),
+          error: error?.message || "Screenshot capture failed.",
+        });
+      }
+    }
+  } finally {
+    if (browser) await browser.close();
+  }
+  return { slots, failures };
+};
+
 const parseArgs = (argv) => {
   let center = "";
   let recipe = "";
@@ -241,6 +333,7 @@ if (isMain) {
   try {
     const report = await captureScreenshot(parseArgs(process.argv));
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    if (report.failures?.length) process.exitCode = 1;
   } catch (error) {
     process.stderr.write(`${error?.message || "Screenshot capture failed."}\n`);
     process.exitCode = 1;

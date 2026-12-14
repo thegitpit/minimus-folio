@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "slots": [
+    {
+      "article": "folio-publish-a-help-center",
+      "field": "screenshot",
+      "alt": "Published help center home",
+      "page": "pages/publish-home.html"
+    },
+    {
+      "article": "folio-review-a-draft",
+      "field": "screenshot",
+      "alt": "Review queue with a waiting article",
+      "page": "pages/review.html"
+    }
+  ]
+}

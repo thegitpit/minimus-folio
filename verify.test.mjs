@@ -5001,6 +5001,131 @@ test("A local screenshot command fills one slot and does not approve the revisio
   });
 });
 
+test("A screenshot list refreshes every slot and a password writes nothing", async () => {
+  await withPublishDirs(async (center, out) => {
+    const recipePath = join(center, "screenshots.json");
+    const article = async (id, title, body) => {
+      const path = join(center, "articles", `${id}.json`);
+      await writeFile(path, publishReviewJSON({ id, title, body, publishable: true }));
+      const approval = spawnSync(process.execPath, [
+        resolve("scripts/publish-center.mjs"), "--center", center, "--approve", id,
+      ], { encoding: "utf8" });
+      assert.equal(approval.status, 0, approval.stderr);
+      return { path, approved: await readFile(path) };
+    };
+    await writeFile(join(center, "reset.html"), "<!DOCTYPE html><title>Reset</title><h1>Reset your password</h1>\n");
+    await writeFile(join(center, "billing.html"), "<!DOCTYPE html><title>Billing</title><h1>Read an invoice</h1>\n");
+    await writeFile(join(center, "export.html"), "<!DOCTYPE html><title>Export</title><h1>Export the file</h1>\n");
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password"),
+      centerRow("billing-help", "/help/billing"),
+      centerRow("export-file", "/help/export"),
+    ]));
+    await writeFile(join(center, "theme.json"), JSON.stringify({ layout: "preview" }));
+    const reset = await article("reset-password", "Reset your password", "Send a reset link.");
+    const billing = await article("billing-help", "Billing", "Read an invoice.");
+    const exported = await article("export-file", "Export", "Export the file.");
+    const published = runPublishCenter(center, out);
+    assert.deepEqual(published.blockers, []);
+    const beforeReset = await readFile(join(out, "help/reset-password/index.html"), "utf8");
+    const capture = async (recipe) => {
+      await writeFile(recipePath, JSON.stringify(recipe));
+      return spawnSync(process.execPath, [
+        resolve("scripts/capture-screenshot.mjs"),
+        "--center", center,
+        "--recipe", recipePath,
+      ], { encoding: "utf8", timeout: 60000 });
+    };
+    const secret = await capture({
+      version: 1,
+      slots: [
+        { article: "reset-password", field: "screenshot", alt: "Password reset form", page: "reset.html" },
+        { article: "billing-help", field: "screenshot", alt: "Invoice", page: "billing.html", password: "nope" },
+      ],
+    });
+    assert.equal(secret.status, 1, secret.stdout);
+    assert.match(secret.stderr, /account or a password/);
+    assert.equal(await readFile(join(center, "images", "slots.json")).catch((error) => error.code), "ENOENT");
+
+    const listed = await capture({
+      version: 1,
+      slots: [
+        { article: "reset-password", field: "screenshot", alt: "Password reset form", page: "reset.html" },
+        { article: "billing-help", field: "screenshot", alt: "Invoice", page: "billing.html" },
+      ],
+    });
+    assert.equal(listed.status, 0, listed.stderr);
+    const report = JSON.parse(listed.stdout);
+    assert.deepEqual(report.failures, []);
+    assert.deepEqual(report.slots.map((item) => item.article), ["reset-password", "billing-help"]);
+    assert.equal(report.slots[0].approved, false);
+    assert.notEqual(report.slots[0].hash, report.slots[1].hash);
+    for (const item of report.slots) {
+      const png = await readFile(join(center, "images", item.hash));
+      assert.equal(createHash("sha256").update(png).digest("hex"), item.hash);
+    }
+    assert.deepEqual(await readFile(reset.path), reset.approved);
+    assert.deepEqual(await readFile(billing.path), billing.approved);
+    const slots = JSON.parse(await readFile(join(center, "images", "slots.json"), "utf8"));
+    const rows = await centerReviewQueue({
+      articles: [
+        {
+          id: "reset-password",
+          path: "/help/reset-password",
+          title: "Reset your password",
+          category: "Account",
+          document: JSON.parse(reset.approved).document.value,
+          publishable: true,
+          metadata: JSON.parse(reset.approved),
+        },
+        {
+          id: "billing-help",
+          path: "/help/billing",
+          title: "Billing",
+          category: "Account",
+          document: JSON.parse(billing.approved).document.value,
+          publishable: true,
+          metadata: JSON.parse(billing.approved),
+        },
+      ],
+      slots: slots.slots,
+      verifiedHashes: report.slots.map((item) => item.hash),
+    });
+    assert.deepEqual(rows.map((row) => row.id), ["reset-password", "billing-help"]);
+    assert.deepEqual(rows.map((row) => row.status), ["stale", "stale"]);
+    assert.deepEqual(rows.map((row) => row.reason), ["Screenshot", "Screenshot"]);
+    const blocked = spawnPublishCenter(center, out);
+    assert.equal(blocked.status, 1);
+    assert.match(blocked.stdout, /approval is stale/);
+    assert.equal(await readFile(join(out, "help/reset-password/index.html"), "utf8"), beforeReset);
+
+    const partial = await capture({
+      version: 1,
+      slots: [
+        { article: "reset-password", field: "screenshot", alt: "Password reset form", page: "reset.html" },
+        { article: "billing-help", field: "screenshot", alt: "Invoice", page: "missing.html" },
+        { article: "export-file", step: "download", alt: "Export the file", page: "export.html" },
+      ],
+    });
+    assert.equal(partial.status, 1, partial.stdout);
+    const partialReport = JSON.parse(partial.stdout);
+    assert.deepEqual(partialReport.slots.map((item) => item.article), ["reset-password", "export-file"]);
+    assert.deepEqual(partialReport.failures, [{
+      article: "billing-help",
+      field: "screenshot",
+      error: "The screenshot page must be an HTML file on this machine.",
+    }]);
+    assert.equal(partialReport.slots[0].hash, report.slots[0].hash);
+    const after = JSON.parse(await readFile(join(center, "images", "slots.json"), "utf8"));
+    assert.deepEqual(after.slots.map((item) => item.article), ["billing-help", "export-file", "reset-password"]);
+    assert.equal(after.slots.find((item) => item.article === "billing-help").hash, report.slots[1].hash);
+    const exportPng = await readFile(join(center, "images", partialReport.slots[1].hash));
+    assert.equal(createHash("sha256").update(exportPng).digest("hex"), partialReport.slots[1].hash);
+    assert.deepEqual(await readFile(exported.path), exported.approved);
+    assert.deepEqual(await readFile(billing.path), billing.approved);
+  });
+});
+
 test("Publish the public directory from publishable rows only", async () => {
   const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
   await withPublishDirs(async (center, out) => {

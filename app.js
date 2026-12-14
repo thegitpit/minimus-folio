@@ -3339,7 +3339,8 @@ import {
       const button = document.createElement("button");
       button.type = "button";
       button.dataset.reviewQueueArticle = row.id;
-      const status = row.status === "missing" ? "Not approved" : "Approval is stale";
+      const status = row.status === "draft" ? "Unpublished"
+        : row.status === "missing" ? "Not approved" : "Approval is stale";
       const copy = document.createElement("span");
       const title = document.createElement("strong");
       title.textContent = row.title || row.id;
@@ -3374,7 +3375,8 @@ import {
       mark.dataset.reviewQueueDismiss = row.id;
       mark.textContent = restore ? "Restore" : "Not relevant";
       mark.addEventListener("click", () => { void markReviewQueueRow(row, restore); });
-      wrap.append(button, mark);
+      wrap.append(button);
+      if (row.proposal) wrap.append(mark);
       return wrap;
     };
     for (const row of waiting) list.append(addRow(row, false));

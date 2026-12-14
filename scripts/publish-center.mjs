@@ -3,7 +3,7 @@ import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, r
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { canonicalJSONString, contentFingerprint } from "./canonical-json.js";
-import { publicationCanonicalJSON, publicationContent, relatedNames } from "./publication-revision.js";
+import { documentPlainText, publicationCanonicalJSON, publicationContent, relatedNames, SEARCH_DRAFT_STUB } from "./publication-revision.js";
 import {
   parseScreenshotSlots,
   PREVIEW_FIGURE_ALT,
@@ -525,6 +525,11 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
     addressable.push({ id, path, title });
     if (raw?.publishable !== true && !includeDrafts && id !== approvalId) {
       skipped.push({ id, path, reason: "not publishable" });
+      continue;
+    }
+    const bodyText = documentPlainText(raw?.document?.value);
+    if (bodyText === SEARCH_DRAFT_STUB && id !== approvalId) {
+      skipped.push({ id, path, reason: "the search page has no answer yet" });
       continue;
     }
     if (supportConfidenceBlocksPublish(raw) && !includeDrafts && id !== approvalId) {
@@ -1569,7 +1574,7 @@ export const publishCenter = async ({
     blockers.push({ reason: "publish base repeats an article path" });
   }
   if (requireApproval) {
-    blockers.push(...skipped.filter(({ reason }) => reason !== "not publishable"));
+    blockers.push(...skipped.filter(({ reason }) => reason !== "not publishable" && reason !== "the search page has no answer yet"));
   }
   const manifest = {
     format: SITE_FORMAT,

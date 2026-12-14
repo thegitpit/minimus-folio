@@ -6,6 +6,18 @@ import { previewFigureSlot, revisionScreenshots } from "./screenshot-slot.js";
 
 const APPROVED = /^[a-f0-9]{64}$/u;
 
+export const SEARCH_DRAFT_STUB = "This search does not have a page yet.";
+
+export const documentPlainText = (node) => {
+  const walk = (value) => {
+    if (!value || typeof value !== "object") return "";
+    if (value.type === "text") return String(value.text || "");
+    const parts = (value.content || []).map(walk).filter(Boolean);
+    return parts.join(value.type === "paragraph" ? "" : " ");
+  };
+  return walk(node).replace(/\s+/gu, " ").trim();
+};
+
 export const relatedNames = (value) => {
   const list = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
   const seen = new Set();
@@ -179,6 +191,7 @@ export const articleForReviewQueue = (article) => ({
     : { type: "doc", content: [] },
   related: article.metadata?.related ?? article.related,
   publishable: article.publishable === true,
+  searchGap: article.metadata?.search_gap ?? article.searchGap ?? null,
   approvedRevision: article.metadata?.approved_revision ?? article.approvedRevision ?? "",
   inboxFile: article.metadata?.inbox_source?.file || article.inboxFile || "",
   inboxInput: article.metadata?.inbox_source?.input || article.inboxInput || "",
@@ -192,7 +205,21 @@ export const centerReviewQueue = async ({ articles, slots, verifiedHashes, snaps
   const rows = [];
   for (const source of articles || []) {
     const article = articleForReviewQueue(source);
-    if (!article.publishable || blocksPublish(article)) continue;
+    const searchQuery = typeof article.searchGap?.query === "string" ? article.searchGap.query : "";
+    if (!article.publishable) {
+      if (!searchQuery || blocksPublish(article)) continue;
+      rows.push({
+        id: article.id,
+        title: article.title,
+        status: "draft",
+        reason: searchQuery,
+        picture: null,
+        dismissed: false,
+        proposal: null,
+      });
+      continue;
+    }
+    if (blocksPublish(article)) continue;
     const screenshots = verifiedScreenshotRecords(slots, article.id, verifiedHashes);
     const currentJSON = publicationCanonicalJSON({ ...article, screenshots });
     const wordsJSON = publicationCanonicalJSON({ ...article, screenshots: [] });

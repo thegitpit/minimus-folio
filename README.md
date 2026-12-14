@@ -338,7 +338,7 @@ The check is read-only. A search is answered when an article title or heading co
 node scripts/folio-local.mjs draft-searches folio-local.json searches.json
 ```
 
-`draft-searches` writes an unpublished article for each missing phrase. The title is the phrase. The body says the page does not have an answer yet. It does not invent that answer, and it does not approve the article. A later run leaves an edited draft in place.
+`draft-searches` writes an unpublished article for each missing phrase. The title is the phrase. The body says the page does not have an answer yet. It does not invent that answer, and it does not approve the article. A later run leaves an edited draft in place. Review lists that draft and names the phrase. Publish leaves the page off the site while the body is still that sentence.
 
 ### Draft from a saved issue export
 

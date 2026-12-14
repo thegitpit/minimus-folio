@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Review lists an unpublished search draft and names the phrase. The row has no Not relevant button. Publish leaves that page off the site while the body still says it does not have an answer yet.
 - Opening a center article compares it with the last approved revision when that snapshot is in the folder. A picture-only change does not read as a rewritten paragraph. The sample guide keeps its own comparison. An existing comparison snapshot is left in place.
 - `export-desk` writes `zendesk-articles.json` for approved articles. The file has a title, an HTML body, and `draft: false`. Folio does not log in and does not push. HubSpot is not written, because its HTML allowlist is not published.
 - `draft-searches` writes an unpublished article for each search phrase that no title or heading contains. The body says the page does not have an answer yet. An edited draft is left in place. The article is not approved.

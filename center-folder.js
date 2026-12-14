@@ -378,9 +378,21 @@ const readCatalogFile = async (filesystem) => catalogFromBytes(await filesystem.
 
 const skipped = (id, reason, path = "") => ({ id: String(id || ""), path: String(path || ""), reason });
 
-const centerReviewMetadata = (raw) => Object.fromEntries(
-  ["approved_revision", "approval_policy", "inbox_source", "profile", "confidence", "release_notice", "related", "dismissed"].filter((key) => raw && Object.hasOwn(raw, key)).map((key) => [key, raw[key]]),
-);
+const searchGap = (raw) => {
+  const gap = raw?.search_gap;
+  const query = typeof gap?.query === "string" ? gap.query.replace(/\s+/gu, " ").trim() : "";
+  if (!query || query.length > 120 || /[\u0000-\u001f\u007f]/u.test(query)) return null;
+  return { query };
+};
+
+const centerReviewMetadata = (raw) => {
+  const metadata = Object.fromEntries(
+    ["approved_revision", "approval_policy", "inbox_source", "profile", "confidence", "release_notice", "related", "dismissed"].filter((key) => raw && Object.hasOwn(raw, key)).map((key) => [key, raw[key]]),
+  );
+  const gap = searchGap(raw);
+  if (gap) metadata.search_gap = gap;
+  return metadata;
+};
 
 const reviewMetadataFromBytes = (bytes) => {
   try {

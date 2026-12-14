@@ -4950,7 +4950,7 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
     category: "Account",
     document,
   };
-  await page.evaluate(async ({ catalog, missingReview, staleReview, bothReview, snapshotName, snapshot, billingSnapshotName, billingSnapshot, slots, picture, png }) => {
+  await page.evaluate(async ({ catalog, missingReview, staleReview, bothReview, searchReview, snapshotName, snapshot, billingSnapshotName, billingSnapshot, slots, picture, png }) => {
     const storage = await navigator.storage.getDirectory();
     const folder = await storage.getDirectoryHandle("Queue center", { create: true });
     const articles = await folder.getDirectoryHandle("articles", { create: true });
@@ -4966,6 +4966,7 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
     await write(articles, "reset-password.json", missingReview);
     await write(articles, "billing-help.json", staleReview);
     await write(articles, "both-help.json", bothReview);
+    await write(articles, "search-reset-a-password.json", searchReview);
     await write(approved, snapshotName, snapshot);
     await write(approved, billingSnapshotName, billingSnapshot);
     await write(images, "slots.json", slots);
@@ -4975,10 +4976,17 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
       centerRow("reset-password", "/help/reset"),
       centerRow("billing-help", "/help/billing"),
       centerRow("both-help", "/help/both"),
+      centerRow("search-reset-a-password", "/help/reset-a-password", "Files"),
     ]),
     missingReview: `${JSON.stringify(missing, null, 2)}\n`,
     staleReview: `${JSON.stringify(stale, null, 2)}\n`,
     bothReview: `${JSON.stringify(both, null, 2)}\n`,
+    searchReview: `${JSON.stringify({
+      article: { local_document_id: "search-reset-a-password", title: "reset a password" },
+      document: { format: "tiptap-json", value: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "This search does not have a page yet." }] }] } },
+      publishable: false,
+      search_gap: { query: "reset a password" },
+    }, null, 2)}\n`,
     snapshotName: `${bothApproved}.json`,
     snapshot: `${JSON.stringify(bothSnapshot, null, 2)}\n`,
     billingSnapshotName: `${approved}.json`,
@@ -5010,6 +5018,10 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
   await expect(bothRow).toContainText("The screenshot alt text changed from “Old invoice” to “New invoice”.");
   await expect(bothRow.locator("img")).toHaveAttribute("alt", "New invoice");
   await expect(bothRow).not.toContainText(picture);
+  const searchRow = page.locator('[data-review-queue-article="search-reset-a-password"]');
+  await expect(searchRow).toContainText("Unpublished");
+  await expect(searchRow).toContainText("reset a password");
+  await expect(page.locator('[data-review-queue-dismiss="search-reset-a-password"]')).toHaveCount(0);
   await staleRow.click();
   await expect(page.locator("[data-writer-title]")).toHaveText("Billing");
   await page.locator('[data-surface="review"]').click();
@@ -8116,6 +8128,54 @@ test("A dropped search list names queries the center does not answer", async () 
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
+});
+
+test("Review lists an unpublished search draft and publish leaves the stub off the site", async () => {
+  const stub = "This search does not have a page yet.";
+  const document = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: stub }] }] };
+  const rows = await centerReviewQueue({
+    articles: [{
+      id: "search-reset-a-password",
+      path: "/help/reset-a-password",
+      title: "reset a password",
+      category: "Files",
+      document,
+      publishable: false,
+      metadata: { search_gap: { query: "reset a password" } },
+    }],
+    slots: [],
+    verifiedHashes: [],
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, "draft");
+  assert.equal(rows[0].reason, "reset a password");
+  assert.equal(rows[0].proposal, null);
+
+  await withPublishDirs(async (center, out) => {
+    const review = JSON.parse(publishReviewJSON({
+      id: "search-reset-a-password",
+      title: "reset a password",
+      document,
+      publishable: true,
+    }));
+    review.search_gap = { query: "reset a password" };
+    review.approved_revision = publicationRevision({
+      id: "search-reset-a-password",
+      path: "/help/reset-a-password",
+      title: "reset a password",
+      category: "Files",
+      document,
+    });
+    await writeFile(join(center, "articles", "search-reset-a-password.json"), `${JSON.stringify(review, null, 2)}\n`);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("search-reset-a-password", "/help/reset-a-password", "Files"),
+    ]));
+    const published = runPublishCenter(center, out);
+    assert.deepEqual(published.published, []);
+    assert.equal(published.skipped[0].reason, "the search page has no answer yet");
+    assert.equal(published.blockers.length, 0);
+    assert.equal(await readFile(join(out, "help/reset-a-password/index.html"), "utf8").catch((error) => error.code), "ENOENT");
+  });
 });
 
 test("A missing search becomes an unpublished draft and an edited draft is kept", async () => {

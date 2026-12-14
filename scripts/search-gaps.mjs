@@ -5,6 +5,7 @@ import { compileCenterReview } from "../center-folder.js";
 import { IMPORTED_DRAFT_MAX_BYTES } from "../draft-portability.js";
 import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
 import { replaceCenterInput } from "./publish-center.mjs";
+import { SEARCH_DRAFT_STUB } from "./publication-revision.js";
 
 const FILE_KEYS = new Set(["version", "queries"]);
 const QUERY_LIMIT = 80;
@@ -123,7 +124,7 @@ export const checkSearchGaps = async ({ center, source }) => {
   };
 };
 
-const STUB = "This search does not have a page yet.";
+const STUB = SEARCH_DRAFT_STUB;
 const ARTICLE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "");
@@ -168,6 +169,7 @@ export const draftSearchGaps = async ({ center, source, pathPrefix = "/guides", 
       document: stubDocument(),
       notes: notesWithStartedBy(undefined, startedByNote({ source: "Release", filename: "searches.json" })),
       publishable: false,
+      metadata: { search_gap: { query } },
     });
     await replaceCenterInput(articlePath, jsonText(review), null);
     rows.push({ id, path, category, updated: new Date().toISOString() });

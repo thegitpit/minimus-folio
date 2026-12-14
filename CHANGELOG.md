@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `draft-issues` reads a saved GitHub or Linear export and writes an unapproved release draft for each shipped issue that names center articles. The command does not call GitHub or Linear. A token or a password stops it before it writes. Open issues and pull requests are skipped.
 - `check-searches` reads a dropped list of search phrases and names the ones no article title or heading contains. The check is read-only. It does not load an analytics script.
 - A review row says words, picture, or both. A missing image says picture missing. The row names the old alt text and the new alt text, and it does not print the image hash. Choosing the row still opens that article.
 - A screenshot recipe can list slots. `capture-screenshot.mjs` writes a PNG for each one and leaves the approved revision as it was. A failed slot is reported and the other slots are still written. A password on the recipe stops the command before it writes.

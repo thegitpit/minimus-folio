@@ -7880,6 +7880,94 @@ test("A stale app workflow fact becomes an unapproved draft", async () => {
   }
 });
 
+test("A saved issue export becomes an unapproved draft", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-issue-draft-"));
+  try {
+    const center = join(temporary, "center");
+    const config = join(temporary, "folio-local.json");
+    const issues = join(temporary, "issues.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(join(temporary, "inbox"));
+    const writeArticle = (id, title, body) => writeFile(
+      join(center, "articles", `${id}.json`),
+      publishReviewJSON({ id, title, body, publishable: true }),
+    );
+    await writeArticle("save-and-export", "Save and export", "Save writes a forecast file.");
+    await writeArticle("export-file", "Export a file", "Export stays on this machine.");
+    await writeArticle("share-a-file", "Share a file", "Share a file you keep.");
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("save-and-export", "/help/files/save-and-export"),
+      centerRow("export-file", "/help/files/export"),
+      centerRow("share-a-file", "/help/files/share"),
+    ]));
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site", pathPrefix: "/help" }));
+    const call = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], {
+      cwd: temporary,
+      encoding: "utf8",
+    });
+    const approve = spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center, "--approve", "save-and-export",
+    ], { encoding: "utf8" });
+    assert.equal(approve.status, 0, approve.stderr);
+    const savePath = join(center, "articles", "save-and-export.json");
+    const approved = JSON.parse(await readFile(savePath, "utf8")).approved_revision;
+    const before = await readFile(savePath, "utf8");
+
+    await writeFile(issues, JSON.stringify([
+      { number: 12, title: "Save writes a file.", state: "CLOSED", articles: ["save-and-export"], token: "nope" },
+    ]));
+    const secret = call("draft-issues", config, issues, "--version", "1.7.0");
+    assert.equal(secret.status, 1);
+    assert.match(secret.stderr, /token or a password/);
+    assert.equal(await readFile(savePath, "utf8"), before);
+
+    await writeFile(issues, JSON.stringify([
+      { number: 12, title: "Save writes a file.", state: "CLOSED" },
+    ]));
+    const unnamed = call("draft-issues", config, issues, "--version", "1.7.0");
+    assert.equal(unnamed.status, 1);
+    assert.match(unnamed.stderr, /Name the articles for issue 12/);
+    assert.equal(await readFile(savePath, "utf8"), before);
+
+    await writeFile(issues, JSON.stringify([
+      { number: 12, title: "Save writes a file.", state: "CLOSED", articles: ["save-and-export"] },
+      { number: 13, title: "Still open.", state: "OPEN", articles: ["save-and-export"] },
+      { number: 14, title: "A pull request.", state: "CLOSED", pull_request: { url: "https://example.test/pull/14" }, articles: ["export-file"] },
+    ]));
+    const drafted = call("draft-issues", config, issues, "--version", "1.7.0");
+    assert.equal(drafted.status, 0, drafted.stderr);
+    const report = JSON.parse(drafted.stdout);
+    assert.equal(report.status, "complete");
+    assert.deepEqual(report.drafted, [{ id: "issue-12", articles: ["save-and-export"] }]);
+    assert.deepEqual(report.skipped.map((item) => item.id), ["issue-13", "issue-14"]);
+    const saved = JSON.parse(await readFile(savePath, "utf8"));
+    assert.match(JSON.stringify(saved.document), /Save writes a file/);
+    assert.equal(saved.approved_revision, approved);
+    assert.equal(saved.publishable, true);
+
+    await writeFile(issues, JSON.stringify({
+      issues: [{
+        identifier: "ENG-14",
+        title: "Export writes a spreadsheet.",
+        state: { type: "completed", name: "Done" },
+        articles: ["export-file", "share-a-file"],
+      }],
+    }));
+    const shared = call("draft-issues", config, issues, "--version", "1.8.0");
+    assert.equal(shared.status, 0, shared.stderr);
+    const sharedReport = JSON.parse(shared.stdout);
+    assert.deepEqual(sharedReport.drafted, [{ id: "eng-14", articles: ["export-file", "share-a-file"] }]);
+    const exported = JSON.parse(await readFile(join(center, "articles", "export-file.json"), "utf8"));
+    const sharedFile = JSON.parse(await readFile(join(center, "articles", "share-a-file.json"), "utf8"));
+    assert.match(JSON.stringify(exported.document), /Export writes a spreadsheet/);
+    assert.match(JSON.stringify(sharedFile.document), /Export writes a spreadsheet/);
+    assert.deepEqual(exported.release_notice.facts["eng-14"].articles, ["export-file", "share-a-file"]);
+    assert.equal(exported.approved_revision, undefined);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
 test("A dropped search list names queries the center does not answer", async () => {
   const temporary = await mkdtemp(join(tmpdir(), "folio-search-gaps-"));
   try {

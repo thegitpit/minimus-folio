@@ -136,6 +136,9 @@ current sentence. The check is read-only. draft-workflow writes that
 sentence into an unapproved release draft. Name the version, such as 1.6.0.
 A missing article stops the command. Screenshots, analytics, and host
 setup stay out of that file.
+A dropped searches.json lists phrases customers typed. check-searches names
+the phrases no article title or heading contains. The check is read-only.
+It does not load an analytics script.
 See the "Run the local publishing workflow" guide in the sample center or
 https://github.com/thegitpit/minimus-folio/blob/main/README.md#run-the-workflow-locally
 

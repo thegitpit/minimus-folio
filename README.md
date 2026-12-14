@@ -342,7 +342,7 @@ node scripts/folio-local.mjs draft-searches folio-local.json searches.json
 
 ### Draft from a saved issue export
 
-Save a GitHub or Linear issue export on this machine. Folio does not call GitHub or Linear. A closed or completed issue that names center articles becomes an unapproved release draft. An open issue and a pull request are skipped. A token or a password in the file stops the command before it writes.
+Save a GitHub or Linear issue export on this machine. Folio does not call GitHub or Linear. A closed or completed issue becomes an unapproved release draft. Name `articles` when the issue should update those center ids. Leave `articles` out and the issue title is matched to one article title or heading. Spacing and capitals can differ. No match, or more than one match, is skipped. An open issue and a pull request are skipped. A token or a password in the file stops the command before it writes.
 
 ```json
 [

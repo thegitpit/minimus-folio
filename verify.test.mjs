@@ -7963,8 +7963,11 @@ test("A saved issue export becomes an unapproved draft", async () => {
       { number: 12, title: "Save writes a file.", state: "CLOSED" },
     ]));
     const unnamed = call("draft-issues", config, issues, "--version", "1.7.0");
-    assert.equal(unnamed.status, 1);
-    assert.match(unnamed.stderr, /Name the articles for issue 12/);
+    assert.equal(unnamed.status, 0, unnamed.stderr);
+    assert.deepEqual(JSON.parse(unnamed.stdout).skipped, [{
+      id: "issue-12",
+      reason: "No article title or heading matches this issue.",
+    }]);
     assert.equal(await readFile(savePath, "utf8"), before);
 
     await writeFile(issues, JSON.stringify([
@@ -8001,6 +8004,41 @@ test("A saved issue export becomes an unapproved draft", async () => {
     assert.match(JSON.stringify(sharedFile.document), /Export writes a spreadsheet/);
     assert.deepEqual(exported.release_notice.facts["eng-14"].articles, ["export-file", "share-a-file"]);
     assert.equal(exported.approved_revision, undefined);
+
+    const exportBefore = await readFile(join(center, "articles", "export-file.json"), "utf8");
+    await writeFile(issues, JSON.stringify([
+      { number: 20, title: "export a file", state: "closed" },
+      { number: 21, title: "No such page", state: "closed" },
+    ]));
+    const matched = call("draft-issues", config, issues, "--version", "1.9.0");
+    assert.equal(matched.status, 0, matched.stderr);
+    const matchedReport = JSON.parse(matched.stdout);
+    assert.deepEqual(matchedReport.drafted, [{ id: "issue-20", articles: ["export-file"] }]);
+    assert.deepEqual(matchedReport.skipped, [{
+      id: "issue-21",
+      reason: "No article title or heading matches this issue.",
+    }]);
+    const sharePath = join(center, "articles", "share-a-file.json");
+    const shareArticle = JSON.parse(await readFile(sharePath, "utf8"));
+    shareArticle.document.value.content.unshift({
+      type: "heading",
+      attrs: { level: 2 },
+      content: [{ type: "text", text: "Export a file" }],
+    });
+    await writeFile(sharePath, JSON.stringify(shareArticle));
+    await writeFile(issues, JSON.stringify([
+      { number: 22, title: "Export a file", state: "closed" },
+    ]));
+    const ambiguous = call("draft-issues", config, issues, "--version", "1.10.0");
+    assert.equal(ambiguous.status, 0, ambiguous.stderr);
+    assert.deepEqual(JSON.parse(ambiguous.stdout).drafted, []);
+    assert.deepEqual(JSON.parse(ambiguous.stdout).skipped, [{
+      id: "issue-22",
+      reason: "More than one article matches this issue.",
+    }]);
+    assert.equal(await readFile(join(center, "articles", "export-file.json"), "utf8") !== exportBefore, true);
+    const afterAmbiguous = JSON.parse(await readFile(join(center, "articles", "export-file.json"), "utf8"));
+    assert.equal(afterAmbiguous.release_notice?.updates?.["1.10.0"], undefined);
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

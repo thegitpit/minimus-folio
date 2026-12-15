@@ -1,5 +1,5 @@
-import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { publicationRevision } from "./publish-center.mjs";
 
 const DATA_URI_LIMIT = 200_000;
@@ -83,15 +83,27 @@ const inside = (parent, child) => {
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !rel.startsWith(".."));
 };
 
+// Resolves symlinks in the part of the path that exists, so a folder that is not made yet still compares by its real location.
+const realLocation = async (path) => {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    const parent = dirname(path);
+    if (parent === path) return path;
+    return join(await realLocation(parent), basename(path));
+  }
+};
+
 export const exportDeskArticles = async ({ center, out }) => {
   const centerRoot = await lstat(center).then(async (info) => {
     if (!info.isDirectory()) throw new Error("Use a center folder.");
-    return center;
+    return realpath(center);
   }).catch((error) => {
     if (error?.code === "ENOENT") throw new Error("The center folder was not found.");
     throw error;
   });
-  const outRoot = out;
+  const outRoot = await realLocation(out);
   if (inside(centerRoot, outRoot) || inside(outRoot, centerRoot)) {
     throw new Error("Choose an export folder outside the center.");
   }

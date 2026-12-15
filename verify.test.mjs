@@ -8100,6 +8100,17 @@ test("An approved article exports as a Zendesk file and HubSpot is not written",
     ], { cwd: temporary, encoding: "utf8" });
     assert.equal(inside.status, 1);
     assert.match(inside.stderr, /outside the center/);
+    const alias = join(temporary, "center-link");
+    await symlink(center, alias, "dir");
+    for (const target of [alias, join(alias, "desk")]) {
+      const linked = spawnSync(process.execPath, [
+        resolve("scripts/folio-local.mjs"), "export-desk", config, target,
+      ], { cwd: temporary, encoding: "utf8" });
+      assert.equal(linked.status, 1, linked.stdout);
+      assert.match(linked.stderr, /outside the center/);
+    }
+    assert.equal(await readFile(join(center, "zendesk-articles.json")).catch((error) => error.code), "ENOENT");
+    assert.equal(await readFile(join(center, "desk", "zendesk-articles.json")).catch((error) => error.code), "ENOENT");
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

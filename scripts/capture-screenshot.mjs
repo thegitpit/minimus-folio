@@ -1,12 +1,27 @@
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { lstat, readFile, realpath, rename, mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "@playwright/test";
-import { saveScreenshotSlot } from "../center-folder.js";
-import { compileScreenshotSlot, slotIdentity } from "./screenshot-slot.js";
+import { readScreenshotSlots, saveScreenshotSlot } from "../center-folder.js";
+import { compileScreenshotSlot, localDate, slotIdentity } from "./screenshot-slot.js";
 
 const VIEWPORT = Object.freeze({ width: 1440, height: 960 });
+
+// Every capture opens with these settings, so the same page gives the same pixels.
+export const CAPTURE_CONTEXT = Object.freeze({
+  viewport: VIEWPORT,
+  deviceScaleFactor: 1,
+  locale: "en-US",
+  timezoneId: "UTC",
+  colorScheme: "light",
+  reducedMotion: "reduce",
+  serviceWorkers: "block",
+});
+
+// A pixel counts as changed when any channel moves by more than this. It absorbs anti-aliasing.
+export const PIXEL_TOLERANCE = 32;
 const MAX_PAGE_BYTES = 2 * 1024 * 1024;
 const SECRET_KEYS = ["account", "authorization", "cookie", "password", "secret", "token"];
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1"]);
@@ -170,12 +185,7 @@ const servePage = (html) => new Promise((ready, reject) => {
 
 const capturePng = async (url, browser) => {
   const origin = new URL(url).origin;
-  const ownBrowser = !browser;
-  const active = browser || await chromium.launch();
-  const context = await active.newContext({
-    viewport: VIEWPORT,
-    serviceWorkers: "block",
-  });
+  const context = await browser.newContext({ ...CAPTURE_CONTEXT, viewport: { ...VIEWPORT } });
   try {
     let blocked = false;
     await context.route("**/*", async (route) => {
@@ -198,11 +208,84 @@ const capturePng = async (url, browser) => {
     }
     if (blocked) throw new Error("The screenshot page tried to reach another machine.");
     if (pageError) throw new Error("The screenshot page hit a script error.");
-    return await page.screenshot({ type: "png" });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    return await page.screenshot({ type: "png", animations: "disabled", caret: "hide" });
   } finally {
     await context.close();
-    if (ownBrowser) await active.close();
   }
+};
+
+// Decodes both images in the Chromium the command already runs, so no image package is needed.
+export const comparePngs = async (browser, before, after) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    return await page.evaluate(async ({ left, right, tolerance }) => {
+      const decode = async (base64) => {
+        const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const context2d = canvas.getContext("2d", { willReadFrequently: true });
+        context2d.drawImage(bitmap, 0, 0);
+        return context2d.getImageData(0, 0, bitmap.width, bitmap.height);
+      };
+      const a = await decode(left);
+      const b = await decode(right);
+      if (a.width !== b.width || a.height !== b.height) {
+        return { sameSize: false, width: b.width, height: b.height, changedPixels: null };
+      }
+      let changedPixels = 0;
+      for (let index = 0; index < a.data.length; index += 4) {
+        if (Math.abs(a.data[index] - b.data[index]) > tolerance
+          || Math.abs(a.data[index + 1] - b.data[index + 1]) > tolerance
+          || Math.abs(a.data[index + 2] - b.data[index + 2]) > tolerance
+          || Math.abs(a.data[index + 3] - b.data[index + 3]) > tolerance) changedPixels += 1;
+      }
+      return { sameSize: true, width: a.width, height: a.height, changedPixels };
+    }, {
+      left: Buffer.from(before).toString("base64"),
+      right: Buffer.from(after).toString("base64"),
+      tolerance: PIXEL_TOLERANCE,
+    });
+  } finally {
+    await context.close();
+  }
+};
+
+const sha256Hex = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+// The slot's current image, only when its bytes still pass their hash.
+const currentImage = async (filesystem, slot) => {
+  const recorded = (await readScreenshotSlots(filesystem))
+    .find((item) => slotIdentity(item) === slotIdentity(slot));
+  if (!recorded?.hash) return null;
+  const bytes = await filesystem.readFile(`images/${recorded.hash}`);
+  if (!bytes?.byteLength || sha256Hex(bytes) !== recorded.hash) return null;
+  return { hash: recorded.hash, bytes };
+};
+
+const pictureChange = async (browser, previous, png) => {
+  if (!previous) return { change: "new" };
+  if (Buffer.from(previous.bytes).equals(Buffer.from(png))) {
+    return { change: "unchanged", changedPixels: 0, changedPercent: 0 };
+  }
+  let measured;
+  try {
+    measured = await comparePngs(browser, previous.bytes, png);
+  } catch {
+    return { change: "new" };
+  }
+  if (!measured.sameSize) return { change: "changed" };
+  const total = measured.width * measured.height;
+  const changedPercent = total ? Number(((measured.changedPixels / total) * 100).toFixed(3)) : 0;
+  return {
+    change: measured.changedPixels ? "changed" : "unchanged",
+    changedPixels: measured.changedPixels,
+    changedPercent,
+  };
 };
 
 const pageUrl = async (recipe) => {
@@ -249,13 +332,18 @@ const captureParsed = async ({ root, parsed, browser }) => {
   } finally {
     await opened.close();
   }
+  const filesystem = nodeFilesystem(root);
+  const previous = await currentImage(filesystem, parsed.slot);
+  const measured = await pictureChange(browser, previous, png);
+  const checked = localDate();
   const saved = await saveScreenshotSlot({
-    filesystem: nodeFilesystem(root),
+    filesystem,
     article: parsed.slot.article,
     step: parsed.slot.step,
     field: parsed.slot.field,
     alt: parsed.slot.alt,
-    bytes: png,
+    checked,
+    ...(measured.change === "unchanged" ? { hash: previous.hash } : { bytes: png }),
   });
   if (!saved.ok) throw new Error(saved.error || "The screenshot slot could not be saved.");
   const reviewAfter = await readFile(reviewPath);
@@ -269,6 +357,8 @@ const captureParsed = async ({ root, parsed, browser }) => {
     hash: saved.slot.hash,
     file: `images/${saved.slot.hash}`,
     page: opened.url,
+    ...measured,
+    checked,
     approved: false,
   };
 };
@@ -285,7 +375,14 @@ export const captureScreenshot = async ({ center, recipe }) => {
   const batch = readCaptureBatch(recipeText, { recipeDirectory: dirname(recipePath) });
   if (!batch.ok) throw new Error(batch.error);
   const root = await resolveCenter(center);
-  if (!batch.list) return captureParsed({ root, parsed: batch.items[0] });
+  if (!batch.list) {
+    const browser = await chromium.launch();
+    try {
+      return await captureParsed({ root, parsed: batch.items[0], browser });
+    } finally {
+      await browser.close();
+    }
+  }
   const slots = [];
   const failures = [];
   const runnable = batch.items.some((item) => item.ok);

@@ -124,7 +124,10 @@ Chromium verification, release-note drafts, and section pattern reference.
 A screenshot recipe can write PNGs of pages on this machine into center
 slots. A list names each slot. A password stops the command before it
 writes. That command does not approve the revision, and it is not in
-this portable demo. The sample list is screenshots.json.
+this portable demo. The sample list is screenshots.json. Every capture
+uses the same browser settings. When the page looks the same, the slot
+keeps its picture and the approval stays current. Review lists an
+approved picture that has not been captured for more than a year.
 A release JSON can add a change section to an existing article, create an
 unpublished draft, or name one fact that updates every article that shares it.
 A later release of that fact has to include each of those articles. Those

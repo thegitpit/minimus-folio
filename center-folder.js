@@ -525,11 +525,12 @@ const screenshotSlotWritable = (filesystem) => (
 
 // Records the slot and, when bytes are passed, the image hash under images/.
 // It does not write the article, so new or changed bytes do not approve the revision.
-export const saveScreenshotSlot = async ({ filesystem, article, step, field, alt, hash, bytes } = {}) => {
+// checked is the date a capture looked at the page. It is not part of the revision.
+export const saveScreenshotSlot = async ({ filesystem, article, step, field, alt, hash, bytes, checked } = {}) => {
   if (!screenshotSlotWritable(filesystem)) {
     return { ok: false, wrote: false, error: "This center folder is read-only. The screenshot slot was not written." };
   }
-  const compiled = compileScreenshotSlot({ article, step, field, alt, hash });
+  const compiled = compileScreenshotSlot({ article, step, field, alt, hash, checked });
   if (!compiled.ok) return { ok: false, wrote: false, error: compiled.error };
   try {
     return await withCenterWriteLock(filesystem, async () => {

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `capture-screenshot.mjs` opens every page with the same settings: en-US, UTC, light colors, reduced motion, 1440×960 at scale 1, no caret, and animations stopped. It compares each capture with the slot's current picture. When no pixel moved by more than 32 in any color channel, the slot keeps its old image and the approval stays current. The report says `new`, `changed`, or `unchanged` and counts the changed pixels. The first run after this change can report every slot as changed once.
+- Each capture records a `checked` date on the slot. The date is not part of the approved revision. Review lists an approved article whose picture has not been checked for more than a year. Not relevant hides that row until the picture is captured again.
 - `draft-issues` can match a shipped issue title to one article title or heading when the export does not name articles. No match, or more than one match, is skipped. Naming `articles` still updates those ids. The command does not call GitHub or Linear.
 - Review lists an unpublished search draft and names the phrase. The row has no Not relevant button. Publish leaves that page off the site while the body still says it does not have an answer yet.
 - Opening a center article compares it with the last approved revision when that snapshot is in the folder. A picture-only change does not read as a rewritten paragraph. The sample guide keeps its own comparison. An existing comparison snapshot is left in place.

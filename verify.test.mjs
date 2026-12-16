@@ -76,7 +76,23 @@ import {
 import { publicationRevision } from "./scripts/publish-center.mjs";
 import { importMarkdownInbox } from "./scripts/folio-local.mjs";
 import { generateReleaseNotes } from "./scripts/generate-release-notes.mjs";
-import { centerReviewQueue, publicationCanonicalJSON, sha256Hex } from "./scripts/publication-revision.js";
+import {
+  centerReviewQueue,
+  PICTURE_AGE_DAYS,
+  proposalDismissed,
+  publicationCanonicalJSON,
+  sha256Hex,
+  withDismissal,
+} from "./scripts/publication-revision.js";
+import { CAPTURE_CONTEXT, PIXEL_TOLERANCE, captureScreenshot } from "./scripts/capture-screenshot.mjs";
+import {
+  checkedDate,
+  daysBetween,
+  localDate,
+  parseScreenshotSlots,
+  revisionScreenshots,
+  serializeScreenshotSlots,
+} from "./scripts/screenshot-slot.js";
 import * as centerFolderApi from "./center-folder.js";
 import { patternDefinition, validateMacroDefinition } from "./section-editor/pattern-definitions.js";
 import {
@@ -4932,6 +4948,16 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
   const both = JSON.parse(centerReviewJSON({ id: "both-help", title: "Both", document: newDocument }));
   both.publishable = true;
   both.approved_revision = bothApproved;
+  const aged = JSON.parse(centerReviewJSON({ id: "aged-help", title: "Aged", document }));
+  aged.publishable = true;
+  aged.approved_revision = publicationRevision({
+    id: "aged-help",
+    path: "/help/aged",
+    title: "Aged",
+    category: "Account",
+    document,
+    screenshots: [{ alt: "Old export", field: "screenshot", hash: picture }],
+  });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.addInitScript(() => {
     window.showDirectoryPicker = async () => {
@@ -4950,7 +4976,7 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
     category: "Account",
     document,
   };
-  await page.evaluate(async ({ catalog, missingReview, staleReview, bothReview, searchReview, snapshotName, snapshot, billingSnapshotName, billingSnapshot, slots, picture, png }) => {
+  await page.evaluate(async ({ catalog, missingReview, staleReview, bothReview, agedReview, searchReview, snapshotName, snapshot, billingSnapshotName, billingSnapshot, slots, picture, png }) => {
     const storage = await navigator.storage.getDirectory();
     const folder = await storage.getDirectoryHandle("Queue center", { create: true });
     const articles = await folder.getDirectoryHandle("articles", { create: true });
@@ -4966,6 +4992,7 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
     await write(articles, "reset-password.json", missingReview);
     await write(articles, "billing-help.json", staleReview);
     await write(articles, "both-help.json", bothReview);
+    await write(articles, "aged-help.json", agedReview);
     await write(articles, "search-reset-a-password.json", searchReview);
     await write(approved, snapshotName, snapshot);
     await write(approved, billingSnapshotName, billingSnapshot);
@@ -4976,8 +5003,10 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
       centerRow("reset-password", "/help/reset"),
       centerRow("billing-help", "/help/billing"),
       centerRow("both-help", "/help/both"),
+      centerRow("aged-help", "/help/aged"),
       centerRow("search-reset-a-password", "/help/reset-a-password", "Files"),
     ]),
+    agedReview: `${JSON.stringify(aged, null, 2)}\n`,
     missingReview: `${JSON.stringify(missing, null, 2)}\n`,
     staleReview: `${JSON.stringify(stale, null, 2)}\n`,
     bothReview: `${JSON.stringify(both, null, 2)}\n`,
@@ -4996,6 +5025,7 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
       slots: [
         { alt: "Password reset form", article: "billing-help", field: "screenshot", hash: picture },
         { alt: "New invoice", article: "both-help", field: "screenshot", hash: picture },
+        { alt: "Old export", article: "aged-help", field: "screenshot", hash: picture, checked: "2020-01-01" },
       ],
     }, null, 2)}\n`,
     picture,
@@ -5022,6 +5052,14 @@ test("Browser review queue lists a missing approval and a stale screenshot", asy
   await expect(searchRow).toContainText("Unpublished");
   await expect(searchRow).toContainText("reset a password");
   await expect(page.locator('[data-review-queue-dismiss="search-reset-a-password"]')).toHaveCount(0);
+  const agedRow = page.locator('[data-review-queue-article="aged-help"]');
+  await expect(agedRow).toContainText("Picture is old · Not checked since 2020-01-01");
+  await page.locator('[data-review-queue-dismiss="aged-help"]').click();
+  await expect(agedRow).toBeHidden();
+  await page.locator("[data-review-queue] summary").click();
+  await expect(page.locator('[data-review-queue-dismiss="aged-help"]')).toHaveText("Restore");
+  await page.locator('[data-review-queue-dismiss="aged-help"]').click();
+  await expect(agedRow).toBeVisible();
   await staleRow.click();
   await expect(page.locator("[data-writer-title]")).toHaveText("Billing");
   await page.locator('[data-surface="review"]').click();
@@ -5129,6 +5167,7 @@ test("A local screenshot command fills one slot and does not approve the revisio
       article: id,
       field: "screenshot",
       hash: report.hash,
+      checked: report.checked,
     }]);
     assert.deepEqual(await readFile(reviewPath), approved);
     const again = await capture({
@@ -8427,4 +8466,220 @@ test("A published page links to related articles and warns when a target is miss
     assert.match(narrowed, /<a href="\/docs\/help\/modes">Cash mode<\/a>/);
     assert.equal(narrowed.includes("Which mode to open"), false);
   });
+});
+
+const captureArticleJSON = (id, title) => publishReviewJSON({ id, title, body: `${title}.`, publishable: true });
+
+const captureQueueArticle = async (center, id) => {
+  const raw = JSON.parse(await readFile(join(center, "articles", `${id}.json`), "utf8"));
+  return {
+    id,
+    path: `/help/${id}`,
+    title: raw.article.title,
+    category: "Account",
+    document: raw.document.value,
+    publishable: true,
+    metadata: raw,
+  };
+};
+
+const withCaptureCenter = async (pages, run) => withPublishDirs(async (center, out) => {
+  const ids = Object.keys(pages);
+  for (const id of ids) {
+    await writeFile(join(center, "articles", `${id}.json`), captureArticleJSON(id, id));
+    await writeFile(join(center, `${id}.html`), pages[id]);
+  }
+  await writeFile(join(center, "catalog.json"), centerCatalogJSON(ids.map((id) => centerRow(id, `/help/${id}`))));
+  const recipe = join(center, "screenshots.json");
+  await writeFile(recipe, JSON.stringify({
+    version: 1,
+    slots: ids.map((id) => ({ article: id, field: "screenshot", alt: `${id} page`, page: `${id}.html` })),
+  }));
+  const capture = async () => {
+    const report = await captureScreenshot({ center, recipe });
+    assert.deepEqual(report.failures, []);
+    return report.slots;
+  };
+  return run({ center, out, capture });
+});
+
+const plainPage = (body, style = "") => `<!DOCTYPE html><title>Page</title><style>body{margin:40px;font:16px sans-serif}${style}</style>${body}\n`;
+
+test("Screenshot captures use one fixed set of browser settings", async () => {
+  assert.equal(Object.isFrozen(CAPTURE_CONTEXT), true);
+  assert.deepEqual(CAPTURE_CONTEXT, {
+    viewport: { width: 1440, height: 960 },
+    deviceScaleFactor: 1,
+    locale: "en-US",
+    timezoneId: "UTC",
+    colorScheme: "light",
+    reducedMotion: "reduce",
+    serviceWorkers: "block",
+  });
+  assert.equal(PIXEL_TOLERANCE, 32);
+  await withCaptureCenter({
+    motion: plainPage("", "body{background:#000}@media (prefers-reduced-motion: reduce) and (prefers-color-scheme: light){body{background:#fff}}"),
+    plain: plainPage("", "body{background:#fff}"),
+  }, async ({ capture }) => {
+    const [motion, plain] = await capture();
+    assert.equal(motion.hash, plain.hash);
+  });
+});
+
+test("A recapture of an unchanged page keeps the slot hash and leaves Review alone", async () => {
+  await withCaptureCenter({
+    "reset-password": plainPage("<h1>Reset your password</h1><input autofocus value=\"name\">", "h1{animation:spin 1s infinite}@keyframes spin{to{transform:rotate(360deg)}}"),
+  }, async ({ center, capture }) => {
+    const [first] = await capture();
+    assert.equal(first.change, "new");
+    assert.equal(Object.hasOwn(first, "changedPixels"), false);
+    assert.equal(first.checked, localDate());
+    const approval = spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center, "--approve", "reset-password",
+    ], { encoding: "utf8" });
+    assert.equal(approval.status, 0, approval.stderr);
+    const filesBefore = (await readdir(join(center, "images"))).sort();
+    const [second] = await capture();
+    assert.equal(second.change, "unchanged");
+    assert.equal(second.changedPixels, 0);
+    assert.equal(second.changedPercent, 0);
+    assert.equal(second.hash, first.hash);
+    assert.deepEqual((await readdir(join(center, "images"))).sort(), filesBefore);
+    const slots = parseScreenshotSlots(await readFile(join(center, "images", "slots.json"), "utf8")).slots;
+    assert.equal(slots[0].checked, localDate());
+    const rows = await centerReviewQueue({
+      articles: [await captureQueueArticle(center, "reset-password")],
+      slots,
+      verifiedHashes: [first.hash],
+    });
+    assert.deepEqual(rows, []);
+  });
+});
+
+test("A recapture reports a changed word and ignores a slight colour shift", async () => {
+  await withCaptureCenter({
+    billing: plainPage("<h1>Read an invoice</h1>", "h1{color:#000000}"),
+  }, async ({ center, capture }) => {
+    const [first] = await capture();
+    const approval = spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center, "--approve", "billing",
+    ], { encoding: "utf8" });
+    assert.equal(approval.status, 0, approval.stderr);
+
+    await writeFile(join(center, "billing.html"), plainPage("<h1>Read an invoice</h1>", "h1{color:#0a0a0a}"));
+    const [shifted] = await capture();
+    assert.equal(shifted.change, "unchanged");
+    assert.equal(shifted.hash, first.hash);
+
+    await writeFile(join(center, "billing.html"), plainPage("<h1>Read a receipt</h1>", "h1{color:#000000}"));
+    const [changed] = await capture();
+    assert.equal(changed.change, "changed");
+    assert.ok(changed.changedPixels > 0);
+    assert.ok(changed.changedPercent > 0 && changed.changedPercent < 1);
+    assert.notEqual(changed.hash, first.hash);
+    const slots = parseScreenshotSlots(await readFile(join(center, "images", "slots.json"), "utf8")).slots;
+    const article = await captureQueueArticle(center, "billing");
+    const approved = article.metadata.approved_revision;
+    const snapshot = JSON.parse(await readFile(join(center, ".folio-approved", `${approved}.json`), "utf8"));
+    const rows = await centerReviewQueue({
+      articles: [article],
+      slots,
+      verifiedHashes: [changed.hash],
+      snapshots: { billing: snapshot },
+    });
+    assert.deepEqual(rows.map((row) => [row.status, row.reason]), [["stale", "Picture"]]);
+  });
+});
+
+test("A missing or damaged earlier picture is captured as new", async () => {
+  await withCaptureCenter({
+    export: plainPage("<h1>Export the file</h1>"),
+  }, async ({ center, capture }) => {
+    const [first] = await capture();
+    await rm(join(center, "images", first.hash));
+    const [missing] = await capture();
+    assert.equal(missing.change, "new");
+    assert.equal(missing.hash, first.hash);
+    assert.equal(createHash("sha256").update(await readFile(join(center, "images", first.hash))).digest("hex"), first.hash);
+
+    await writeFile(join(center, "images", first.hash), "not a picture");
+    await writeFile(join(center, "export.html"), plainPage("<h1>Export the report</h1>"));
+    const [damaged] = await capture();
+    assert.equal(damaged.change, "new");
+    assert.notEqual(damaged.hash, first.hash);
+  });
+});
+
+test("A screenshot slot keeps a valid checked date outside the publication revision", async () => {
+  assert.equal(checkedDate("2026-02-28"), "2026-02-28");
+  assert.equal(checkedDate("2026-02-30"), "");
+  assert.equal(checkedDate("yesterday"), "");
+  assert.equal(daysBetween("2025-11-02", "2026-12-14"), 407);
+  assert.equal(daysBetween("2026-03-07", "2026-03-09"), 2);
+  assert.equal(localDate(new Date(2026, 0, 5, 23, 30)), "2026-01-05");
+  const hash = "a".repeat(64);
+  const parsed = parseScreenshotSlots(JSON.stringify({
+    version: 1,
+    slots: [
+      { article: "billing", field: "screenshot", alt: "Invoice", hash, checked: "yesterday" },
+      { article: "reset", step: "send", alt: "Send", hash, checked: "2026-12-01" },
+    ],
+  })).slots;
+  assert.deepEqual(parsed, [
+    { alt: "Invoice", article: "billing", hash, field: "screenshot" },
+    { alt: "Send", article: "reset", hash, step: "send", checked: "2026-12-01" },
+  ]);
+  const written = JSON.parse(serializeScreenshotSlots(parsed));
+  assert.equal(written.version, 1);
+  assert.equal(written.slots[1].checked, "2026-12-01");
+  assert.equal(Object.hasOwn(written.slots[0], "checked"), false);
+  const dated = [{ alt: "Send", article: "reset", hash, step: "send", checked: "2026-12-01" }];
+  const later = [{ ...dated[0], checked: "2026-12-14" }];
+  assert.deepEqual(revisionScreenshots(dated, "reset"), [{ alt: "Send", hash, step: "send" }]);
+  const article = { id: "reset", path: "/help/reset", title: "Reset", category: "Account", document: centerParagraph("Reset.") };
+  assert.equal(
+    publicationCanonicalJSON({ ...article, screenshots: revisionScreenshots(dated, "reset") }),
+    publicationCanonicalJSON({ ...article, screenshots: revisionScreenshots(later, "reset") }),
+  );
+});
+
+test("Review lists an approved article whose picture was not checked in a year", async () => {
+  assert.equal(PICTURE_AGE_DAYS, 365);
+  const hash = "b".repeat(64);
+  const base = {
+    id: "billing",
+    path: "/help/billing",
+    title: "Billing",
+    category: "Account",
+    document: centerParagraph("Read an invoice."),
+    publishable: true,
+  };
+  const screenshots = [{ alt: "Invoice", hash, field: "screenshot" }];
+  const approvedRevision = await sha256Hex(publicationCanonicalJSON({ ...base, screenshots }));
+  const slotOn = (checked) => [{ alt: "Invoice", article: "billing", hash, field: "screenshot", ...(checked ? { checked } : {}) }];
+  const queue = (checked, dismissed = null) => centerReviewQueue({
+    articles: [{ ...base, approvedRevision, dismissed }],
+    slots: slotOn(checked),
+    verifiedHashes: [hash],
+    today: "2026-12-14",
+  });
+  const aged = await queue("2025-11-09");
+  assert.deepEqual(aged, [{
+    id: "billing",
+    title: "Billing",
+    status: "aged",
+    reason: "Not checked since 2025-11-09",
+    picture: null,
+    dismissed: false,
+    proposal: { checked: "2025-11-09" },
+  }]);
+  assert.deepEqual(await queue("2026-02-17"), []);
+  assert.deepEqual(await queue(""), []);
+
+  const dismissed = withDismissal(null, aged[0].proposal);
+  assert.deepEqual(dismissed, { checked: "2025-11-09" });
+  assert.equal((await queue("2025-11-09", dismissed))[0].dismissed, true);
+  assert.equal((await queue("2025-10-01", dismissed))[0].dismissed, false);
+  assert.equal(proposalDismissed(dismissed, { checked: "2025-10-01" }), false);
+  assert.equal(withDismissal(dismissed, aged[0].proposal, true), null);
 });

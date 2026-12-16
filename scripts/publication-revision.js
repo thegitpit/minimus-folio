@@ -2,9 +2,12 @@
 // the publisher must build the same JSON. Each side supplies the hash.
 
 import { canonicalJSONString } from "./canonical-json.js";
-import { previewFigureSlot, revisionScreenshots } from "./screenshot-slot.js";
+import { checkedDate, daysBetween, localDate, previewFigureSlot, revisionScreenshots } from "./screenshot-slot.js";
 
 const APPROVED = /^[a-f0-9]{64}$/u;
+
+// An approved picture that no capture has looked at for longer than this is listed in Review.
+export const PICTURE_AGE_DAYS = 365;
 
 export const SEARCH_DRAFT_STUB = "This search does not have a page yet.";
 
@@ -132,6 +135,7 @@ export const withDismissal = (current, proposal, restore = false) => {
   };
   let screenshots = typeof current?.screenshots === "string" ? current.screenshots : "";
   let revision = typeof current?.revision === "string" ? current.revision : "";
+  let checked = typeof current?.checked === "string" ? current.checked : "";
   const apply = (bucket, patch) => {
     if (!patch) return;
     for (const [key, value] of Object.entries(patch)) {
@@ -156,12 +160,20 @@ export const withDismissal = (current, proposal, restore = false) => {
       revision = proposal.revision;
     }
   }
+  if (proposal.checked) {
+    if (restore) {
+      if (checked === proposal.checked) checked = "";
+    } else {
+      checked = proposal.checked;
+    }
+  }
   const dismissed = {};
   if (Object.keys(next.inbox).length) dismissed.inbox = next.inbox;
   if (Object.keys(next.updates).length) dismissed.updates = next.updates;
   if (Object.keys(next.facts).length) dismissed.facts = next.facts;
   if (screenshots) dismissed.screenshots = screenshots;
   if (revision) dismissed.revision = revision;
+  if (checked) dismissed.checked = checked;
   return Object.keys(dismissed).length ? dismissed : null;
 };
 
@@ -169,10 +181,11 @@ export const proposalDismissed = (dismissed, proposal) => {
   if (!dismissed || !proposal || typeof dismissed !== "object") return false;
   if (proposal.revision && dismissed.revision === proposal.revision) return true;
   if (proposal.screenshots && dismissed.screenshots === proposal.screenshots) return true;
+  if (proposal.checked && dismissed.checked === proposal.checked) return true;
   const sameMap = (stored, patch) => patch && stored && Object.entries(patch).every(([key, value]) => stored[key] === value);
-  return sameMap(dismissed.inbox, proposal.inbox)
+  return Boolean(sameMap(dismissed.inbox, proposal.inbox)
     || sameMap(dismissed.updates, proposal.updates)
-    || sameMap(dismissed.facts, proposal.facts);
+    || sameMap(dismissed.facts, proposal.facts));
 };
 
 export const releaseChangeDismissed = (dismissed, { version, factId, changeDigest }) => {
@@ -201,7 +214,22 @@ export const articleForReviewQueue = (article) => ({
   confidence: article.metadata?.confidence ?? article.confidence,
 });
 
-export const centerReviewQueue = async ({ articles, slots, verifiedHashes, snapshots, hashHex = sha256Hex } = {}) => {
+// The oldest date a capture checked one of the article's pictures, when it is past the age limit.
+const agedPictureDate = (articleSlots, today) => {
+  const dates = articleSlots.map((slot) => checkedDate(slot?.checked)).filter(Boolean).sort();
+  if (!dates.length) return "";
+  const age = daysBetween(dates[0], today);
+  return age !== null && age > PICTURE_AGE_DAYS ? dates[0] : "";
+};
+
+export const centerReviewQueue = async ({
+  articles,
+  slots,
+  verifiedHashes,
+  snapshots,
+  hashHex = sha256Hex,
+  today = localDate(),
+} = {}) => {
   const rows = [];
   for (const source of articles || []) {
     const article = articleForReviewQueue(source);
@@ -234,7 +262,22 @@ export const centerReviewQueue = async ({ articles, slots, verifiedHashes, snaps
       if (!IMAGE_HASH.test(hash)) return true;
       return verifiedProvided && !verified.has(hash);
     });
-    if (approved === current) continue;
+    if (approved === current) {
+      const oldest = agedPictureDate(articleSlots, today);
+      if (oldest) {
+        const proposal = { checked: oldest };
+        rows.push({
+          id: article.id,
+          title: article.title,
+          status: "aged",
+          reason: `Not checked since ${oldest}`,
+          picture: null,
+          dismissed: proposalDismissed(article.dismissed, proposal),
+          proposal,
+        });
+      }
+      continue;
+    }
     const prior = snapshots?.[article.id];
     const priorShots = prior ? (Array.isArray(prior.screenshots) ? prior.screenshots : []) : null;
     const priorWords = prior ? await hashHex(publicationCanonicalJSON({

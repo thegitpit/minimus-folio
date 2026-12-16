@@ -3299,11 +3299,12 @@ import {
       screenshotUrls.set(figure.hash, URL.createObjectURL(blob));
     }
     return {
-      screenshotSlots: figures.map(({ article, step, field, alt, hash }) => ({
+      screenshotSlots: figures.map(({ article, step, field, alt, hash, checked }) => ({
         alt,
         article,
         hash,
         ...(step ? { step } : { field }),
+        ...(checked ? { checked } : {}),
       })),
       screenshotUrls,
       verifiedScreenshotHashes: figures.filter((figure) => figure.bytes).map((figure) => figure.hash),
@@ -3330,7 +3331,7 @@ import {
     }
     if (note) {
       note.textContent = waiting.length
-        ? "Publishable articles whose approval is missing or stale. Not relevant hides a row until the source changes. Publish keeps the previous page."
+        ? "Publishable articles whose approval is missing or stale, or whose picture has not been checked in a year. Not relevant hides a row until the source changes. Publish keeps the previous page."
         : "The waiting rows were marked not relevant. Publish keeps the previous page.";
     }
     const addRow = (row, restore) => {
@@ -3340,7 +3341,8 @@ import {
       button.type = "button";
       button.dataset.reviewQueueArticle = row.id;
       const status = row.status === "draft" ? "Unpublished"
-        : row.status === "missing" ? "Not approved" : "Approval is stale";
+        : row.status === "aged" ? "Picture is old"
+          : row.status === "missing" ? "Not approved" : "Approval is stale";
       const copy = document.createElement("span");
       const title = document.createElement("strong");
       title.textContent = row.title || row.id;

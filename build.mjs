@@ -45,7 +45,11 @@ await copyFile("scripts/publish-center.mjs", out + "/publish-center.mjs");
 await copyFile("scripts/publication-revision.js", out + "/publication-revision.js");
 await copyFile("scripts/canonical-json.js", out + "/canonical-json.js");
 await copyFile("scripts/screenshot-slot.js", out + "/screenshot-slot.js");
-await cp("demo/sample-center", out + "/sample-center", { recursive: true });
+// The capture pages serve the screenshot command, which the portable demo does not include.
+await cp("demo/sample-center", out + "/sample-center", {
+  recursive: true,
+  filter: (source) => !/[\\/]sample-center[\\/]pages(?:[\\/]|$)/u.test(source),
+});
 const font = "node_modules/@fontsource-variable/atkinson-hyperlegible-next/";
 await copyFile(font + "LICENSE", out + "/assets/atkinson-hyperlegible-next-OFL.txt");
 await copyFile(

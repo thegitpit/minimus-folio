@@ -8610,6 +8610,41 @@ test("A missing or damaged earlier picture is captured as new", async () => {
   });
 });
 
+test("The sample center's screenshot list captures two new slots, then two unchanged slots", async () => {
+  const root = await mkdtemp(join(tmpdir(), "folio-sample-capture-"));
+  try {
+    const center = join(root, "sample-center");
+    await cp("demo/sample-center", center, { recursive: true });
+    const recipe = join(center, "screenshots.json");
+    const slotKeys = (slots) => slots.map((slot) => [slot.article, slot.field]);
+    const expected = [
+      ["folio-publish-a-help-center", "screenshot"],
+      ["folio-review-a-draft", "screenshot"],
+    ];
+
+    const first = await captureScreenshot({ center, recipe });
+    assert.deepEqual(first.failures, []);
+    assert.deepEqual(slotKeys(first.slots), expected);
+    assert.deepEqual(first.slots.map((slot) => slot.change), ["new", "new"]);
+    assert.notEqual(first.slots[0].hash, first.slots[1].hash);
+
+    const second = await captureScreenshot({ center, recipe });
+    assert.deepEqual(second.failures, []);
+    assert.deepEqual(slotKeys(second.slots), expected);
+    assert.deepEqual(second.slots.map((slot) => slot.change), ["unchanged", "unchanged"]);
+    assert.deepEqual(second.slots.map((slot) => slot.hash), first.slots.map((slot) => slot.hash));
+
+    for (const page of ["publish-home.html", "review.html"]) {
+      const html = await readFile(join("demo/sample-center/pages", page), "utf8");
+      assert.doesNotMatch(html, /<script|<link|\bsrc=|url\(|@import|https?:/iu, page);
+    }
+    const allowlist = JSON.parse(await readFile("demo/package-allowlist.json", "utf8"));
+    assert.equal(allowlist.files.some((file) => file.startsWith("sample-center/pages/")), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("A screenshot slot keeps a valid checked date outside the publication revision", async () => {
   assert.equal(checkedDate("2026-02-28"), "2026-02-28");
   assert.equal(checkedDate("2026-02-30"), "");

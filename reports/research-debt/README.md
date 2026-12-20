@@ -219,6 +219,35 @@ Rules:
 **I3 · Kill review** `HUMAN`
 > Each month, Chris reads I1 and marks items reject, defer, or build. Record the reason on each line, even for keeps.
 
+## J. Proposed by the 19 Dec 2026 research (not adopted)
+
+An overnight research session on 19 Dec 2026 studied Folio demand, teams leaving hosted help centers, and what AI readers take from help centers. It ended with these verdicts: demand **revise**, leaving hosted help centers **revise**, AI readers **keep**. It covers parts of A1, A4, C1 and C2, but it did not use the shared preamble, and its write-ups are not in `runs/`.
+
+Everything below is a **proposal**. Chris has not adopted any of it, and nothing here changes what Folio builds. Each item still needs its own run or a decision from Chris. Sources are named by publisher only. The full write-ups, with links, are kept outside this repo.
+
+**J1 · Lead with the exit** `SYNTH` `HUMAN`
+> The demand study found people asking to get articles out of hosted help centers, but no one asking for a browser-local editor. Zendesk's help article says it has no export tool, and a Zendesk product manager closed the export request as Not Planned in January 2025. Test a pitch like "Bring your Zendesk backup or GitBook Markdown, leave with a static help center that keeps your URLs", with the editor, Article Health and Revision Compare presented as what comes after the import. Feeds G2. Reject if one real Zendesk or GitBook leaver would not try the import.
+
+**J2 · Keep old URLs with a redirect map** `CODE` `WEB`
+> The exit study found that Zendesk's redirects stop the day Guide is cancelled, per one vendor's migration guide. The published site has no old-URL to new-URL map today. Propose a static redirect file written at publish time from the imported article URLs, and list the formats common static hosts read. It fits the boundary, since it is a static file. Reject if no common static host reads a file Folio could write.
+
+**J3 · Keep every image when leaving** `CODE`
+> Zendesk article HTML points at Zendesk-hosted images that break when the account closes. Folio's intake leaves remote images out. Downloading them would need network access, so a fetch is "reject unless the boundary changes". Inside the boundary: list every remote image an import left out, let the person drop the files in, and add a publish check that nothing still points at the old help-center domain. Reject if the list cannot tell an old-host image from any other remote image.
+
+**J4 · Real `lastmod` in the sitemap** `CODE`
+> Bing's webmaster guidance calls sitemaps a foundational signal for AI search and wants `lastmod` to match the real content change. Intercom Fin and the Zendesk crawler can start from a sitemap. Folio already publishes `sitemap.xml` and a canonical link on every page, but the sitemap has no `lastmod`. Add it from each article's approved revision date. Reject if approved revisions have no reliable date.
+
+**J5 · A robots.txt with a separate training choice** `CODE` `WEB`
+> OpenAI, Anthropic and Perplexity each document separate search and training bots, and blocking a search bot hides the site from that engine's answers. Folio's published `robots.txt` allows every bot. Propose keeping search bots allowed by default and giving the owner a training opt-out in `theme.json` or the catalog. Reject if the bots' own crawler pages no longer document the split.
+
+**J6 · Check that articles read without JavaScript** `CODE`
+> Fin's fast crawl mode runs no JavaScript, the Zendesk crawler reads only the initial page source, and a Microsoft post points to clear H2 and H3 structure. Folio's published pages are static, so this is likely true already. Add a publish or Article Health check that each article's text and real heading tags are in the HTML before any script runs. Reject if every published page already passes and nothing in Folio could change that.
+
+**Deferred by that research:**
+- `llms.txt` and Markdown copies of pages. No support bot or answer engine page that the study read says it reads them, and Google Search says it does not use them. Revisit with C2.
+- JSON-LD. One Microsoft post recommends it, and Google says structured data is not required for its AI features.
+- Intercom Articles, Help Scout Docs and Document360 importers. The evidence of teams leaving those platforms was weaker, and Intercom teams mostly keep their articles where Fin reads them.
+
 ---
 
 ## Suggested first batch

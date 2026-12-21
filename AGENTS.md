@@ -1,5 +1,7 @@
 # Minimus Folio — Agent Instructions
 
+Brand source of truth: `thegitpit/minimus-brand`. Follow that repository for names, tokens, and settled decisions. This product changes only in this repository.
+
 ## Start here
 - Read [README.md](README.md) for the product boundary, browser-local guarantee, and local publishing workflow.
 - Check the active branch and recent `git log` before editing.

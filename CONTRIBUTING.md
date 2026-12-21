@@ -40,7 +40,7 @@ corepack pnpm verify:preview
 
 `corepack pnpm verify` checks:
 - Exact file allowlist match against `demo/package-allowlist.json`
-- MIT license, `NOTICES.txt`, and Atkinson Hyperlegible Next OFL license synchronization
+- MIT license, `NOTICES.txt`, and Archivo and Atkinson Hyperlegible Next OFL license synchronization
 - Zero banned network APIs (`fetch`, `XMLHttpRequest`, `WebSocket`, `sendBeacon`) and strict host allowlist in the built `app.js`
 - End-to-end Chromium walkthrough with zero console/page errors and zero external network requests
 - Exported HTML review file, review JSON, checks JSON, and ZIP contents

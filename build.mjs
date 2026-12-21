@@ -29,6 +29,9 @@ const assets = [
   "folio-lockup-320.png",
   "folio-wordmark-320.png",
   "toolbar.png",
+  "archivo-OFL.txt",
+  "archivo-latin-500-normal.woff2",
+  "archivo-latin-700-normal.woff2",
 ];
 for (const f of [
   "LICENSE",
@@ -134,7 +137,11 @@ await validateDemoAllowlist(
 );
 
 // Keep the notices in source distributions synchronized with shipped dependencies.
-for (const file of ["NOTICES.txt", "assets/atkinson-hyperlegible-next-OFL.txt"]) {
+for (const file of [
+  "NOTICES.txt",
+  "assets/atkinson-hyperlegible-next-OFL.txt",
+  "assets/archivo-OFL.txt",
+]) {
   if (!(await readFile(file)).equals(await readFile(out + "/" + file))) {
     throw Error("Review the generated notices and update " + file);
   }

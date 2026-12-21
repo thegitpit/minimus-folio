@@ -157,7 +157,7 @@ See the "Run the local publishing workflow" guide in the sample center or
 https://github.com/thegitpit/minimus-folio/blob/main/README.md#run-the-workflow-locally
 
 The Minimus Folio code is available under the MIT License in LICENSE.
-Third-party terms are in NOTICES.txt and assets/atkinson-hyperlegible-next-OFL.txt.
+Third-party terms are in NOTICES.txt, assets/archivo-OFL.txt, and assets/atkinson-hyperlegible-next-OFL.txt.
 
 You may redistribute the Minimus Folio name, logo, and wordmark as bundled with
 an unmodified copy of the portable demo. Use your own branding when you

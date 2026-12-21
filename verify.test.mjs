@@ -147,6 +147,10 @@ test("Static package, routes, notices and exact allowlist", async () => {
     await readFile(root + "/assets/atkinson-hyperlegible-next-OFL.txt", "utf8"),
     /OPEN FONT LICENSE/i,
   );
+  assert.match(
+    await readFile(root + "/assets/archivo-OFL.txt", "utf8"),
+    /OPEN FONT LICENSE/i,
+  );
   const code = await readFile(root + "/app.js", "utf8");
   assert.doesNotMatch(code, /\b(fetch|XMLHttpRequest|WebSocket|sendBeacon)\b/);
   const hosts = [

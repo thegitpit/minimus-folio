@@ -434,7 +434,7 @@ Bug reports, ideas, and small fixes are welcome. See [CONTRIBUTING.md](CONTRIBUT
 
 ## License and branding
 
-The Minimus Folio code is available under the [MIT License](LICENSE). The bundled dependencies and Atkinson Hyperlegible Next font keep their respective terms. See [third-party notices](NOTICES.txt) and the [Atkinson Hyperlegible Next font license](assets/atkinson-hyperlegible-next-OFL.txt). Review the notices when dependencies change.
+The Minimus Folio code is available under the [MIT License](LICENSE). The bundled dependencies and the Archivo and Atkinson Hyperlegible Next fonts keep their respective terms. See [third-party notices](NOTICES.txt), the [Archivo font license](assets/archivo-OFL.txt), and the [Atkinson Hyperlegible Next font license](assets/atkinson-hyperlegible-next-OFL.txt). Review the notices when dependencies change.
 
 You may redistribute the Minimus Folio name, logo, and wordmark as bundled with an unmodified copy of the portable demo. Use your own branding when you distribute a modified version or present a fork as a separate project.
 

@@ -10,7 +10,7 @@ Use the in-app names **Write**, **Preview**, **Article Health**, and **Revision 
 
 ## Visual identity
 
-- Use Young Serif for the product name on share cards and Atkinson Hyperlegible Next for the app interface.
+- Use Young Serif for the product name on share cards and Archivo for the app interface. Atkinson remains a fallback.
 - Use the [ruled-sheet mark](../assets/folio-mark-square.svg) for the favicon and compact app branding. The share card header uses the product name in type.
 - Take paper, ink, and teal from [brand-tokens.css](../brand-tokens.css). Use the dark teal token for small text and links. The share card uses a warm paper ground, an ink frame, and the seven-band Minimus strata strip.
 

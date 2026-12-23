@@ -9242,6 +9242,25 @@ test("A screenshot slot keeps a valid checked date outside the publication revis
   );
 });
 
+// Reads one article's Review row from a center folder, and marks or restores it the way Review does.
+const reviewRow = (center, id, pictures = () => ({})) => {
+  const filesystem = createNodeCenterFilesystem(center.center);
+  const read = async () => {
+    const opened = await openCenterFolder({ filesystem, imageStore: emptyImageStore });
+    assert.equal(opened.ok, true);
+    const article = opened.articles.find((item) => item.id === id);
+    const rows = await centerReviewQueue({ articles: opened.articles, ...pictures() });
+    return { stored: article.metadata.dismissed || null, row: rows.find((item) => item.id === id) };
+  };
+  const mark = async (restore = false) => {
+    const { stored, row } = await read();
+    const saved = await saveCenterDismissal({ filesystem, id, dismissed: withDismissal(stored, row.proposal, restore) });
+    assert.equal(saved.ok, true);
+    return read();
+  };
+  return { read, mark };
+};
+
 test("A new release change brings back a row whose older shared fact was marked not relevant", async () => {
   const shared = "Uploads are limited to ten files.";
   const added = "Reports use the account time zone.";
@@ -9251,20 +9270,7 @@ test("A new release change brings back a row whose older shared fact was marked 
   });
   const size = { id: "upload-size", kind: "limit", statement: shared, articles: ["uploads", "limits"] };
   const zone = { id: "report-zone", kind: "default", statement: added, articles: ["uploads"] };
-  const filesystem = createNodeCenterFilesystem(center.center);
-  const read = async () => {
-    const opened = await openCenterFolder({ filesystem, imageStore: emptyImageStore });
-    assert.equal(opened.ok, true);
-    const article = opened.articles.find(({ id }) => id === "uploads");
-    const rows = await centerReviewQueue({ articles: opened.articles });
-    return { stored: article.metadata.dismissed || null, row: rows.find(({ id }) => id === "uploads") };
-  };
-  const mark = async (restore = false) => {
-    const { stored, row } = await read();
-    const saved = await saveCenterDismissal({ filesystem, id: "uploads", dismissed: withDismissal(stored, row.proposal, restore) });
-    assert.equal(saved.ok, true);
-    return read();
-  };
+  const { read, mark } = reviewRow(center, "uploads");
   const release = (version, source) => center.release({
     version,
     summary: "The upload limit is stated again.",
@@ -9336,6 +9342,89 @@ test("A dismissal covers a release change only when that change or its shared fa
     assert.equal(proposalDismissed(withDismissal(one, proposal), proposal), true);
     assert.equal(proposalDismissed(one, proposal), false);
   }
+});
+
+// Marks a row, drafts a release change on the article, and checks that the row returns, can be marked again, and can be restored.
+const releaseAfterDismissal = async (center, { read, mark }, changeSource) => {
+  const zone = "Reports use the account time zone.";
+  assert.equal((await read()).row.dismissed, false);
+  assert.equal((await mark()).row.dismissed, true);
+
+  await center.write([{ id: "report-zone", kind: "default", statement: zone, articles: ["uploads"] }]);
+  const drafted = center.draft("1.0.1");
+  assert.equal(drafted.status, 0, drafted.stderr);
+  assert.ok((await center.raw("uploads")).includes(zone));
+  assert.equal((await read()).row.dismissed, false);
+
+  assert.equal((await mark()).row.dismissed, true);
+  assert.equal(center.draft("1.0.1").status, 0);
+  assert.equal((await read()).row.dismissed, true);
+  const restored = await mark(true);
+  assert.equal(restored.row.dismissed, false);
+  assert.equal(restored.stored, null);
+
+  // A new inbox file or a captured picture still brings the row back.
+  assert.equal((await mark()).row.dismissed, true);
+  await changeSource();
+  assert.equal((await read()).row.dismissed, false);
+  assert.equal((await mark()).row.dismissed, true);
+};
+
+// A center with one article that has never been approved.
+const unapprovedCenter = async (metadata = {}) => {
+  const center = await factCenter({ uploads: [] });
+  const review = JSON.parse(centerReviewJSON({ id: "uploads", title: "Uploads", document: centerParagraph("Choose a file to add.") }));
+  await writeFile(center.path("uploads"), JSON.stringify({ ...review, publishable: true, ...metadata }));
+  return center;
+};
+
+test("A new release change brings back a row marked not relevant for its inbox file", async () => {
+  const center = await unapprovedCenter({ inbox_source: { file: "uploads.md", input: "first" } });
+  const setInput = async (input) => {
+    const review = JSON.parse(await center.raw("uploads"));
+    review.inbox_source.input = input;
+    await writeFile(center.path("uploads"), JSON.stringify(review));
+  };
+  try {
+    await releaseAfterDismissal(center, reviewRow(center, "uploads"), () => setInput("second"));
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("A new release change brings back a row marked not relevant for the picture of an unapproved article", async () => {
+  const center = await unapprovedCenter();
+  const hash = "a".repeat(64);
+  let captured = [];
+  const review = reviewRow(center, "uploads", () => ({
+    slots: [{ alt: "Upload form", article: "uploads", field: "screenshot", hash }],
+    verifiedHashes: captured,
+  }));
+  try {
+    assert.equal((await review.read()).row.reason, "Picture missing");
+    await releaseAfterDismissal(center, review, () => { captured = [hash]; });
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("Marking a picture not relevant leaves the release changes in approved words alone", async () => {
+  const base = {
+    id: "uploads", path: "/help/uploads", title: "Uploads", category: "Help",
+    document: centerParagraph("Uploads are limited to ten files."), publishable: true,
+  };
+  const hash = "a".repeat(64);
+  const [row] = await centerReviewQueue({
+    articles: [{
+      ...base,
+      approvedRevision: publicationRevision(base),
+      releaseNotice: { updates: { "1.0.1": "upload-size:aaa" }, facts: { "upload-size": { version: "1.0.1", articles: ["limits", "uploads"] } } },
+    }],
+    slots: [{ alt: "Upload form", article: "uploads", field: "screenshot", hash }],
+    verifiedHashes: [hash],
+  });
+  assert.equal(row.reason, "Picture");
+  assert.deepEqual(Object.keys(row.proposal), ["screenshots"]);
 });
 
 test("Review lists an approved article whose picture was not checked in a year", async () => {

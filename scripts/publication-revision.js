@@ -99,30 +99,41 @@ const copyMap = (value) => (
   value && typeof value === "object" && !Array.isArray(value) ? { ...value } : {}
 );
 
+const releaseProposal = (releaseNotice) => {
+  const updates = releaseNotice?.updates;
+  if (!updates || typeof updates !== "object" || Array.isArray(updates) || !Object.keys(updates).length) return null;
+  const proposal = { updates: { ...updates } };
+  const facts = releaseNotice?.facts;
+  if (facts && typeof facts === "object" && !Array.isArray(facts)) {
+    const recorded = {};
+    for (const [id, fact] of Object.entries(facts)) {
+      const digest = fact?.version && updates[fact.version];
+      if (digest) recorded[id] = digest;
+    }
+    if (Object.keys(recorded).length) proposal.facts = recorded;
+  }
+  return proposal;
+};
+
 export const dismissalProposal = ({
   inboxFile,
   inboxInput,
   releaseNotice,
   pictureOnly,
+  pictureMarked,
+  everApproved,
   screenshotDigest,
   revision,
 }) => {
-  if (pictureOnly && screenshotDigest) return { screenshots: screenshotDigest };
-  if (inboxFile && inboxInput) return { inbox: { [inboxFile]: inboxInput } };
-  const updates = releaseNotice?.updates;
-  if (updates && typeof updates === "object" && !Array.isArray(updates) && Object.keys(updates).length) {
-    const proposal = { updates: { ...updates } };
-    const facts = releaseNotice?.facts;
-    if (facts && typeof facts === "object" && !Array.isArray(facts)) {
-      const recorded = {};
-      for (const [id, fact] of Object.entries(facts)) {
-        const digest = fact?.version && updates[fact.version];
-        if (digest) recorded[id] = digest;
-      }
-      if (Object.keys(recorded).length) proposal.facts = recorded;
-    }
-    return proposal;
-  }
+  const picture = screenshotDigest ? { screenshots: screenshotDigest } : null;
+  // Release changes in approved words are not waiting, so a picture row leaves them out.
+  if (pictureOnly && picture && everApproved) return picture;
+  const release = releaseProposal(releaseNotice);
+  const inbox = inboxFile && inboxInput ? { inbox: { [inboxFile]: inboxInput } } : null;
+  const source = pictureOnly && picture ? picture : inbox;
+  // Marking a missing picture also marks the release changes, so the picture stays on the row for when it is captured.
+  const captured = release && pictureMarked && !everApproved ? picture : null;
+  if (source || release) return { ...captured, ...source, ...release };
   return revision ? { revision } : null;
 };
 
@@ -177,22 +188,26 @@ export const withDismissal = (current, proposal, restore = false) => {
   return Object.keys(dismissed).length ? dismissed : null;
 };
 
-export const proposalDismissed = (dismissed, proposal) => {
-  if (!dismissed || !proposal || typeof dismissed !== "object") return false;
-  if (proposal.revision && dismissed.revision === proposal.revision) return true;
-  if (proposal.screenshots && dismissed.screenshots === proposal.screenshots) return true;
-  if (proposal.checked && dismissed.checked === proposal.checked) return true;
-  const sameMap = (stored, patch) => patch && stored && Object.entries(patch).every(([key, value]) => stored[key] === value);
-  if (sameMap(dismissed.inbox, proposal.inbox)) return true;
-  if (!proposal.updates) return false;
-  // Every release change needs a match: the same sentence marked in that release, or marked as a shared fact.
+// Every release change needs a match: the same sentence marked in that release, or marked as a shared fact.
+const updatesDismissed = (dismissed, updates) => {
   const shared = Object.entries(dismissed.facts || {}).map(([id, receipt]) => {
     const entries = receiptEntries(receipt);
     return (entries.find((entry) => entry.factId === id) || entries.find((entry) => !entry.factId))?.digest;
   });
-  return Object.entries(proposal.updates).every(([version, receipt]) => {
+  return Object.entries(updates).every(([version, receipt]) => {
     const marked = [...shared, ...receiptEntries(dismissed.updates?.[version]).map((entry) => entry.digest)];
     return receiptEntries(receipt).every((entry) => marked.includes(entry.digest));
+  });
+};
+
+// A row stays hidden only while everything it is waiting on was marked.
+export const proposalDismissed = (dismissed, proposal) => {
+  if (!dismissed || !proposal || typeof dismissed !== "object") return false;
+  const waiting = ["revision", "screenshots", "checked", "inbox", "updates"].filter((key) => proposal[key]);
+  return waiting.length > 0 && waiting.every((key) => {
+    if (key === "updates") return updatesDismissed(dismissed, proposal.updates);
+    if (key === "inbox") return Object.entries(proposal.inbox).every(([file, input]) => dismissed.inbox?.[file] === input);
+    return dismissed[key] === proposal[key];
   });
 };
 
@@ -332,6 +347,8 @@ export const centerReviewQueue = async ({
       inboxInput: article.inboxInput,
       releaseNotice: article.releaseNotice,
       pictureOnly: pictureChanged && !wordsChanged,
+      pictureMarked: Boolean(article.dismissed?.screenshots),
+      everApproved: APPROVED.test(approved),
       screenshotDigest,
       revision: current,
     });

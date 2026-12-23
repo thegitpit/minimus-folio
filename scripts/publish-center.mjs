@@ -351,7 +351,7 @@ const publicArticleBlocks = ({ id, document }) => {
   return blocks.map((block, index) => index === heading + 1 ? { type: "table", content: rows } : block);
 };
 
-const searchContent = (document) => {
+export const searchContent = (document) => {
   const headings = [];
   const passages = [];
   const add = (text, heading = false) => {

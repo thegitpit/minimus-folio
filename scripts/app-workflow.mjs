@@ -1,15 +1,14 @@
 import { lstat, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { articlePlainText } from "../article-package.js";
 import { IMPORTED_DRAFT_MAX_BYTES } from "../draft-portability.js";
+import { earlierSentences, isFullSentence, readReplaces, similarSentence, statesSentence } from "./article-facts.mjs";
 import { generateReleaseNotes } from "./generate-release-notes.mjs";
 
 const KINDS = new Set(["step", "default", "limit"]);
 const FILE_KEYS = new Set(["version", "entries"]);
-const ENTRY_KEYS = new Set(["id", "kind", "statement", "articles"]);
+const ENTRY_KEYS = new Set(["id", "kind", "statement", "articles", "replaces"]);
 const FACT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
-const SENTENCE = /[.!?]$/u;
 
 const normalize = (text) => text.replace(/\s+/gu, " ").trim();
 
@@ -46,7 +45,7 @@ const readWorkflow = async (path) => {
   if (!Array.isArray(source.entries)) throw new Error("Supply entries as an array of steps, defaults, and limits.");
   const seenIds = new Set();
   const seenStatements = new Map();
-  return source.entries.map((entry, index) => {
+  const entries = source.entries.map((entry, index) => {
     const field = `entries[${index}]`;
     onlyTheseKeys(entry, ENTRY_KEYS, "This file only lists steps, defaults, and limits.");
     const id = factId(entry.id, `${field}.id`);
@@ -55,7 +54,7 @@ const readWorkflow = async (path) => {
     const kind = plain(entry.kind, `${field}.kind`).toLowerCase();
     if (!KINDS.has(kind)) throw new Error(`Use a step, a default, or a limit for ${field}.kind.`);
     const statement = plain(entry.statement, `${field}.statement`);
-    if (statement.length < 20 || statement.length > 400 || !SENTENCE.test(statement)) {
+    if (!isFullSentence(statement)) {
       throw new Error(`Use one full sentence for ${field}.statement.`);
     }
     const previous = seenStatements.get(statement);
@@ -72,8 +71,13 @@ const readWorkflow = async (path) => {
       seenArticles.add(articleId);
       articles.push(articleId);
     });
-    return { id, kind, statement, articles };
+    return { id, kind, statement, articles, replaces: readReplaces(entry.replaces, statement, field) };
   });
+  for (const entry of entries) {
+    const current = entries.find((other) => other !== entry && entry.replaces.some((sentence) => other.statement.includes(sentence)));
+    if (current) throw new Error(`${entry.id} replaces a sentence that ${current.id} still states.`);
+  }
+  return entries;
 };
 
 const readJson = async (path) => {
@@ -92,16 +96,23 @@ const readJson = async (path) => {
   }
 };
 
-const articleText = (value) => {
-  const document = value?.document?.value?.type === "doc"
-    ? value.document.value
-    : value?.document?.type === "doc"
-      ? value.document
-      : null;
-  return normalize(`${value?.article?.title || ""} ${articlePlainText(document)}`);
-};
+const MISSING = "The article does not state this fact.";
+const EARLIER = "The article still states the earlier version of this fact.";
+const SIMILAR = "A similar sentence in the article may be out of date.";
+const DRAFTABLE = new Set([MISSING, EARLIER, SIMILAR]);
 
-const articleResult = (id, status, reason) => (reason ? { id, status, reason } : { id, status });
+const articleResult = (id, status, reason, sentence = {}) => (reason ? { id, status, reason, ...sentence } : { id, status });
+
+const factResult = (id, review, entry, entries) => {
+  const others = entries.filter((other) => other !== entry).map((other) => other.statement);
+  const stated = statesSentence(review, entry.statement);
+  const earlier = earlierSentences(review, { factId: entry.id, statement: entry.statement, replaces: entry.replaces })
+    .find((sentence) => !others.some((other) => other.includes(sentence)));
+  if (earlier) return articleResult(id, "stale", stated ? EARLIER : MISSING, { earlier });
+  const similar = similarSentence(review, { statement: entry.statement, others });
+  if (similar) return articleResult(id, "stale", stated ? SIMILAR : MISSING, { similar });
+  return stated ? articleResult(id, "current") : articleResult(id, "stale", MISSING);
+};
 
 export const checkAppWorkflow = async ({ center, source }) => {
   const entries = await readWorkflow(source);
@@ -130,18 +141,18 @@ export const checkAppWorkflow = async ({ center, source }) => {
         articles.push(articleResult(id, "stale", `The center article ${id} has no review file.`));
         continue;
       }
-      const statesIt = articleText(article.value).includes(entry.statement);
-      articles.push(statesIt
-        ? articleResult(id, "current")
-        : articleResult(id, "stale", "The article does not state this fact."));
+      articles.push(factResult(id, article.value, entry, entries));
     }
-    checked.push({ id: entry.id, kind: entry.kind, statement: entry.statement, articles });
+    const replaces = entry.replaces.length ? { replaces: entry.replaces } : {};
+    checked.push({ id: entry.id, kind: entry.kind, statement: entry.statement, ...replaces, articles });
   }
   const stale = checked.flatMap((entry) => entry.articles.filter((article) => article.status === "stale").map((article) => ({
     id: entry.id,
     kind: entry.kind,
     articleId: article.id,
     reason: article.reason,
+    ...(article.earlier ? { earlier: article.earlier } : {}),
+    ...(article.similar ? { similar: article.similar } : {}),
   })));
   return {
     format: "minimus-folio-app-workflow.v1",
@@ -151,13 +162,19 @@ export const checkAppWorkflow = async ({ center, source }) => {
   };
 };
 
-const STALE_SENTENCE = "The article does not state this fact.";
-
 export const draftAppWorkflow = async ({ center, inbox, pathPrefix, category, source, version }) => {
   const before = await checkAppWorkflow({ center, source });
-  const blocked = before.stale.filter((item) => item.reason !== STALE_SENTENCE);
+  const blocked = before.stale.filter((item) => !DRAFTABLE.has(item.reason));
   if (blocked.length) {
     throw new Error(`The workflow draft stopped. ${blocked.map((item) => `${item.articleId} (${item.reason})`).join("; ")}`);
+  }
+  const unnamed = before.stale.filter((item) => item.similar);
+  if (unnamed.length) {
+    throw new Error([
+      "The workflow draft stopped. Folio does not replace a sentence it was not told about.",
+      ...unnamed.map((item) => `${item.articleId} says "${item.similar}" Is that the earlier version of ${item.id}?`),
+      "If it is, add the sentence to replaces on that entry. If both are true, list the other sentence as its own entry.",
+    ].join("\n"));
   }
   if (!before.stale.length) {
     return { format: "minimus-folio-workflow-draft.v1", status: "complete", drafted: [], updates: [] };
@@ -167,9 +184,10 @@ export const draftAppWorkflow = async ({ center, inbox, pathPrefix, category, so
   const facts = [];
   const updates = [];
   for (const entry of entries) {
+    const { replaces } = entry;
     const articleIds = entry.articles.map((article) => article.id);
-    if (articleIds.length >= 2) facts.push({ id: entry.id, change: entry.statement, articles: articleIds });
-    else updates.push({ id: articleIds[0], change: entry.statement });
+    if (articleIds.length >= 2) facts.push({ id: entry.id, change: entry.statement, articles: articleIds, replaces });
+    else updates.push({ id: articleIds[0], change: entry.statement, fact: entry.id, replaces });
   }
   const release = {
     version,

@@ -6,6 +6,7 @@ import { profileFields, supportDocument } from "../article-profile.js";
 import { compileCenterReview } from "../center-folder.js";
 import { compileArticleMarkdown, IMPORTED_DRAFT_MAX_BYTES } from "../draft-portability.js";
 import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
+import { earlierSentences, readReplaces, recordSentences, replaceSentence, statesSentence } from "./article-facts.mjs";
 import { replaceCenterInput } from "./publish-center.mjs";
 import { releaseChangeDismissed } from "./publication-revision.js";
 
@@ -110,14 +111,28 @@ const sectionText = (content, version) => {
   return chunks.join(" ").replace(/\s+/gu, " ").trim();
 };
 
-const withChangeSection = (content, version, change) => {
+const withSection = (content, version, section) => {
   const title = changeHeading(version);
   const start = content.findIndex((node) => node.type === "heading" && articlePlainText(node) === title);
-  const section = [headingNode(title), paragraphNode(change)];
   if (start < 0) return [...content, ...section];
   let end = start + 1;
   while (end < content.length && content[end].type !== "heading") end += 1;
   return [...content.slice(0, start), ...section, ...content.slice(end)];
+};
+const withChangeSection = (content, version, change) => (
+  withSection(content, version, [headingNode(changeHeading(version)), paragraphNode(change)])
+);
+
+// A release section Folio wrote for an earlier sentence is removed. Anywhere else, the sentence is replaced in place.
+const withoutEarlier = (review, earlier, change) => {
+  let content = review.document.value.content || [];
+  for (const [version, owned] of Object.entries(review.release_notice?.updates || {})) {
+    const section = sectionText(content, version);
+    if (earlier.includes(section) && digest(section) === owned) content = withSection(content, version, []);
+  }
+  let document = { ...review.document.value, content };
+  for (const sentence of earlier) document = replaceSentence(document, sentence, change);
+  return document;
 };
 
 const articleShape = (value, field) => {
@@ -189,7 +204,8 @@ const noticePlan = (source, version) => {
         claim(named.id || named.path);
         return named;
       });
-      return { id, change, targets };
+      const replaces = readReplaces(fact.replaces, change, `facts[${index}]`);
+      return { id, change, targets, replaces };
     }),
     updates: updates.map((item, index) => {
       const id = typeof item?.id === "string" ? item.id.trim() : "";
@@ -197,7 +213,8 @@ const noticePlan = (source, version) => {
       if (!id === !path) throw new Error(`Name updates[${index}] by id or by path.`);
       const change = plainText(item?.change, `updates[${index}].change`);
       claim(id || path);
-      return { id, path, change };
+      const factId = item.fact === undefined ? "" : factIdFor(item.fact, `updates[${index}].fact`);
+      return { id, path, change, factId, replaces: readReplaces(item.replaces, change, `updates[${index}]`) };
     }),
     articles: articles.map((item, index) => {
       const title = plainText(item?.title, `articles[${index}].title`);
@@ -260,6 +277,8 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
         id: row.id,
         path: "",
         change: fact.change,
+        factId: fact.id,
+        replaces: fact.replaces,
         fact: { id: fact.id, articles: articlesForFact },
       });
     }
@@ -280,7 +299,7 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
     const recordedFact = item.fact ? current.value.release_notice?.facts?.[item.fact.id] : null;
     const factMatches = !item.fact
       || (recordedFact?.version === version && JSON.stringify(recordedFact.articles) === JSON.stringify(item.fact.articles));
-    const noted = item.fact ? { fact: item.fact.id } : {};
+    const noted = item.factId ? { fact: item.factId } : {};
     if (releaseChangeDismissed(current.value?.dismissed, {
       version,
       factId: item.fact?.id,
@@ -289,19 +308,37 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
       updates.push({ id: row.id, action: "dismissed", ...noted });
       continue;
     }
-    if (present === item.change && factMatches) {
+    const earlier = earlierSentences(current.value, { factId: item.factId, statement: item.change, replaces: item.replaces });
+    // An article that already states the fact keeps its text. Only the record of the fact changes.
+    const stated = Boolean(item.factId) && !earlier.length && present === null && statesSentence(current.value, item.change);
+    if (!earlier.length && factMatches && (present === item.change || (stated && owned === digest(item.change)))) {
       updates.push({ id: row.id, action: "unchanged", ...noted });
       continue;
     }
-    if (present === null && owned) throw new Error(`The center article ${row.id} no longer has the ${version} change. Reconcile it before regenerating.`);
-    if (present !== null && owned !== digest(present)) {
-      throw new Error(`The center article ${row.id} was edited after the ${version} release notice. Reconcile it before regenerating.`);
+    let document = earlier.length ? withoutEarlier(current.value, earlier, item.change) : current.value.document.value;
+    const drafted = { ...current.value, document: { ...current.value.document, value: document } };
+    const kept = earlier.find((sentence) => statesSentence(drafted, sentence));
+    if (kept) throw new Error(`Folio cannot replace "${kept}" in ${row.id}. Edit that sentence in Writer first.`);
+    if (!stated && (!earlier.length || !statesSentence(drafted, item.change))) {
+      const section = sectionText(document.content || [], version);
+      if (section === null && owned && !earlier.length) {
+        throw new Error(`The center article ${row.id} no longer has the ${version} change. Reconcile it before regenerating.`);
+      }
+      if (section !== null && owned !== digest(section)) {
+        throw new Error(`The center article ${row.id} was edited after the ${version} release notice. Reconcile it before regenerating.`);
+      }
+      document = { ...document, content: withChangeSection(document.content || [], version, item.change) };
     }
-    const document = { ...current.value.document.value, content: withChangeSection(content, version, item.change) };
     const releaseNotice = {
       ...(current.value.release_notice || {}),
       updates: { ...(current.value.release_notice?.updates || {}), [version]: digest(item.change) },
     };
+    if (item.factId) {
+      releaseNotice.statements = {
+        ...(current.value.release_notice?.statements || {}),
+        [item.factId]: recordSentences(current.value, item.factId, [...earlier, item.change]),
+      };
+    }
     if (item.fact) {
       releaseNotice.facts = {
         ...(current.value.release_notice?.facts || {}),
@@ -317,8 +354,14 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
       metadata: { ...current.value, release_notice: releaseNotice },
     });
     writes.push({ path: articlePath, previous: current.text, next: json(review) });
+    if (stated) {
+      updates.push({ id: row.id, action: "unchanged", ...noted });
+      continue;
+    }
     row.updated = new Date().toISOString();
-    updates.push({ id: row.id, action: "updated", ...noted });
+    updates.push(earlier.length
+      ? { id: row.id, action: "replaced", ...noted, replaced: earlier }
+      : { id: row.id, action: "updated", ...noted });
   }
   const filename = basename(sourcePath);
   for (const item of plan.articles) {

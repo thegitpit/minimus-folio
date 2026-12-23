@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A changed fact replaces the earlier sentence in an article instead of adding a second one that contradicts it. An app workflow entry or a release fact can name the earlier sentence in `replaces`, and Folio records each sentence it drafts so later changes do not need it. `draft-workflow` quotes a similar sentence it was not told about and stops before it writes.
+- `check-workflow` reports an article that still states an earlier version of a fact, or a similar sentence that may be out of date. Before, an article with both sentences passed.
 - The demo opens with a four-step path: fix a mistake in the starter guide, see what changed, preview the article, and open a finished help center. The steps can be closed or started over.
 - The starter guide is shorter, and **Choose an article** shows three starters with the rest under **More starting points**.
 - Revision compare lists your changes before the labeled sample.

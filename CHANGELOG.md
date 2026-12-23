@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `review --short` prints what changed in each article as plain text, with the command that approves it. It covers everything an approval covers, including tables, code, link destinations, pictures, and block settings. The JSON report is unchanged.
+- `approve --revision` accepts the first 12 or more characters of the revision ID. It still refuses an article that changed after the review.
 - `status` compares each app workflow fact with the published site. It reports `current`, `needs-publish`, `needs-approval`, or `outdated`, and quotes the sentence readers still see. `check-workflow` reads the saved articles, so it can pass before a change is approved and published.
 - Generated release notes no longer carry Folio's name into another help center. The title is "Release notes for 1.2.3" and the inbox file is `release-notes-1.2.3.md`. A `folio-release-` file that is already in the inbox keeps its name and public address, and its title changes the next time it is generated.
 - A changed fact replaces the earlier sentence in an article instead of adding a second one that contradicts it. An app workflow entry or a release fact can name the earlier sentence in `replaces`, and Folio records each sentence it drafts so later changes do not need it. `draft-workflow` quotes a similar sentence it was not told about and stops before it writes.

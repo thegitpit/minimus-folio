@@ -18,6 +18,7 @@ const NO_MATCH_MESSAGE = "No articles match that search.";
 const CATALOG_PATH = /^\/[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/u;
 const CENTER_ID = /^[a-z0-9-]+$/u;
 const IMAGE_HASH = /^[a-f0-9]{64}$/u;
+const REVISION_ID = /^[a-f0-9]{12,64}$/u;
 const SITE_MANIFEST = ".folio-publish-manifest";
 const SITE_FORMAT = "minimus-folio-public-site.v1";
 export const PATTERN_REFERENCE_ID = "inbox-section-pattern-reference";
@@ -1020,8 +1021,8 @@ const saveApprovedSnapshot = async (center, article, revision, policy) => {
 
 export const approveCenterArticle = async ({ center, id, expectedRevision }) => {
   if (typeof id !== "string" || !CENTER_ID.test(id)) throw new Error("Use a valid center article id.");
-  if (expectedRevision !== undefined && (typeof expectedRevision !== "string" || !IMAGE_HASH.test(expectedRevision))) {
-    throw new Error("Supply the complete revision ID from the review queue.");
+  if (expectedRevision !== undefined && (typeof expectedRevision !== "string" || !REVISION_ID.test(expectedRevision))) {
+    throw new Error("Supply the revision ID from the review, or at least its first 12 characters.");
   }
   const root = await realpath(center);
   return withLocalCenterLock(root, () => approveLockedCenterArticle({ root, id, expectedRevision }));
@@ -1038,7 +1039,7 @@ export const approveLockedCenterArticle = async ({ root, id, expectedRevision, p
     throw new Error(`The support article ${id} is still ${article.confidence || "work in progress"}, so it cannot be approved for the public site.`);
   }
   const approvedRevision = publicationRevision(article);
-  if (expectedRevision !== undefined && expectedRevision !== approvedRevision) {
+  if (expectedRevision !== undefined && !approvedRevision.startsWith(expectedRevision)) {
     throw new Error(`The review revision changed for ${id}. Current revision: ${approvedRevision}. Open the diff again before approving.`);
   }
   await saveApprovedSnapshot(root, article, approvedRevision, policy);

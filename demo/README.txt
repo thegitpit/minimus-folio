@@ -109,7 +109,7 @@ unpublished target stay in linkWarnings.
 Add --check to inspect the publish plan and its changes in read-only mode.
 Use node publish-center.mjs --center sample-center --approve <article-id>
 to approve the saved revision. Add --revision <revision-id> to require the
-exact reviewed revision. Use --require-approval when publishing to
+exact reviewed revision. Its first 12 characters are enough. Use --require-approval when publishing to
 require a matching revision approval for every publishable article. An
 approved article needs a new approval after a change to its public revision.
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, realpath } from "node:fs/promises";
-import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { articlePlainText } from "../article-package.js";
 import { intakeIdentity, profileFields } from "../article-profile.js";
@@ -16,6 +16,7 @@ import { draftIssueExport } from "./issue-export.mjs";
 import { exportDeskArticles } from "./desk-export.mjs";
 import { generateReleaseNotes, releaseNoteSkipsIntake, releaseNoteVersion } from "./generate-release-notes.mjs";
 import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
+import { reviewChanges, reviewText, SHORT_REVISION_LENGTH, visible } from "./short-review.mjs";
 import { watchLocalWorkflow } from "./watch-local.mjs";
 import {
   approveCenterArticle, approveLockedCenterArticle, imageExtension, PATTERN_REFERENCE_ID, publicationRevision, publishCenter, publishSitePaths,
@@ -694,21 +695,23 @@ const reviewQueueItem = (article) => {
   return { id, title, path, category, revision, approvedRevision: approvedRevision ?? null, status };
 };
 
+// The approved content of an article, or the reason it cannot be compared.
+const readBaseline = async (center, article, { approvedRevision, revision }) => {
+  if (article.approvedRevision === undefined) return { snapshot: null };
+  try {
+    const snapshot = await readApprovedSnapshot(center, approvedRevision);
+    if (snapshot) return { snapshot };
+    return approvedRevision === revision ? { snapshot: article } : { reason: "The earlier approval has no saved snapshot." };
+  } catch (error) {
+    return { reason: error.message };
+  }
+};
+
 const describeReviewDiff = async (center, article, item) => {
   const { id, title, path, category, document, related } = article;
   const current = { id, title, path, category, document, ...(related?.length ? { related } : {}) };
-  const { approvedRevision, revision } = item;
-  let snapshot = null;
-  let reason;
-  if (article.approvedRevision !== undefined) {
-    try {
-      snapshot = await readApprovedSnapshot(center, approvedRevision);
-      if (!snapshot && approvedRevision === revision) snapshot = current;
-      if (!snapshot) reason = "The earlier approval has no saved snapshot.";
-    } catch (error) {
-      reason = error.message;
-    }
-  }
+  const { snapshot: approved, reason } = await readBaseline(center, article, item);
+  const snapshot = approved === article ? current : approved;
   if (reason) return { baseline: "unavailable", reason, current, comparison: null };
   const before = snapshot || { title: "", document: { type: "doc", content: [] } };
   const comparison = compileRevisionComparison({
@@ -758,6 +761,53 @@ export const reviewLocalWorkflow = async (configPath, id) => {
     report.selected = { ...item, diff: await describeReviewDiff(config.center, article, item) };
   }
   return report;
+};
+
+const REVIEW_STATUS = {
+  draft: "Draft. Approving it also marks it for the public site.",
+  unapproved: "Not approved yet.",
+  "stale-approval": "Changed since it was approved.",
+  approved: "Approved. Nothing is waiting.",
+};
+const shellWord = (value) => (/^[\w./:@-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
+
+// The review as plain text. Without an article ID it shows what changed in each approved article and names the new ones.
+export const shortLocalReview = async (configPath, id) => {
+  const config = await readConfig(configPath);
+  const [center, { inboxIssues, publishBlockers }] = await Promise.all([
+    readCenterRevisions(config.center),
+    reviewLocalWorkflow(configPath),
+  ]);
+  if (id !== undefined && !center.accepted.some((article) => article.id === id)) {
+    throw new Error(`No consistent center article with id ${id}.`);
+  }
+  const script = relative(process.cwd(), process.argv[1]);
+  const command = (...args) => `node ${[script.startsWith("..") ? process.argv[1] : script, ...args].map(shellWord).join(" ")}`;
+  const sections = [];
+  for (const article of center.accepted) {
+    const item = reviewQueueItem(article);
+    if (id === undefined ? item.status === "approved" : article.id !== id) continue;
+    const { snapshot, reason } = await readBaseline(config.center, article, item);
+    const text = snapshot ? [] : reviewText(article);
+    const whole = snapshot || id !== undefined;
+    sections.push([
+      article.title,
+      article.id,
+      [REVIEW_STATUS[item.status], reason].filter(Boolean).join(" "),
+      ...(snapshot ? reviewChanges(snapshot, article).flatMap((lines) => ["", ...lines]) : whole ? ["", ...text] : []),
+      ...(item.status === "approved" ? [] : ["", whole
+        ? `Approve: ${command("approve", configPath, article.id, "--revision", item.revision.slice(0, SHORT_REVISION_LENGTH))}`
+        : `Read all ${text.length} lines: ${command("review", configPath, article.id, "--short")}`]),
+    ]);
+  }
+  // A blocker with an ID is an article shown above or a catalog row listed here already.
+  const problems = [
+    ...inboxIssues.map(({ file, reason }) => `${file}: ${reason}`),
+    ...center.skipped.map((row) => `${row.id || row.path || "catalog.json"}: ${row.reason}`),
+    ...publishBlockers.filter(({ id: blocked }) => blocked === undefined).map(({ reason }) => reason),
+  ];
+  if (id === undefined && problems.length) sections.push(["Other problems", ...problems]);
+  return `${sections.length ? sections.map((lines) => lines.map(visible).join("\n")).join("\n\n---\n\n") : "Nothing is waiting for approval."}\n`;
 };
 
 export const localWorkflowStatus = async (configPath, source) => {
@@ -837,13 +887,15 @@ if (isMain) {
         source: resolve(argument),
         version: expectedRevision,
       }));
+    } else if (config && command === "review" && (argument === "--short" ? revisionFlag === undefined : revisionFlag === "--short") && expectedRevision === undefined) {
+      process.stdout.write(await shortLocalReview(config, argument === "--short" ? undefined : argument));
     } else if (config && command === "review" && revisionFlag === undefined) {
       report = await reviewLocalWorkflow(config, argument);
     } else if (config && command === "approve" && argument && revisionFlag === "--revision" && expectedRevision && !extra.length) {
       const { center } = await readConfig(config);
       report = await approveCenterArticle({ center, id: argument, expectedRevision });
     } else {
-      throw new Error("Use intake, run, watch, or rollback <config.json>, review <config.json> [article-id], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, check-workflow <config.json> <workflow.json>, status <config.json> <workflow.json>, draft-workflow <config.json> <workflow.json> --version <version>, check-searches <config.json> <searches.json>, draft-searches <config.json> <searches.json>, draft-issues <config.json> <issues.json> --version <version>, or export-desk <config.json> <folder>.");
+      throw new Error("Use intake, run, watch, or rollback <config.json>, review <config.json> [article-id] [--short], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, check-workflow <config.json> <workflow.json>, status <config.json> <workflow.json>, draft-workflow <config.json> <workflow.json> --version <version>, check-searches <config.json> <searches.json>, draft-searches <config.json> <searches.json>, draft-issues <config.json> <issues.json> --version <version>, or export-desk <config.json> <folder>.");
     }
     if (report) {
       process.stdout.write(json(report));

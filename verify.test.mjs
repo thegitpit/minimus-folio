@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
-import { cp, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, readdir, rename, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -75,6 +75,7 @@ import {
 } from "./center-folder.js";
 import { publicationRevision } from "./scripts/publish-center.mjs";
 import { importMarkdownInbox } from "./scripts/folio-local.mjs";
+import { reviewChanges } from "./scripts/short-review.mjs";
 import { generateReleaseNotes } from "./scripts/generate-release-notes.mjs";
 import {
   centerReviewQueue,
@@ -8515,6 +8516,165 @@ test("An app workflow check separates an outdated sentence from another true fac
     }
     await center.write([{ ...entry, replaces: [pro] }, { id: "pro-limit", kind: "limit", statement: pro, articles: ["plans"] }]);
     assert.match(center.check().stderr, /pro-limit/);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("A short review shows every change that needs a new approval", () => {
+  const cell = (type, text) => ({ type, attrs: { colspan: 1, rowspan: 1, colwidth: null }, content: [paragraph(text)] });
+  const item = (text) => ({ type: "listItem", content: [paragraph(text)] });
+  const article = {
+    id: "share",
+    path: "/help/share",
+    title: "Share a file",
+    category: "Files",
+    related: ["limits"],
+    screenshots: [{ alt: "The Share menu", hash: "a".repeat(64), step: "open" }],
+    document: { type: "doc", content: [
+      { type: "heading", attrs: { level: 2, stableAnchor: "links" }, content: [{ type: "text", text: "Links" }] },
+      { type: "paragraph", content: [
+        { type: "text", text: "Open the " },
+        { type: "text", text: "Share menu", marks: [{ type: "link", attrs: { href: "https://example.com/share" } }] },
+        { type: "hardBreak" },
+        { type: "text", text: "and choose Copy.", marks: [{ type: "bold" }] },
+      ] },
+      { type: "bulletList", content: [item("One link per file"), item("Two owners")] },
+      { type: "table", content: [
+        { type: "tableRow", content: [cell("tableHeader", "Plan"), cell("tableHeader", "Links")] },
+        { type: "tableRow", content: [cell("tableCell", "Free"), cell("tableCell", "3")] },
+      ] },
+      { type: "codeBlock", attrs: { language: "sh" }, content: [{ type: "text", text: "folio share\nfolio list" }] },
+      { type: "assetBlock", attrs: { alt: "The Export menu", contentHash: "b".repeat(64), width: "50%" } },
+      { type: "patternBlock", attrs: { patternType: "warning", message: "Links are public", patternData: JSON.stringify({ entries: [{ answer: "Yes" }] }) } },
+      { type: "blockquote", content: [paragraph("Ask an owner first.")] },
+      { type: "horizontalRule" },
+    ] },
+  };
+  const changes = (edit) => {
+    const next = structuredClone(article);
+    edit(next, next.document.content);
+    return reviewChanges(article, next).flat();
+  };
+  assert.deepEqual(changes(() => {}), []);
+  assert.deepEqual(changes((next) => { next.path = "/help/sharing"; }), ["- Address: /help/share", "+ Address: /help/sharing"]);
+  assert.deepEqual(changes((next) => { next.related = ["limits", "owners"]; }), ["- Related articles: limits", "+ Related articles: limits, owners"]);
+  assert.deepEqual(changes((next) => { next.screenshots[0].hash = ""; }), [
+    "- Picture: The Share menu [file: aaaaaaaaaaaa, step: open]", "+ Picture: The Share menu [file: missing, step: open]",
+  ]);
+  // Words can stay the same while the link behind them changes.
+  assert.deepEqual(changes((_, blocks) => { blocks[1].content[1].marks[0].attrs.href = "https://example.com/other"; }), [
+    "- Open the [Share menu](https://example.com/share)", "+ Open the [Share menu](https://example.com/other)",
+  ]);
+  assert.deepEqual(changes((_, blocks) => { blocks[3].content[1].content[1].content = [paragraph("5")]; }), ["- | Free | 3 |", "+ | Free | 5 |"]);
+  assert.deepEqual(changes((_, blocks) => { blocks[4].content[0].text = "folio share\nfolio links"; }), ["-     folio list", "+     folio links"]);
+  assert.deepEqual(changes((_, blocks) => { blocks[5].attrs.contentHash = "c".repeat(64); }), [
+    "- Image: The Export menu [file: bbbbbbbbbbbb, width: 50%]", "+ Image: The Export menu [file: cccccccccccc, width: 50%]",
+  ]);
+  assert.deepEqual(changes((_, blocks) => { blocks[6].attrs.patternData = JSON.stringify({ entries: [{ answer: "No" }] }); }), [
+    "- Section pattern patternData.entries.0.answer: Yes", "+ Section pattern patternData.entries.0.answer: No",
+  ]);
+  assert.deepEqual(changes((_, blocks) => { blocks.splice(2, 1); }), ["- - One link per file", "- - Two owners"]);
+  // One list becomes two. The words match, so the line says why it is here.
+  assert.deepEqual(changes((_, blocks) => {
+    blocks.splice(2, 1, { type: "bulletList", content: [item("One link per file")] }, { type: "bulletList", content: [item("Two owners")] });
+  }), ["~ - Two owners (same text, different layout or settings)"]);
+
+  // Change, remove, and add to every value in the revision. None of it may go unmentioned.
+  let edits = 0;
+  const editEach = (at) => {
+    const value = at.reduce((node, key) => node[key], article);
+    if (value && typeof value === "object") {
+      for (const key of Object.keys(value)) editEach([...at, key]);
+      if (Array.isArray(value)) return;
+    }
+    const parentOf = (next) => at.slice(0, -1).reduce((node, key) => node[key], next);
+    const last = at.at(-1);
+    const variants = value && typeof value === "object"
+      ? [(next) => { at.reduce((node, key) => node[key], next).added = "new"; }]
+      : [(next) => { parentOf(next)[last] = `${value}x`; }, (next) => { delete parentOf(next)[last]; }];
+    for (const edit of variants) {
+      const next = structuredClone(article);
+      edit(next);
+      if (publicationRevision(next) === publicationRevision(article)) continue;
+      edits += 1;
+      assert.ok(reviewChanges(article, next).flat().length, `${at.join(".")} changed without a line in the review`);
+    }
+  };
+  for (const key of Object.keys(article)) editEach([key]);
+  assert.ok(edits > 150, String(edits));
+});
+
+test("A short review can be approved with the short revision ID it prints", async () => {
+  const center = await factCenter({
+    share: [paragraph("A link lasts 6 hours.")],
+    limits: [paragraph("Three projects."), paragraph("Two owners.")],
+  });
+  // The printed commands have to survive a config path with a space and an apostrophe.
+  const config = join(center.temporary, "it's folio.json");
+  await rename(join(center.temporary, "folio-local.json"), config);
+  const run = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], { cwd: center.temporary, encoding: "utf8" });
+  const review = (...args) => {
+    const result = run("review", config, ...args, "--short");
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const printed = (text, label) => [...text.matchAll(new RegExp(`^${label}: (.+)$`, "gmu"))].map((match) => match[1]);
+  const shell = (command) => spawnSync("sh", ["-c", command], { cwd: center.temporary, encoding: "utf8" });
+  const edit = async (from, to) => writeFile(center.path("share"), (await center.raw("share")).replace(from, to));
+  try {
+    // A new article is named in the list. Its approval command comes with its text.
+    const queue = review();
+    assert.deepEqual(printed(queue, "Approve"), []);
+    assert.doesNotMatch(queue, /6 hours/u);
+    const reads = printed(queue, "Read all \\d+ lines");
+    assert.equal(reads.length, 2);
+    for (const read of reads) {
+      const opened = shell(read);
+      assert.equal(opened.status, 0, opened.stderr);
+      const [approve] = printed(opened.stdout, "Approve");
+      assert.match(approve, /--revision [a-f0-9]{12}$/u);
+      assert.equal(shell(approve).status, 0);
+    }
+    assert.equal(review(), "Nothing is waiting for approval.\n");
+    assert.match(review("share"), /Approved\. Nothing is waiting\./u);
+
+    await edit("6 hours", "4 hours");
+    const changed = review();
+    assert.match(changed, /^About share\nshare\nChanged since it was approved\.\n\n- A link lasts 6 hours\.\n\+ A link lasts 4 hours\.\n\nApprove: /u);
+    assert.doesNotMatch(changed, /Three projects|Two owners/u);
+    assert.equal(changed, review("share"));
+
+    // The short ID still names one exact revision.
+    const [approve] = printed(changed, "Approve");
+    const revision = approve.slice(-12);
+    await edit("4 hours", "2 hours");
+    const before = await center.raw("share");
+    const outdated = shell(approve);
+    assert.equal(outdated.status, 1);
+    assert.match(outdated.stderr, /The review revision changed for share/u);
+    await edit("2 hours", "4 hours");
+    for (const wrong of [revision.slice(0, 11), revision.toUpperCase(), `${revision}zz`, ""]) {
+      if (wrong === revision) continue;
+      assert.equal(run("approve", config, "share", "--revision", wrong).status, 1, wrong);
+    }
+    assert.match(run("approve", config, "share", "--revision", revision.slice(0, 11)).stderr, /at least its first 12 characters/u);
+    assert.equal(run("approve", config, "share", "--revision", "0".repeat(12)).status, 1);
+    assert.equal(await center.raw("share"), before.replace("2 hours", "4 hours"));
+    assert.equal(shell(approve).status, 0);
+    assert.equal(JSON.parse(await center.raw("share")).approved_revision.slice(0, 12), revision);
+
+    // Text cannot move the cursor to hide a change.
+    await edit("4 hours", "4 hours\\u001b[2K\\u202e");
+    assert.match(review("share"), /\+ A link lasts 4 hours\\u\{1b\}\[2K\\u\{202e\}\./u);
+
+    // Without the approved copy there is nothing to compare, so the whole article is shown.
+    await rm(join(center.center, ".folio-approved"), { recursive: true });
+    assert.match(review(), /no saved snapshot\.\n\nRead all/u);
+    await rm(center.path("limits"));
+    assert.match(review(), /Other problems\nlimits: review file is missing\n$/u);
+    assert.match(run("review", config, "missing", "--short").stderr, /No consistent center article with id missing/u);
+    assert.match(run("review", config, "share", "--shrt").stderr, /^Use intake/u);
   } finally {
     await rm(center.temporary, { recursive: true, force: true });
   }

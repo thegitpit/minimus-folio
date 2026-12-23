@@ -145,6 +145,9 @@ draft. Name that sentence in replaces the first time a fact changes, and
 name the version, such as 1.6.0.
 A missing article stops the command. Screenshots, analytics, and host
 setup stay out of that file.
+check-workflow reads the saved articles, so it can pass before readers see
+a change. status reads the published site and reports each fact as current,
+needs-publish, needs-approval, or outdated. It is read-only too.
 A dropped searches.json lists phrases customers typed. check-searches names
 the phrases no article title or heading contains. The check is read-only.
 It does not load an analytics script. draft-searches writes an unpublished

@@ -6207,7 +6207,7 @@ test("Local watcher processes an outside edit made during a workflow run", async
   });
 });
 
-test("Generated Folio release notes update one watched draft and publish after revision approval", async () => {
+test("Generated release notes update one watched draft and publish after revision approval", async () => {
   await withCenterFixture(async (temporary) => {
     const center = join(temporary, "center");
     const inbox = join(temporary, "inbox");
@@ -6240,20 +6240,20 @@ test("Generated Folio release notes update one watched draft and publish after r
       return JSON.parse(result.stdout);
     };
     const watcher = startWorkflowWatcher(config);
-    const articleId = "inbox-folio-release-1-2-3";
-    const publicFile = join(temporary, "site", "guides", "folio-release-1-2-3", "index.html");
+    const articleId = "inbox-release-notes-1-2-3";
+    const publicFile = join(temporary, "site", "guides", "release-notes-1-2-3", "index.html");
     let generated;
     try {
       assert.equal((await watcher.waitForReport(1)).publish.verification.status, "passed");
       generated = successful("generate-release", source);
       assert.equal(generated.action, "created");
-      assert.equal(generated.file, "folio-release-1.2.3.md");
+      assert.equal(generated.file, "release-notes-1.2.3.md");
       assert.equal(generated.articleId, articleId);
       const staged = await watcher.waitForReport(2);
       assert.deepEqual(staged.intake.articles, [{ file: generated.file, id: articleId, status: "added" }]);
       assert.equal(staged.publish.published.some(({ id }) => id === articleId), false);
       const first = successful("review", articleId).selected;
-      assert.equal(first.title, "Minimus Folio 1.2.3 release notes");
+      assert.equal(first.title, "Release notes for 1.2.3");
       assert.equal(centerDocumentText(first.diff.current.document), initial.summary);
       successful("approve", articleId, "--revision", first.revision);
       assert.equal((await watcher.waitForReport(3)).publish.verification.status, "passed");
@@ -7570,11 +7570,11 @@ test("A shared release fact updates every named article and intake does not copy
     assert.equal(intake.status, 0, intake.stderr);
     const intakeReport = JSON.parse(intake.stdout);
     assert.deepEqual(intakeReport.intake.articles, [{
-      file: "folio-release-1.4.0.md",
+      file: "release-notes-1.4.0.md",
       status: "skipped",
       reason: "The release command already created this note.",
     }]);
-    assert.equal(await readFile(join(center, "articles", "inbox-folio-release-1-4-0.json"), "utf8").catch((error) => error.code), "ENOENT");
+    assert.equal(await readFile(join(center, "articles", "inbox-release-notes-1-4-0.json"), "utf8").catch((error) => error.code), "ENOENT");
     assert.equal((await readFile(join(center, "articles", "release-1-4-0-private-test-release-note.json"), "utf8")).includes("This note already exists as a draft."), true);
 
     const beforeSave = await readFile(join(center, "articles", "save-and-export.json"), "utf8");
@@ -7694,9 +7694,9 @@ test("A facts-only release does not become a center article, and a refused follo
     const created = call("generate-release", config, source);
     assert.equal(created.status, 0, created.stderr);
     const report = JSON.parse(created.stdout);
-    assert.equal(report.file, "folio-release-1.4.0.md");
+    assert.equal(report.file, "release-notes-1.4.0.md");
     assert.deepEqual(report.updates.map((item) => item.action), ["updated", "updated"]);
-    assert.match(await readFile(join(inbox, "folio-release-1.4.0.md"), "utf8"), /facts-only/u);
+    assert.match(await readFile(join(inbox, "release-notes-1.4.0.md"), "utf8"), /facts-only/u);
     const beforeSave = await readFile(join(center, "articles", "save-and-export.json"), "utf8");
     const beforeSubscription = await readFile(join(center, "articles", "add-subscription.json"), "utf8");
     const beforeCell = await readFile(join(center, "articles", "read-a-cell.json"), "utf8");
@@ -7705,13 +7705,13 @@ test("A facts-only release does not become a center article, and a refused follo
     const intake = call("intake", config);
     assert.equal(intake.status, 0, intake.stderr);
     assert.deepEqual(JSON.parse(intake.stdout).intake.articles, [{
-      file: "folio-release-1.4.0.md",
+      file: "release-notes-1.4.0.md",
       status: "skipped",
       reason: "A facts-only release does not add this file as a center article.",
     }]);
-    assert.equal(await readFile(join(center, "articles", "inbox-folio-release-1-4-0.json"), "utf8").catch((error) => error.code), "ENOENT");
+    assert.equal(await readFile(join(center, "articles", "inbox-release-notes-1-4-0.json"), "utf8").catch((error) => error.code), "ENOENT");
     assert.equal(JSON.parse(await readFile(join(center, "catalog.json"), "utf8")).articles
-      .some((row) => String(row.id).startsWith("release-") || String(row.id).startsWith("inbox-folio-release-")), false);
+      .some((row) => String(row.id).startsWith("release-") || String(row.id).startsWith("inbox-release-notes-")), false);
 
     await writeFile(source, JSON.stringify({
       version: "1.5.0",
@@ -7726,7 +7726,7 @@ test("A facts-only release does not become a center article, and a refused follo
     const partial = call("generate-release", config, source);
     assert.equal(partial.status, 1);
     assert.match(partial.stderr, /add-subscription/);
-    assert.match(await readFile(join(inbox, "folio-release-1.5.0.md"), "utf8"), /facts-only/u);
+    assert.match(await readFile(join(inbox, "release-notes-1.5.0.md"), "utf8"), /facts-only/u);
     assert.equal(await readFile(join(center, "articles", "save-and-export.json"), "utf8"), beforeSave);
     assert.equal(await readFile(join(center, "articles", "add-subscription.json"), "utf8"), beforeSubscription);
     assert.equal(await readFile(join(center, "articles", "read-a-cell.json"), "utf8"), beforeCell);
@@ -7734,18 +7734,18 @@ test("A facts-only release does not become a center article, and a refused follo
     assert.equal(again.status, 0, again.stderr);
     assert.deepEqual(JSON.parse(again.stdout).intake.articles, [
       {
-        file: "folio-release-1.4.0.md",
+        file: "release-notes-1.4.0.md",
         status: "skipped",
         reason: "A facts-only release does not add this file as a center article.",
       },
       {
-        file: "folio-release-1.5.0.md",
+        file: "release-notes-1.5.0.md",
         status: "skipped",
         reason: "A facts-only release does not add this file as a center article.",
       },
     ]);
-    assert.equal(await readFile(join(center, "articles", "inbox-folio-release-1-4-0.json"), "utf8").catch((error) => error.code), "ENOENT");
-    assert.equal(await readFile(join(center, "articles", "inbox-folio-release-1-5-0.json"), "utf8").catch((error) => error.code), "ENOENT");
+    assert.equal(await readFile(join(center, "articles", "inbox-release-notes-1-4-0.json"), "utf8").catch((error) => error.code), "ENOENT");
+    assert.equal(await readFile(join(center, "articles", "inbox-release-notes-1-5-0.json"), "utf8").catch((error) => error.code), "ENOENT");
     assert.equal(await readFile(join(center, "articles", "save-and-export.json"), "utf8"), beforeSave);
     assert.equal(await readFile(join(center, "articles", "add-subscription.json"), "utf8"), beforeSubscription);
     assert.equal(await readFile(join(center, "articles", "read-a-cell.json"), "utf8"), beforeCell);
@@ -8207,6 +8207,47 @@ test("An app workflow check separates an outdated sentence from another true fac
     }
     await center.write([{ ...entry, replaces: [pro] }, { id: "pro-limit", kind: "limit", statement: pro, articles: ["plans"] }]);
     assert.match(center.check().stderr, /pro-limit/);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("Release notes do not carry Folio's name into another help center", async () => {
+  const center = await factCenter({ limits: [paragraph("Save writes a forecast file.")] });
+  const inbox = join(center.temporary, "inbox");
+  const source = {
+    version: "1.4.0",
+    summary: "The horizon limit changed.",
+    changes: ["A forecast horizon is at most 60 months."],
+  };
+  const intake = () => importMarkdownInbox({ center: center.center, inbox, category: "Help", pathPrefix: "/help" });
+  const rows = async () => JSON.parse(await readFile(join(center.center, "catalog.json"), "utf8")).articles;
+  try {
+    const generated = await center.release(source);
+    assert.equal(generated.status, 0, generated.stderr);
+    assert.equal(generated.report.file, "release-notes-1.4.0.md");
+    assert.equal(generated.report.articleId, "inbox-release-notes-1-4-0");
+    await intake();
+    assert.equal((await rows()).at(-1).path, "/help/release-notes-1-4-0");
+    const article = JSON.parse(await center.raw("inbox-release-notes-1-4-0"));
+    assert.equal(article.article.title, "Release notes for 1.4.0");
+    assert.doesNotMatch(JSON.stringify([article.article.title, article.document.value, await rows()]), /folio/iu);
+
+    // A release generated before this change keeps its file, so its public address does not move.
+    const text = (await readFile(join(inbox, "release-notes-1.4.0.md"), "utf8"));
+    const body = text.slice(text.indexOf("\n") + 1).replace("Release notes for 1.4.0", "Minimus Folio 1.3.0 release notes");
+    const older = `<!-- minimus-folio-release-notes.v1 version=1.3.0 sha256=${createHash("sha256").update(body).digest("hex")} -->\n${body}`;
+    await writeFile(join(inbox, "folio-release-1.3.0.md"), older);
+    await intake();
+    const again = await center.release({ ...source, version: "1.3.0" });
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(again.report.file, "folio-release-1.3.0.md");
+    assert.equal(again.report.action, "updated");
+    assert.equal(again.report.articleId, "inbox-folio-release-1-3-0");
+    assert.deepEqual(await readdir(inbox), ["folio-release-1.3.0.md", "release-notes-1.4.0.md"]);
+    await intake();
+    assert.equal((await rows()).length, 3);
+    assert.equal(JSON.parse(await center.raw("inbox-folio-release-1-3-0")).article.title, "Release notes for 1.3.0");
   } finally {
     await rm(center.temporary, { recursive: true, force: true });
   }

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `status` compares each app workflow fact with the published site. It reports `current`, `needs-publish`, `needs-approval`, or `outdated`, and quotes the sentence readers still see. `check-workflow` reads the saved articles, so it can pass before a change is approved and published.
 - Generated release notes no longer carry Folio's name into another help center. The title is "Release notes for 1.2.3" and the inbox file is `release-notes-1.2.3.md`. A `folio-release-` file that is already in the inbox keeps its name and public address, and its title changes the next time it is generated.
 - A changed fact replaces the earlier sentence in an article instead of adding a second one that contradicts it. An app workflow entry or a release fact can name the earlier sentence in `replaces`, and Folio records each sentence it drafts so later changes do not need it. `draft-workflow` quotes a similar sentence it was not told about and stops before it writes.
 - `check-workflow` reports an article that still states an earlier version of a fact, or a similar sentence that may be out of date. Before, an article with both sentences passed.

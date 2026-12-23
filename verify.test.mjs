@@ -8011,6 +8011,13 @@ const factCenter = async (articles) => {
     write: (entries) => writeFile(workflow, JSON.stringify({ version: 1, entries })),
     check: () => call("check-workflow", config, workflow),
     draft: (version) => call("draft-workflow", config, workflow, "--version", version),
+    status: () => call("status", config, workflow),
+    run: () => call("run", config),
+    rollback: () => call("rollback", config),
+    approve: (id) => {
+      const { revision } = call("review", config, id).report.selected;
+      return call("approve", config, id, "--revision", revision);
+    },
     release: async (source) => {
       const file = join(temporary, "release-notes.json");
       await writeFile(file, JSON.stringify(source));
@@ -8508,6 +8515,157 @@ test("An app workflow check separates an outdated sentence from another true fac
     }
     await center.write([{ ...entry, replaces: [pro] }, { id: "pro-limit", kind: "limit", statement: pro, articles: ["plans"] }]);
     assert.match(center.check().stderr, /pro-limit/);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("Status follows a changed fact until readers can see it", async () => {
+  const old = "A share link stops working after 6 hours.";
+  const next = "A share link stops working after 4 hours.";
+  const free = "The Free plan keeps at most 3 open projects.";
+  const center = await factCenter({
+    share: [{ type: "paragraph", content: [
+      { type: "text", text: "A share link stops working after " },
+      { type: "text", text: "6 hours", marks: [{ type: "bold" }] },
+      { type: "text", text: ". Nothing else expires." },
+    ] }],
+    limits: [paragraph(old), paragraph(free)],
+  });
+  const site = join(center.temporary, "site");
+  const link = { id: "link-age", kind: "limit", statement: old, articles: ["share", "limits"] };
+  const plan = { id: "free-limit", kind: "limit", statement: free, articles: ["limits"] };
+  // The overall status, then the status of each article that states the link fact.
+  const statuses = () => {
+    const { report } = center.status();
+    return [report.status, ...report.entries[0].articles.map((article) => article.status)];
+  };
+  try {
+    await center.write([link, plan]);
+    assert.equal(center.check().report.status, "complete");
+    const drafts = center.status();
+    assert.equal(drafts.status, 1, drafts.stderr);
+    assert.equal(drafts.report.format, "minimus-folio-publish-status.v1");
+    assert.deepEqual(drafts.report.entries[0].articles[0], {
+      id: "share", status: "needs-approval", reason: "The saved article is waiting for approval.",
+    });
+
+    for (const id of ["share", "limits"]) assert.equal(center.approve(id).status, 0);
+    assert.deepEqual(statuses(), ["needs-publish", "needs-publish", "needs-publish"]);
+    assert.equal(center.run().status, 0);
+    const published = center.status();
+    assert.equal(published.status, 0, published.stderr);
+    assert.equal(published.report.status, "current");
+    assert.deepEqual(published.report.entries.map((entry) => [entry.id, entry.status]), [["link-age", "current"], ["free-limit", "current"]]);
+
+    await center.write([{ ...link, statement: next, replaces: [old] }, plan]);
+    const changed = center.status();
+    assert.equal(changed.status, 1);
+    assert.equal(changed.report.status, "outdated");
+    assert.deepEqual(changed.report.entries[0].articles[0], {
+      id: "share", status: "outdated", reason: "The article does not state this fact.", earlier: old,
+    });
+    assert.equal(changed.report.entries[1].status, "current");
+
+    // The saved articles state the new sentence here, so the fact check passes while readers still see the old one.
+    assert.equal(center.draft("1.1.0").status, 0);
+    assert.equal(center.check().report.status, "complete");
+    const saved = [await center.raw("share"), await center.raw("limits")];
+    const drafted = center.status();
+    assert.deepEqual(drafted.report.entries[0].articles, ["share", "limits"].map((id) => ({
+      id, status: "needs-approval", reason: "The saved article is waiting for approval.", earlier: old,
+    })));
+    // The other fact on the waiting article did not change, and readers can already see it.
+    assert.equal(drafted.report.entries[1].status, "current");
+    assert.deepEqual([await center.raw("share"), await center.raw("limits")], saved);
+
+    // One waiting article holds back the site, and the report names it.
+    assert.equal(center.approve("share").status, 0);
+    assert.deepEqual(statuses(), ["needs-approval", "needs-publish", "needs-approval"]);
+    assert.deepEqual(center.status().report.publishBlockers, [{ id: "limits", path: "/help/limits", reason: "approval is stale" }]);
+    assert.equal(center.run().status, 1);
+    assert.deepEqual(statuses(), ["needs-approval", "needs-publish", "needs-approval"]);
+
+    assert.equal(center.approve("limits").status, 0);
+    assert.deepEqual(statuses(), ["needs-publish", "needs-publish", "needs-publish"]);
+    assert.equal(center.run().status, 0);
+    assert.deepEqual(statuses(), ["current", "current", "current"]);
+
+    assert.equal(center.rollback().status, 0);
+    const rolledBack = center.status().report;
+    assert.equal(rolledBack.status, "needs-publish");
+    assert.equal(rolledBack.entries[0].articles[0].earlier, old);
+
+    await writeFile(join(site, "help/share/index.html"), "edited by hand");
+    const edited = center.status();
+    assert.equal(edited.status, 1);
+    assert.equal(edited.report, null);
+    assert.match(edited.stderr, /cannot replace safely/);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("Status reads a fact from every kind of public block", async () => {
+  const facts = {
+    paragraph: `Projects & files named "Draft" stay under <drafts> for 30 days.`,
+    heading: "Search looks in titles and headings first.",
+    list: "Choose Export, then save the file to your computer.",
+    table: "The Team plan keeps at most 40 open projects.",
+    code: "Run the export command once for each project.",
+    pattern: "Sharing is off until an owner turns it on.",
+    alt: "The Export menu lists three file types.",
+    guidance: "Say how long an export link keeps working.",
+  };
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  const cell = (type, text) => ({ type, content: [paragraph(text)] });
+  const [start, end] = facts.paragraph.split("stay ");
+  const center = await factCenter({
+    blocks: [
+      { type: "paragraph", content: [
+        { type: "text", text: start },
+        { type: "text", text: "stay", marks: [{ type: "link", attrs: { href: "https://example.com/?a=1&b=2" } }] },
+        { type: "hardBreak" },
+        { type: "text", text: end, marks: [{ type: "italic" }] },
+      ] },
+      { type: "heading", attrs: { level: 2, stableAnchor: "search" }, content: [{ type: "text", text: facts.heading }] },
+      { type: "orderedList", content: [{ type: "listItem", content: [paragraph(facts.list)] }] },
+      { type: "table", content: [
+        { type: "tableRow", content: [cell("tableHeader", "Plan"), cell("tableHeader", "Limit")] },
+        { type: "tableRow", content: [cell("tableCell", "Team"), cell("tableCell", facts.table)] },
+      ] },
+      { type: "codeBlock", content: [{ type: "text", text: facts.code.replace("once ", "once\n") }] },
+      { type: "patternBlock", attrs: { patternType: "warning", message: facts.pattern } },
+      { type: "assetBlock", attrs: { contentHash: hash, alt: facts.alt } },
+    ],
+    guidance: [
+      paragraph("An export link opens the file."),
+      { type: "paragraph", attrs: { templateGuidance: true }, content: [{ type: "text", text: facts.guidance }] },
+    ],
+  });
+  const manifestPath = join(center.temporary, "site", ".folio-publish-manifest");
+  try {
+    await mkdir(join(center.center, "images"));
+    await writeFile(join(center.center, "images", hash), ONE_PIXEL_PNG);
+    await center.write(Object.entries(facts).map(([id, statement]) => ({
+      id, kind: "limit", statement, articles: [id === "guidance" ? id : "blocks"],
+    })));
+    for (const id of ["blocks", "guidance"]) assert.equal(center.approve(id).status, 0);
+    assert.equal(center.run().status, 0);
+    assert.equal(center.check().report.status, "complete");
+    const { report } = center.status();
+    assert.deepEqual(report.entries.filter((entry) => entry.status !== "current").map((entry) => entry.articles), [[{
+      id: "guidance", status: "outdated", reason: "The public page leaves this sentence out.",
+    }]]);
+
+    // Folio 1.1.0 did not write articles.json, so there is no page text to read.
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    delete manifest.files["articles.json"];
+    await rm(join(center.temporary, "site", "articles.json"));
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    const earlier = center.status();
+    assert.equal(earlier.status, 1);
+    assert.match(earlier.stderr, /Publish it again/);
   } finally {
     await rm(center.temporary, { recursive: true, force: true });
   }

@@ -10,7 +10,7 @@ import { parseImportedMarkdown } from "../draft-portability.js";
 import { readConfluenceZip, readDocx, readOpenApi, readSavedArticleHtml, readTicketText, readZendeskBackup, splitChangelog } from "./inbox-sources.mjs";
 import { inspectWriterLocalImageFile, writerLocalImageAssetId } from "../local-image-drop.js";
 import { compileRevisionComparison } from "../revision-compare.js";
-import { checkAppWorkflow, draftAppWorkflow } from "./app-workflow.mjs";
+import { appWorkflowStatus, checkAppWorkflow, draftAppWorkflow } from "./app-workflow.mjs";
 import { checkSearchGaps, draftSearchGaps } from "./search-gaps.mjs";
 import { draftIssueExport } from "./issue-export.mjs";
 import { exportDeskArticles } from "./desk-export.mjs";
@@ -19,7 +19,7 @@ import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patte
 import { watchLocalWorkflow } from "./watch-local.mjs";
 import {
   approveCenterArticle, approveLockedCenterArticle, imageExtension, PATTERN_REFERENCE_ID, publicationRevision, publishCenter, publishSitePaths,
-  readApprovedSnapshot, readCenterRevisions, replaceCenterInput, resolveExistingParents, rollbackCenter, withLocalCenterLock,
+  readApprovedSnapshot, readCenterRevisions, readPublishedArticles, replaceCenterInput, resolveExistingParents, rollbackCenter, withLocalCenterLock,
 } from "./publish-center.mjs";
 
 const REPORT_FORMAT = "minimus-folio-local-run.v1";
@@ -760,6 +760,21 @@ export const reviewLocalWorkflow = async (configPath, id) => {
   return report;
 };
 
+export const localWorkflowStatus = async (configPath, source) => {
+  const config = await readConfig(configPath);
+  const [pages, center, intake, plan] = await Promise.all([
+    readPublishedArticles(config.out),
+    readCenterRevisions(config.center),
+    importMarkdownInbox({ ...config, check: true }),
+    publishCenter({ ...config, check: true }),
+  ]);
+  const waiting = config.requireApproval ? ["draft", "unapproved", "stale-approval"] : ["draft", "stale-approval"];
+  const needsApproval = new Set(center.accepted.map(reviewQueueItem)
+    .filter(({ status }) => waiting.includes(status)).map(({ id }) => id));
+  const report = await appWorkflowStatus({ center: config.center, source, pages, needsApproval, plan });
+  return { ...report, publishBlockers: plan.blockers, inboxIssues: intake.issues };
+};
+
 const isMain = import.meta.main ?? (process.argv[1]
   && import.meta.url === pathToFileURL(await realpath(process.argv[1]).catch(() => resolve(process.argv[1]))).href);
 if (isMain) {
@@ -786,6 +801,8 @@ if (isMain) {
     } else if (config && command === "check-workflow" && argument && revisionFlag === undefined) {
       const { center } = await readConfig(config);
       report = await checkAppWorkflow({ center, source: resolve(argument) });
+    } else if (config && command === "status" && argument && revisionFlag === undefined) {
+      report = await localWorkflowStatus(config, resolve(argument));
     } else if (config && command === "check-searches" && argument && revisionFlag === undefined) {
       const { center } = await readConfig(config);
       report = await checkSearchGaps({ center, source: resolve(argument) });
@@ -826,11 +843,11 @@ if (isMain) {
       const { center } = await readConfig(config);
       report = await approveCenterArticle({ center, id: argument, expectedRevision });
     } else {
-      throw new Error("Use intake, run, watch, or rollback <config.json>, review <config.json> [article-id], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, check-workflow <config.json> <workflow.json>, draft-workflow <config.json> <workflow.json> --version <version>, check-searches <config.json> <searches.json>, draft-searches <config.json> <searches.json>, draft-issues <config.json> <issues.json> --version <version>, or export-desk <config.json> <folder>.");
+      throw new Error("Use intake, run, watch, or rollback <config.json>, review <config.json> [article-id], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, check-workflow <config.json> <workflow.json>, status <config.json> <workflow.json>, draft-workflow <config.json> <workflow.json> --version <version>, check-searches <config.json> <searches.json>, draft-searches <config.json> <searches.json>, draft-issues <config.json> <issues.json> --version <version>, or export-desk <config.json> <folder>.");
     }
     if (report) {
       process.stdout.write(json(report));
-      if (report.status && report.status !== "complete") process.exitCode = 1;
+      if (report.status && !["complete", "current"].includes(report.status)) process.exitCode = 1;
     }
   } catch (error) {
     process.stderr.write(`${error.message}\n`);

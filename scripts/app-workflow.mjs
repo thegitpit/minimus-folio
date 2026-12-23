@@ -124,38 +124,40 @@ const factResult = (id, review, entry, entries) => {
   return stated ? articleResult(id, "current") : articleResult(id, "stale", MISSING);
 };
 
-export const checkAppWorkflow = async ({ center, source }) => {
-  const entries = await readWorkflow(source);
-  const catalogPath = join(center, "catalog.json");
-  const catalog = await readJson(catalogPath);
+// Each article the facts name, with its review file or the reason it cannot be read.
+const readNamedArticles = async (center, entries) => {
+  const catalog = await readJson(join(center, "catalog.json"));
   if (catalog.missing || !Array.isArray(catalog.value?.articles)) {
     throw new Error("The center must contain a catalog.json with an articles array.");
   }
-  const rows = catalog.value.articles;
-  const checked = [];
-  for (const entry of entries) {
-    const articles = [];
-    for (const id of entry.articles) {
-      const matches = rows.filter((row) => row?.id === id);
-      if (matches.length !== 1) {
-        articles.push(articleResult(
-          id,
-          "stale",
-          matches.length ? "No single center article matches this id." : "No center article has this id.",
-        ));
-        continue;
-      }
-      const articlePath = join(center, "articles", `${id}.json`);
-      const article = await readJson(articlePath);
-      if (article.missing) {
-        articles.push(articleResult(id, "stale", `The center article ${id} has no review file.`));
-        continue;
-      }
-      articles.push(factResult(id, article.value, entry, entries));
+  const named = new Map();
+  for (const id of new Set(entries.flatMap((entry) => entry.articles))) {
+    const matches = catalog.value.articles.filter((row) => row?.id === id);
+    if (matches.length !== 1) {
+      named.set(id, { reason: matches.length ? "No single center article matches this id." : "No center article has this id." });
+      continue;
     }
-    const replaces = entry.replaces.length ? { replaces: entry.replaces } : {};
-    checked.push({ id: entry.id, kind: entry.kind, statement: entry.statement, ...replaces, articles });
+    const article = await readJson(join(center, "articles", `${id}.json`));
+    named.set(id, article.missing ? { reason: `The center article ${id} has no review file.` } : { review: article.value });
   }
+  return named;
+};
+
+const checkArticles = (entry, checkArticle) => ({
+  id: entry.id,
+  kind: entry.kind,
+  statement: entry.statement,
+  ...(entry.replaces.length ? { replaces: entry.replaces } : {}),
+  articles: entry.articles.map(checkArticle),
+});
+
+export const checkAppWorkflow = async ({ center, source }) => {
+  const entries = await readWorkflow(source);
+  const named = await readNamedArticles(center, entries);
+  const checked = entries.map((entry) => checkArticles(entry, (id) => {
+    const { review, reason } = named.get(id);
+    return reason ? articleResult(id, "stale", reason) : factResult(id, review, entry, entries);
+  }));
   const stale = checked.flatMap((entry) => entry.articles.filter((article) => article.status === "stale").map((article) => ({
     id: entry.id,
     kind: entry.kind,
@@ -170,6 +172,40 @@ export const checkAppWorkflow = async ({ center, source }) => {
     entries: checked,
     stale,
   };
+};
+
+// Furthest from the public site first.
+const WAITING = ["outdated", "needs-approval", "needs-publish"];
+const furthestBehind = (items) => WAITING.find((status) => items.some((item) => item.status === status)) || "current";
+
+// The public page in the shape of a review, with the sentences Folio recorded when it drafted this article.
+const pageReview = ({ title, passages }, review) => ({
+  article: { title },
+  document: { type: "doc", content: passages.map((text) => ({ type: "paragraph", content: [{ type: "text", text }] })) },
+  release_notice: review?.release_notice,
+});
+
+// The public pages decide whether a fact is current. The saved article and its approval only say what is left to do.
+export const appWorkflowStatus = async ({ center, source, pages, needsApproval, plan }) => {
+  const entries = await readWorkflow(source);
+  const named = await readNamedArticles(center, entries);
+  const waiting = new Set([...plan.changes.articles.added, ...plan.changes.articles.updated].map(({ id }) => id));
+  const checked = entries.map((entry) => checkArticles(entry, (id) => {
+    const { review, reason } = named.get(id);
+    if (reason) return articleResult(id, "outdated", reason);
+    const page = pages.get(id);
+    const published = page ? factResult(id, pageReview(page, review), entry, entries) : {};
+    if (published.status === "current") return articleResult(id, "current");
+    const { earlier, similar } = published;
+    const behind = (status, why) => articleResult(id, status, why, { ...(earlier ? { earlier } : {}), ...(similar ? { similar } : {}) });
+    const saved = factResult(id, review, entry, entries);
+    if (saved.status !== "current") return behind("outdated", saved.reason);
+    if (needsApproval.has(id)) return behind("needs-approval", "The saved article is waiting for approval.");
+    if (waiting.has(id)) return behind("needs-publish", "The saved article is not on the public site yet.");
+    const skipped = plan.skipped.find((row) => row.id === id);
+    return behind("outdated", skipped ? `The article cannot be published: ${skipped.reason}.` : "The public page leaves this sentence out.");
+  })).map(({ id, ...entry }) => ({ id, status: furthestBehind(entry.articles), ...entry }));
+  return { format: "minimus-folio-publish-status.v1", status: furthestBehind(checked), entries: checked };
 };
 
 export const draftAppWorkflow = async ({ center, inbox, pathPrefix, category, source, version }) => {

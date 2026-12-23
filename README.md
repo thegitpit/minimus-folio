@@ -311,7 +311,7 @@ Save `app-workflow.json` as the list of what the app does. Folio reads that file
 node scripts/folio-local.mjs check-workflow folio-local.json app-workflow.json
 ```
 
-The check is read-only. An article is current when its title or body contains the statement. Spacing can differ. When that sentence changes, the report names each listed article that does not contain the new sentence, and any listed id the catalog does not have. The JSON report uses `status: "complete"` when every listed article states the current fact. A stale article sets `status` to `stale` and the command exits with status 1.
+The check is read-only. It reads the saved articles, including drafts, so it can pass before readers see a change. Use [`status`](#check-what-readers-see) for the public site. An article is current when its title or body contains the statement. Spacing can differ. When that sentence changes, the report names each listed article that does not contain the new sentence, and any listed id the catalog does not have. The JSON report uses `status: "complete"` when every listed article states the current fact. A stale article sets `status` to `stale` and the command exits with status 1.
 
 An article is also stale while an earlier version of the sentence remains, even when it states the current one. The report quotes that sentence. `earlier` is a sentence Folio knows it should replace. `similar` is a sentence that repeats at least 80% of the words in the same order, so it may be out of date. When both sentences are true, list the other one as its own entry. A sentence that was fully reworded is not found this way, so name it in `replaces`.
 
@@ -336,6 +336,27 @@ Folio records each sentence it drafts in the article's review file, so later cha
 One release can change several facts on the same article. Each one is replaced in place where the article has the earlier sentence. The rest share one "What changed" section, with a paragraph for each fact. A fact that changes later in the same release moves only its own paragraph. A change marked Not relevant stays out of later releases too, until its sentence changes or the row is restored.
 
 A fact with two or more articles uses a shared release fact. A fact with one article uses `updates`. The change stays off the public site until that revision is approved. A missing catalog id stops the command and names the article. An edited release section still has to be reconciled before the command will write it again. Review shows the fact id on the queue row.
+
+### Check what readers see
+
+```sh
+node scripts/folio-local.mjs status folio-local.json app-workflow.json
+```
+
+`status` compares each fact with the pages in the published site and says what is left to do. It is read-only, and it exits with status 1 until every fact is `current`.
+
+| Status | Meaning | Next step |
+| --- | --- | --- |
+| `current` | The public page states the fact, with no earlier version of it | Nothing |
+| `needs-publish` | The saved article is ready and the public page is behind | `run` |
+| `needs-approval` | The saved article states the fact and is waiting for approval | `review`, then `approve` |
+| `outdated` | The saved article does not state the fact, or cannot be published | `draft-workflow`, or edit the article |
+
+Each article a fact names has its own status. The status of a fact, and of the whole report, is the one furthest from done. `earlier` or `similar` quotes the sentence readers still see.
+
+`publishBlockers` and `inboxIssues` list what would stop the next `run`. One article waiting for approval holds back the whole site, so an approved article can stay at `needs-publish` until the others are approved. After a rollback, a fact goes back to `needs-publish`.
+
+A site published by Folio 1.1.0 or earlier has no page list to read. Publish it again first. `status` also stops when files in the published site were changed by hand. It reads the output folder on this computer. It cannot tell whether that folder was uploaded to a web host.
 
 ### Check a dropped list of searches
 

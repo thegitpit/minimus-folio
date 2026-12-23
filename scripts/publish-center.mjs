@@ -389,6 +389,17 @@ export const searchContent = (document) => {
   return { headings, passages };
 };
 
+// The passages of a page Folio published, read back from its HTML. Related article titles are not part of the text.
+const publishedPassages = (body) => body
+  .replace(/<nav class="related-articles"[\s\S]*?<\/nav>/gu, "")
+  .replace(/<img [^>]*alt="([^"]*)"[^>]*>/gu, "<p>$1</p>")
+  .replace(/<br>/gu, " ")
+  .replace(/<\/?(?:strong|em|u|code|a)(?: [^>]*)?>/gu, "")
+  .split(/<[^>]*>/u)
+  .map((text) => text.replaceAll("&quot;", '"').replaceAll("&gt;", ">").replaceAll("&lt;", "<").replaceAll("&amp;", "&")
+    .replace(/\s+/gu, " ").trim())
+  .filter(Boolean);
+
 const collectHashes = (document) => {
   const hashes = [];
   const walk = (node) => {
@@ -1101,6 +1112,18 @@ const readOutput = async (outRoot) => {
     if (manifest) return { existing: true, manifest };
   }
   throw new Error(`The output directory contains files Folio cannot replace safely. Choose a new or empty directory: ${outRoot}`);
+};
+
+// What readers can open now, by article id. The manifest vouches for the file, so an edited site is refused.
+export const readPublishedArticles = async (out) => {
+  const outRoot = await resolveOutputRoot(out);
+  const { manifest } = await readOutput(outRoot);
+  if (!manifest) return new Map();
+  if (!Object.hasOwn(manifest.files, "articles.json")) {
+    throw new Error("This site was published by an earlier version of Folio. Publish it again, then check its status.");
+  }
+  const { articles } = JSON.parse(await readFile(join(outRoot, "articles.json"), "utf8"));
+  return new Map(articles.map(({ id, title, body }) => [id, { title, passages: publishedPassages(body) }]));
 };
 
 export const publishSitePaths = (outRoot) => {

@@ -285,6 +285,8 @@ The command writes `folio-release-1.2.3.md` into the configured inbox and report
 
 After editing the JSON, rerun `generate-release` to update the same Markdown draft. The watcher picks up changes to the generated Markdown in the inbox. Repeating the same input leaves the file untouched. Folio protects direct edits to the generated Markdown and reports competing center edits through the intake conflict check.
 
+A release can name the same article more than once when each change has its own fact id, either in `facts` or as `fact` on an update. The article then gets one "What changed" section with a paragraph for each change.
+
 ### Check the app workflow
 
 Save `app-workflow.json` as the list of what the app does. Folio reads that file and the center. Each entry is a step, a default, or a limit, plus the article ids that state it. The statement is one sentence of at least 20 characters, ending in `.`, `?`, or `!`.
@@ -330,6 +332,8 @@ node scripts/folio-local.mjs draft-workflow folio-local.json app-workflow.json -
 ```
 
 Folio records each sentence it drafts in the article's review file, so later changes to that fact do not need `replaces`. If an article has a similar sentence that `replaces` does not name, the command quotes it and stops before it writes. A sentence inside a section pattern or alt text is quoted too, and a person edits it in Writer. An article with no earlier sentence gets a new "What changed" section.
+
+One release can change several facts on the same article. Each one is replaced in place where the article has the earlier sentence. The rest share one "What changed" section, with a paragraph for each fact. A fact that changes later in the same release moves only its own paragraph. A change marked Not relevant stays out of later releases too, until its sentence changes or the row is restored.
 
 A fact with two or more articles uses a shared release fact. A fact with one article uses `updates`. The change stays off the public site until that revision is approved. A missing catalog id stops the command and names the article. An edited release section still has to be reconciled before the command will write it again. Review shows the fact id on the queue row.
 
@@ -377,7 +381,7 @@ A Linear export uses `issues`, an `identifier` such as `ENG-14`, and `state.type
 node scripts/folio-local.mjs draft-issues folio-local.json issues.json --version 1.7.0
 ```
 
-Name the release version. The new section stays off the public site until that revision is approved. Two shipped issues cannot name the same article in one release. If `CHANGELOG.md` is already the notice, intake already makes one draft per heading, and this command is not needed.
+Name the release version. The new section stays off the public site until that revision is approved. Two shipped issues cannot name the same article in one release, because an issue title does not say which sentence it changes. List those changes as facts in `app-workflow.json` and use `draft-workflow` instead. If `CHANGELOG.md` is already the notice, intake already makes one draft per heading, and this command is not needed.
 
 ### Write a file for Zendesk
 

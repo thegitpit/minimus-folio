@@ -103,12 +103,22 @@ const DRAFTABLE = new Set([MISSING, EARLIER, SIMILAR]);
 
 const articleResult = (id, status, reason, sentence = {}) => (reason ? { id, status, reason, ...sentence } : { id, status });
 
+const earlierFor = (review, entry, entries) => earlierSentences(review, {
+  factId: entry.id,
+  statement: entry.statement,
+  replaces: entry.replaces,
+  others: entries.filter((other) => other !== entry).map((other) => other.statement),
+});
+
 const factResult = (id, review, entry, entries) => {
-  const others = entries.filter((other) => other !== entry).map((other) => other.statement);
   const stated = statesSentence(review, entry.statement);
-  const earlier = earlierSentences(review, { factId: entry.id, statement: entry.statement, replaces: entry.replaces })
-    .find((sentence) => !others.some((other) => other.includes(sentence)));
+  const [earlier] = earlierFor(review, entry, entries);
   if (earlier) return articleResult(id, "stale", stated ? EARLIER : MISSING, { earlier });
+  // Another fact on this article already accounts for its own sentences, old and new.
+  const others = entries.filter((other) => other !== entry).flatMap((other) => [
+    other.statement,
+    ...(other.articles.includes(id) ? earlierFor(review, other, entries) : []),
+  ]);
   const similar = similarSentence(review, { statement: entry.statement, others });
   if (similar) return articleResult(id, "stale", stated ? SIMILAR : MISSING, { similar });
   return stated ? articleResult(id, "current") : articleResult(id, "stale", MISSING);

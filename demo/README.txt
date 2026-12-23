@@ -47,8 +47,9 @@ says words, picture, or both. A missing image says picture missing. Choosing
 a row opens that article and compares it with the last approved revision.
 A picture-only change does not read as a rewritten paragraph. The sample
 guide keeps its own comparison. Not relevant hides that row until the inbox file
-or release sentence changes, or the row is restored. Publish keeps the previous page until that revision
-is approved. With
+or release sentence changes, or the row is restored. A row hidden for a release
+change also returns when a release adds another change to the article. Publish
+keeps the previous page until that revision is approved. With
 write access, Save center article writes back to the folder. Add to center
 gives a My drafts article an ID, path, and category. If write access is
 unavailable, open the folder read-only and use Save center article to

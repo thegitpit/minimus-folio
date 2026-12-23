@@ -183,9 +183,17 @@ export const proposalDismissed = (dismissed, proposal) => {
   if (proposal.screenshots && dismissed.screenshots === proposal.screenshots) return true;
   if (proposal.checked && dismissed.checked === proposal.checked) return true;
   const sameMap = (stored, patch) => patch && stored && Object.entries(patch).every(([key, value]) => stored[key] === value);
-  return Boolean(sameMap(dismissed.inbox, proposal.inbox)
-    || sameMap(dismissed.updates, proposal.updates)
-    || sameMap(dismissed.facts, proposal.facts));
+  if (sameMap(dismissed.inbox, proposal.inbox)) return true;
+  if (!proposal.updates) return false;
+  // Every release change needs a match: the same sentence marked in that release, or marked as a shared fact.
+  const shared = Object.entries(dismissed.facts || {}).map(([id, receipt]) => {
+    const entries = receiptEntries(receipt);
+    return (entries.find((entry) => entry.factId === id) || entries.find((entry) => !entry.factId))?.digest;
+  });
+  return Object.entries(proposal.updates).every(([version, receipt]) => {
+    const marked = [...shared, ...receiptEntries(dismissed.updates?.[version]).map((entry) => entry.digest)];
+    return receiptEntries(receipt).every((entry) => marked.includes(entry.digest));
+  });
 };
 
 // A release receipt lists the digest of each change Folio wrote in an article, after its fact id when it has one.

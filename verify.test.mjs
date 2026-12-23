@@ -9242,6 +9242,102 @@ test("A screenshot slot keeps a valid checked date outside the publication revis
   );
 });
 
+test("A new release change brings back a row whose older shared fact was marked not relevant", async () => {
+  const shared = "Uploads are limited to ten files.";
+  const added = "Reports use the account time zone.";
+  const center = await factCenter({
+    uploads: [paragraph("Choose a file to add.")],
+    limits: [paragraph("Each plan has limits.")],
+  });
+  const size = { id: "upload-size", kind: "limit", statement: shared, articles: ["uploads", "limits"] };
+  const zone = { id: "report-zone", kind: "default", statement: added, articles: ["uploads"] };
+  const filesystem = createNodeCenterFilesystem(center.center);
+  const read = async () => {
+    const opened = await openCenterFolder({ filesystem, imageStore: emptyImageStore });
+    assert.equal(opened.ok, true);
+    const article = opened.articles.find(({ id }) => id === "uploads");
+    const rows = await centerReviewQueue({ articles: opened.articles });
+    return { stored: article.metadata.dismissed || null, row: rows.find(({ id }) => id === "uploads") };
+  };
+  const mark = async (restore = false) => {
+    const { stored, row } = await read();
+    const saved = await saveCenterDismissal({ filesystem, id: "uploads", dismissed: withDismissal(stored, row.proposal, restore) });
+    assert.equal(saved.ok, true);
+    return read();
+  };
+  const release = (version, source) => center.release({
+    version,
+    summary: "The upload limit is stated again.",
+    changes: ["The upload limit did not change."],
+    ...source,
+  });
+  try {
+    await center.write([size]);
+    const first = center.draft("1.0.1");
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal((await read()).row.dismissed, false);
+    assert.equal((await mark()).row.dismissed, true);
+
+    // The same sentence in a later release is still the change that was marked, however the release names it.
+    const again = await release("1.0.2", { facts: [{ id: size.id, change: shared, articles: size.articles }] });
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal((await read()).row.dismissed, true);
+    const named = await release("1.0.3", { updates: [{ id: "uploads", change: shared }] });
+    assert.equal(named.status, 0, named.stderr);
+    const restated = await read();
+    assert.deepEqual(Object.keys(restated.row.proposal.updates), ["1.0.1", "1.0.3"]);
+    assert.equal(restated.row.dismissed, true);
+
+    await center.write([size, zone]);
+    const second = center.draft("1.0.4");
+    assert.equal(second.status, 0, second.stderr);
+    assert.ok((await center.raw("uploads")).includes(added));
+    assert.equal((await read()).row.dismissed, false);
+
+    // Not relevant covers the new change as well, and Restore clears both.
+    assert.equal((await mark()).row.dismissed, true);
+    const restored = await mark(true);
+    assert.equal(restored.row.dismissed, false);
+    assert.equal(restored.stored, null);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("A dismissal covers a release change only when that change or its shared fact was marked", () => {
+  const size = "upload-size:aaa";
+  const zone = "report-zone:bbb";
+  const covers = (dismissed, updates) => proposalDismissed(dismissed, { updates, facts: { "upload-size": Object.values(updates).at(-1) } });
+  const one = { updates: { "1.0.1": size }, facts: { "upload-size": size } };
+  assert.equal(covers(one, { "1.0.1": size }), true);
+  assert.equal(covers(one, { "1.0.1": size, "1.0.2": size }), true);
+  assert.equal(covers(one, { "1.0.1": size, "1.0.2": "aaa" }), true);
+  assert.equal(covers(one, { "1.0.1": `${zone} ${size}` }), false);
+  assert.equal(covers(one, { "1.0.1": size, "1.0.2": zone }), false);
+  assert.equal(covers(one, { "1.0.1": size, "1.0.2": `${zone} ${size}` }), false);
+  assert.equal(proposalDismissed(one, { updates: { "1.0.1": size, "1.0.2": zone }, facts: { "upload-size": size } }), false);
+
+  // A shared fact marked beside another change covers only its own sentence.
+  const both = { updates: { "1.0.1": `${zone} ${size}` }, facts: { "upload-size": `${zone} ${size}` } };
+  assert.equal(covers(both, { "1.0.1": `${zone} ${size}`, "1.0.2": size }), true);
+  assert.equal(covers(both, { "1.0.1": `${zone} ${size}`, "1.0.2": "report-zone:ccc" }), false);
+
+  // A fact that changed and was marked again does not cover the sentence it had before.
+  const changed = { updates: { "1.0.1": size, "1.0.2": "upload-size:ddd" }, facts: { "upload-size": "upload-size:ddd" } };
+  assert.equal(covers(changed, { "1.0.1": size, "1.0.2": "upload-size:ddd" }), true);
+  assert.equal(covers(changed, { "1.0.1": size, "1.0.2": "upload-size:ddd", "1.0.3": size }), false);
+
+  // Receipts written before fact ids were recorded hold the digest alone.
+  const older = { updates: { "1.0.1": "aaa" }, facts: { "upload-size": "aaa" } };
+  assert.equal(covers(older, { "1.0.1": "aaa", "1.0.2": size }), true);
+  assert.equal(covers(older, { "1.0.1": "aaa", "1.0.2": zone }), false);
+
+  for (const proposal of [{ inbox: { "reset.md": "ccc" } }, { screenshots: "ddd" }, { checked: "2025-11-08" }, { revision: "eee" }]) {
+    assert.equal(proposalDismissed(withDismissal(one, proposal), proposal), true);
+    assert.equal(proposalDismissed(one, proposal), false);
+  }
+});
+
 test("Review lists an approved article whose picture was not checked in a year", async () => {
   assert.equal(PICTURE_AGE_DAYS, 365);
   const hash = "b".repeat(64);

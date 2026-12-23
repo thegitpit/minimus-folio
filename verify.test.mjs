@@ -8161,6 +8161,307 @@ test("A shared release fact replaces the earlier sentence in every named article
   }
 });
 
+const linkAge = "A share link at least four hours old asks for a new code.";
+const linkCount = "A file keeps at most 12 share links at one time.";
+const guestLimit = "A guest can open at most 5 shared files each day.";
+const factEntry = (id, statement, articles = ["share"], extra = {}) => ({ id, kind: "limit", statement, articles, ...extra });
+
+test("Two changed facts on one article are drafted in one release", async () => {
+  const old = "A share link at least six hours old asks for a new code.";
+  const center = await factCenter({
+    share: [paragraph("Open a file and choose Share."), paragraph(`${old} Nothing else expires.`)],
+    fresh: [paragraph("Choose a plan before you share.")],
+    other: [paragraph("Save writes a file on this machine.")],
+  });
+  const catalogRow = async (id) => JSON.parse(await readFile(join(center.center, "catalog.json"), "utf8")).articles.find((row) => row.id === id);
+  try {
+    const approve = (id) => spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center.center, "--approve", id,
+    ], { encoding: "utf8" });
+    for (const id of ["share", "fresh", "other"]) assert.equal(approve(id).status, 0);
+    const approved = JSON.parse(await center.raw("share")).approved_revision;
+    const other = await center.raw("other");
+    const otherRow = await catalogRow("other");
+
+    // One fact is on two articles, and each article also has a fact of its own.
+    await center.write([
+      factEntry("link-count", linkCount, ["share", "fresh"]),
+      factEntry("link-age", linkAge, ["share"], { replaces: [old] }),
+      factEntry("guest-limit", guestLimit, ["fresh"]),
+    ]);
+    const drafted = center.draft("1.0.1");
+    assert.equal(drafted.status, 0, drafted.stderr);
+    assert.equal(drafted.report.status, "complete");
+    assert.deepEqual(drafted.report.drafted, ["link-count", "link-age", "guest-limit"]);
+    assert.deepEqual(drafted.report.updates, [
+      { id: "share", action: "updated", fact: "link-count" },
+      { id: "fresh", action: "updated", fact: "link-count" },
+      { id: "share", action: "replaced", fact: "link-age", replaced: [old] },
+      { id: "fresh", action: "updated", fact: "guest-limit" },
+    ]);
+    assert.deepEqual(await center.content("share"), [
+      paragraph("Open a file and choose Share."),
+      paragraph(`${linkAge} Nothing else expires.`),
+      heading("What changed in 1.0.1"),
+      paragraph(linkCount),
+    ]);
+    assert.deepEqual(await center.content("fresh"), [
+      paragraph("Choose a plan before you share."),
+      heading("What changed in 1.0.1"),
+      paragraph(linkCount),
+      paragraph(guestLimit),
+    ]);
+    assert.equal(center.check().status, 0);
+    assert.equal(JSON.parse(await center.raw("share")).approved_revision, approved);
+    assert.equal(await center.raw("other"), other);
+    assert.deepEqual(await catalogRow("other"), otherRow);
+
+    const [share, fresh, catalog] = [
+      await center.raw("share"), await center.raw("fresh"), await readFile(join(center.center, "catalog.json"), "utf8"),
+    ];
+    const rerun = center.draft("1.0.1");
+    assert.equal(rerun.status, 0, rerun.stderr);
+    assert.deepEqual(rerun.report.updates, []);
+    assert.equal(await center.raw("share"), share);
+    assert.equal(await center.raw("fresh"), fresh);
+    assert.equal(await readFile(join(center.center, "catalog.json"), "utf8"), catalog);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("A release section keeps its other facts when one of them changes", async () => {
+  const laterCount = "A file keeps at most 20 share links at one time.";
+  const center = await factCenter({ share: [paragraph("Open a file and choose Share.")] });
+  const section = async () => (await center.content("share")).slice(1);
+  try {
+    await center.write([factEntry("link-age", linkAge), factEntry("link-count", linkCount)]);
+    assert.equal(center.draft("1.0.1").status, 0);
+    assert.deepEqual(await section(), [heading("What changed in 1.0.1"), paragraph(linkAge), paragraph(linkCount)]);
+
+    // A person's bold text stays on a fact the next draft does not change.
+    const styled = JSON.parse(await center.raw("share"));
+    const bold = { type: "paragraph", content: [
+      { type: "text", text: "A share link " },
+      { type: "text", text: linkAge.slice("A share link ".length), marks: [{ type: "bold" }] },
+    ] };
+    styled.document.value.content[2] = bold;
+    await writeFile(center.path("share"), JSON.stringify(styled));
+
+    // A third fact, and a changed one, join the same release.
+    await center.write([factEntry("link-age", linkAge), factEntry("link-count", laterCount), factEntry("guest-limit", guestLimit)]);
+    const joined = center.draft("1.0.1");
+    assert.equal(joined.status, 0, joined.stderr);
+    assert.deepEqual(joined.report.updates, [
+      { id: "share", action: "replaced", fact: "link-count", replaced: [linkCount] },
+      { id: "share", action: "updated", fact: "guest-limit" },
+    ]);
+    assert.deepEqual(await section(), [heading("What changed in 1.0.1"), bold, paragraph(laterCount), paragraph(guestLimit)]);
+    assert.equal(center.check().status, 0);
+
+    // In a later release, only the changed fact leaves the earlier section.
+    await center.write([factEntry("link-age", linkAge), factEntry("link-count", linkCount), factEntry("guest-limit", guestLimit)]);
+    const later = center.draft("1.0.2");
+    assert.equal(later.status, 0, later.stderr);
+    assert.deepEqual(await section(), [
+      heading("What changed in 1.0.1"), bold, paragraph(guestLimit),
+      heading("What changed in 1.0.2"), paragraph(linkCount),
+    ]);
+    assert.equal(center.check().status, 0);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("A hand-edited section with several facts is refused", async () => {
+  const center = await factCenter({ share: [paragraph("Open a file and choose Share.")] });
+  const refuses = async (change, version, message) => {
+    const saved = JSON.parse(drafted);
+    change(saved.document.value.content);
+    const edited = JSON.stringify(saved);
+    await writeFile(center.path("share"), edited);
+    const refused = center.draft(version);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, message);
+    assert.equal(await center.raw("share"), edited);
+  };
+  let drafted;
+  try {
+    await center.write([factEntry("link-age", linkAge), factEntry("link-count", linkCount)]);
+    assert.equal(center.draft("1.0.1").status, 0);
+    drafted = await center.raw("share");
+    await center.write([factEntry("link-age", linkAge), factEntry("link-count", linkCount), factEntry("guest-limit", guestLimit)]);
+    await refuses((content) => { content[3].content[0].text += " Ask an owner for more."; }, "1.0.1", /edited after the 1\.0\.1 release notice/);
+    await refuses((content) => { content.push(paragraph("A person added this line.")); }, "1.0.1", /edited after the 1\.0\.1 release notice/);
+    await refuses((content) => { content.splice(2, 2); }, "1.0.1", /edited after the 1\.0\.1 release notice/);
+    await refuses((content) => { content.splice(2, 1); }, "1.0.1", /no longer has the 1\.0\.1 change/);
+    await refuses((content) => { content.splice(1, 3); }, "1.0.1", /no longer has the 1\.0\.1 change/);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("A dismissed release change stays dismissed when another fact changes on the same article", async () => {
+  const center = await factCenter({
+    share: [paragraph("Open a file and choose Share.")],
+    second: [paragraph("Choose a plan before you share.")],
+  });
+  const row = async () => {
+    const review = JSON.parse(await center.raw("share"));
+    const rows = await centerReviewQueue({
+      articles: [{
+        id: "share", path: "/help/share", title: review.article.title, category: "Help",
+        document: review.document.value, publishable: true, metadata: review,
+      }],
+      slots: [],
+      verifiedHashes: [],
+    });
+    return rows[0];
+  };
+  // Not relevant hides the row, and a person takes the drafted section out.
+  const dismiss = async () => {
+    const review = JSON.parse(await center.raw("share"));
+    review.dismissed = withDismissal(review.dismissed, (await row()).proposal);
+    review.document.value.content = [paragraph("Open a file and choose Share.")];
+    await writeFile(center.path("share"), JSON.stringify(review));
+    assert.equal((await row()).dismissed, true);
+  };
+  const actions = (result) => result.report.updates.filter((item) => item.id === "share").map((item) => [item.fact, item.action]);
+  try {
+    const two = [factEntry("link-count", linkCount, ["share", "second"]), factEntry("link-age", linkAge)];
+    await center.write(two);
+    assert.equal(center.draft("1.0.1").status, 0);
+    assert.equal((await row()).dismissed, false);
+    await dismiss();
+
+    const before = await center.raw("share");
+    const again = center.draft("1.0.1");
+    assert.deepEqual(actions(again), [["link-count", "dismissed"], ["link-age", "dismissed"]]);
+    assert.equal(await center.raw("share"), before);
+
+    await center.write([...two, factEntry("guest-limit", guestLimit)]);
+    const joined = center.draft("1.0.1");
+    assert.deepEqual(actions(joined), [["link-count", "dismissed"], ["link-age", "dismissed"], ["guest-limit", "updated"]]);
+    assert.deepEqual((await center.content("share")).slice(1), [heading("What changed in 1.0.1"), paragraph(guestLimit)]);
+    assert.equal((await row()).dismissed, false);
+
+    // The sentences did not change, so a later release does not bring them back.
+    await dismiss();
+    const changed = "A guest can open at most 8 shared files each day.";
+    await center.write([...two, factEntry("guest-limit", changed)]);
+    const later = center.draft("1.0.2");
+    assert.deepEqual(actions(later), [["link-count", "dismissed"], ["link-age", "dismissed"], ["guest-limit", "updated"]]);
+    assert.deepEqual((await center.content("share")).slice(1), [heading("What changed in 1.0.2"), paragraph(changed)]);
+
+    // Once the sentence changes, the old dismissal no longer applies, even when the sentence changes back.
+    const shorter = "A share link at least two hours old asks for a new code.";
+    for (const [version, statement, action] of [["1.0.3", shorter, "updated"], ["1.0.4", linkAge, "replaced"]]) {
+      await center.write([two[0], factEntry("link-age", statement), factEntry("guest-limit", changed)]);
+      assert.deepEqual(actions(center.draft(version)), [["link-count", "dismissed"], ["link-age", action]]);
+      assert.deepEqual((await center.content("share")).slice(3), [heading(`What changed in ${version}`), paragraph(statement)]);
+    }
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("A release names an article again only for a different fact", async () => {
+  const center = await factCenter({
+    share: [paragraph("Open a file and choose Share.")],
+    second: [paragraph("Choose a plan before you share.")],
+  });
+  const release = (source) => center.release({ version: "1.0.1", summary: "Sharing changed.", changes: ["Sharing changed."], ...source });
+  try {
+    const before = await center.raw("share");
+    for (const source of [
+      { updates: [{ id: "share", change: linkAge }, { id: "share", change: linkCount }] },
+      { updates: [{ id: "share", change: linkAge, fact: "link-age" }, { id: "share", change: linkCount }] },
+      { updates: [{ id: "share", change: linkAge, fact: "link-age" }, { id: "share", change: linkCount, fact: "link-age" }] },
+      { updates: [{ id: "share", change: linkAge }, { path: "/help/share", change: linkCount }] },
+      { facts: [{ id: "link-age", change: linkAge, articles: ["share", "second"] }], updates: [{ id: "share", change: linkCount }] },
+    ]) {
+      const refused = await release(source);
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /Name share once in this release, or give each change its own fact id\./);
+      assert.equal(await center.raw("share"), before);
+    }
+    const source = {
+      updates: [{ id: "share", change: "Dark mode", fact: "dark-mode" }, { path: "/help/share", change: "Light mode", fact: "light-mode" }],
+    };
+    const released = await release(source);
+    assert.equal(released.status, 0, released.stderr);
+    assert.deepEqual((await center.content("share")).slice(1), [heading("What changed in 1.0.1"), paragraph("Dark mode"), paragraph("Light mode")]);
+    const written = await center.raw("share");
+    assert.deepEqual((await release(source)).report.updates.map((item) => item.action), ["unchanged", "unchanged"]);
+    assert.equal(await center.raw("share"), written);
+
+    // A change without a fact id takes the place of the last one like it, and leaves the facts alone.
+    for (const change of ["Sharing has a new icon.", "Sharing has a new menu."]) {
+      const plain = await release({ updates: [{ id: "share", change }] });
+      assert.equal(plain.status, 0, plain.stderr);
+      assert.deepEqual((await center.content("share")).slice(2).map((node) => node.content[0].text), ["Dark mode", "Light mode", change]);
+    }
+    const renamed = await release({ updates: [{ id: "share", change: "Dark theme", fact: "dark-mode" }] });
+    assert.equal(renamed.status, 0, renamed.stderr);
+    assert.deepEqual(
+      (await center.content("share")).slice(2).map((node) => node.content[0].text),
+      ["Light mode", "Sharing has a new menu.", "Dark theme"],
+    );
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("Two facts on one article do not overwrite or question each other", async () => {
+  const free = "The Free plan keeps at most 3 open projects in one shared folder.";
+  const pro = "The Pro plan keeps at most 9 open projects in one shared folder.";
+  const old = "The Free plan keeps at most 5 open projects in one shared folder.";
+  const small = "A small workspace keeps 2 owners.";
+  const medium = "A small workspace keeps 4 owners.";
+  const large = "A small workspace keeps 6 owners.";
+  const center = await factCenter({
+    plans: [paragraph(old)],
+    saves: [paragraph("Save keeps at most 5 files."), paragraph("Auto Save keeps at most 5 files.")],
+    owners: [paragraph(small), paragraph(medium)],
+  });
+  try {
+    // The old sentence belongs to the Free fact, so Folio does not ask whether it is the Pro one.
+    await center.write([factEntry("free-limit", free, ["plans"], { replaces: [old] }), factEntry("pro-limit", pro, ["plans"])]);
+    const drafted = center.draft("1.0.1");
+    assert.equal(drafted.status, 0, drafted.stderr);
+    assert.deepEqual(await center.content("plans"), [paragraph(free), heading("What changed in 1.0.1"), paragraph(pro)]);
+
+    // One earlier sentence is the end of another, and each fact still changes only its own.
+    await center.write([
+      factEntry("save-limit", "Save keeps at most 9 files.", ["saves"], { replaces: ["Save keeps at most 5 files."] }),
+      factEntry("auto-limit", "Auto Save keeps at most 7 files.", ["saves"], { replaces: ["Auto Save keeps at most 5 files."] }),
+    ]);
+    const nested = center.draft("1.0.1");
+    assert.equal(nested.status, 0, nested.stderr);
+    assert.deepEqual(nested.report.updates.map((item) => item.fact), ["save-limit", "auto-limit"]);
+    assert.deepEqual(await center.content("saves"), [
+      paragraph("Save keeps at most 9 files."), paragraph("Auto Save keeps at most 7 files."),
+    ]);
+
+    // One fact takes a sentence that another fact in the same release leaves behind.
+    const chain = await center.release({
+      version: "1.0.2",
+      summary: "Owner limits changed.",
+      changes: ["Owner limits changed."],
+      updates: [
+        { id: "owners", change: medium, fact: "first-limit", replaces: [small] },
+        { id: "owners", change: large, fact: "second-limit", replaces: [medium] },
+      ],
+    });
+    assert.equal(chain.status, 0, chain.stderr);
+    const text = JSON.stringify(await center.content("owners"));
+    assert.ok(text.includes(medium) && text.includes(large), text);
+    assert.ok(!text.includes(small), text);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
 test("An app workflow check separates an outdated sentence from another true fact", async () => {
   const free = "The Free plan keeps at most 3 open projects.";
   const pro = "The Pro plan keeps at most 10 open projects.";
@@ -8300,6 +8601,14 @@ test("A saved issue export becomes an unapproved draft", async () => {
     assert.equal(exported.approved_revision, undefined);
 
     const exportBefore = await readFile(join(center, "articles", "export-file.json"), "utf8");
+    await writeFile(issues, JSON.stringify([
+      { number: 18, title: "Export adds a header row.", state: "closed", articles: ["export-file"] },
+      { number: 19, title: "Export adds a date.", state: "closed", articles: ["export-file"] },
+    ]));
+    const repeated = call("draft-issues", config, issues, "--version", "1.9.0");
+    assert.equal(repeated.status, 1);
+    assert.match(repeated.stderr, /both name export-file/);
+    assert.equal(await readFile(join(center, "articles", "export-file.json"), "utf8"), exportBefore);
     await writeFile(issues, JSON.stringify([
       { number: 20, title: "export a file", state: "closed" },
       { number: 21, title: "No such page", state: "closed" },

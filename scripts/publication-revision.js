@@ -188,10 +188,24 @@ export const proposalDismissed = (dismissed, proposal) => {
     || sameMap(dismissed.facts, proposal.facts));
 };
 
+// A release receipt lists the digest of each change Folio wrote in an article, after its fact id when it has one.
+// One string holds the list, so Review can compare a dismissed receipt with the current one.
+export const receiptEntry = (factId, digest) => (factId ? `${factId}:${digest}` : digest);
+export const receiptEntries = (receipt) => (
+  (typeof receipt === "string" ? receipt.split(" ").filter(Boolean) : []).map((entry) => {
+    const [digest, factId = ""] = entry.split(":").reverse();
+    return { digest, factId };
+  })
+);
+
 export const releaseChangeDismissed = (dismissed, { version, factId, changeDigest }) => {
   if (!dismissed || !changeDigest) return false;
-  if (version && dismissed.updates?.[version] === changeDigest) return true;
-  return Boolean(factId && dismissed.facts?.[factId] === changeDigest);
+  const lists = (receipt) => receiptEntries(receipt).some((entry) => entry.digest === changeDigest);
+  if (lists(dismissed.updates?.[version])) return true;
+  if (!factId) return false;
+  const entry = receiptEntry(factId, changeDigest);
+  return lists(dismissed.facts?.[factId])
+    || Object.values(dismissed.updates || {}).some((receipt) => String(receipt).split(" ").includes(entry));
 };
 
 export const articleForReviewQueue = (article) => ({

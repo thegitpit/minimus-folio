@@ -8,7 +8,7 @@ import { compileArticleMarkdown, IMPORTED_DRAFT_MAX_BYTES } from "../draft-porta
 import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
 import { earlierSentences, readReplaces, recordSentences, replaceSentence, statesSentence } from "./article-facts.mjs";
 import { replaceCenterInput } from "./publish-center.mjs";
-import { releaseChangeDismissed } from "./publication-revision.js";
+import { receiptEntries, receiptEntry, releaseChangeDismissed } from "./publication-revision.js";
 
 const VERSION = /^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/u;
 const RECEIPT = /^<!-- minimus-folio-release-notes\.v1 version=([0-9A-Za-z.+-]+) sha256=([a-f0-9]{64})( facts-only)? -->\n/u;
@@ -98,37 +98,43 @@ const headingNode = (text) => ({ type: "heading", attrs: { level: 2 }, content: 
 const paragraphNode = (text) => ({ type: "paragraph", content: [{ type: "text", text }] });
 const changeHeading = (version) => `What changed in ${version}`;
 
-const sectionText = (content, version) => {
+const sectionRange = (content, version) => {
   const title = changeHeading(version);
   const start = content.findIndex((node) => node.type === "heading" && articlePlainText(node) === title);
   if (start < 0) return null;
-  const chunks = [];
-  for (let index = start + 1; index < content.length; index += 1) {
-    if (content[index].type === "heading") break;
-    const value = articlePlainText(content[index]);
-    if (value) chunks.push(value);
-  }
-  return chunks.join(" ").replace(/\s+/gu, " ").trim();
-};
-
-const withSection = (content, version, section) => {
-  const title = changeHeading(version);
-  const start = content.findIndex((node) => node.type === "heading" && articlePlainText(node) === title);
-  if (start < 0) return [...content, ...section];
   let end = start + 1;
   while (end < content.length && content[end].type !== "heading") end += 1;
+  return { start, end };
+};
+
+// The blocks under a release heading, one for each change, or null when the article has no such heading.
+const sectionChanges = (content, version) => {
+  const range = sectionRange(content, version);
+  return range && content.slice(range.start + 1, range.end)
+    .filter((node) => node.type !== "paragraph" || articlePlainText(node));
+};
+
+const withSection = (content, version, changes) => {
+  const { start, end } = sectionRange(content, version) || { start: content.length, end: content.length };
+  const section = changes.length ? [headingNode(changeHeading(version)), ...changes] : [];
   return [...content.slice(0, start), ...section, ...content.slice(end)];
 };
-const withChangeSection = (content, version, change) => (
-  withSection(content, version, [headingNode(changeHeading(version)), paragraphNode(change)])
+
+const nodeDigest = (node) => digest(articlePlainText(node));
+const listsDigest = (entries, value) => entries.some((entry) => entry.digest === value);
+// A section is Folio's to change only while every block in it is a change Folio wrote.
+const wroteSection = (changes, entries) => (
+  changes.length > 0 && changes.every((node) => listsDigest(entries, nodeDigest(node)))
 );
 
-// A release section Folio wrote for an earlier sentence is removed. Anywhere else, the sentence is replaced in place.
+// An earlier sentence leaves a release section Folio wrote. Anywhere else, it is replaced in place.
 const withoutEarlier = (review, earlier, change) => {
   let content = review.document.value.content || [];
-  for (const [version, owned] of Object.entries(review.release_notice?.updates || {})) {
-    const section = sectionText(content, version);
-    if (earlier.includes(section) && digest(section) === owned) content = withSection(content, version, []);
+  for (const [version, receipt] of Object.entries(review.release_notice?.updates || {})) {
+    const changes = sectionChanges(content, version);
+    if (!changes || !wroteSection(changes, receiptEntries(receipt))) continue;
+    const kept = changes.filter((node) => !earlier.includes(articlePlainText(node)));
+    if (kept.length < changes.length) content = withSection(content, version, kept);
   }
   let document = { ...review.document.value, content };
   for (const sentence of earlier) document = replaceSentence(document, sentence, change);
@@ -179,6 +185,19 @@ const factIdFor = (value, field) => {
   return text;
 };
 
+// An article can take several changes in one release when each has its own fact id.
+// The id tells Folio which sentence a later change replaces.
+const articleClaims = () => {
+  const claims = new Map();
+  return (key, factId = "") => {
+    const facts = claims.get(key) || new Set();
+    if (facts.size && (!factId || facts.has("") || facts.has(factId))) {
+      throw new Error(`Name ${key} once in this release, or give each change its own fact id.`);
+    }
+    claims.set(key, facts.add(factId));
+  };
+};
+
 const noticePlan = (source, version) => {
   const updates = source.updates ?? [];
   const articles = source.articles ?? [];
@@ -187,21 +206,23 @@ const noticePlan = (source, version) => {
   if (!Array.isArray(articles)) throw new Error("Supply articles as an array of new drafts.");
   if (!Array.isArray(facts)) throw new Error("Supply facts as an array of shared changes.");
   const seen = new Set();
-  const claim = (key) => {
-    if (seen.has(key)) throw new Error(`Name ${key} once in this release.`);
+  const claimArticle = articleClaims();
+  const claim = (key, factId) => {
+    claimArticle(key, factId);
     seen.add(key);
   };
   return {
     facts: facts.map((fact, index) => {
       const id = factIdFor(fact?.id, `facts[${index}].id`);
-      claim(`fact:${id}`);
+      if (seen.has(`fact:${id}`)) throw new Error(`Name fact:${id} once in this release.`);
+      seen.add(`fact:${id}`);
       const change = plainText(fact?.change, `facts[${index}].change`);
       if (!Array.isArray(fact?.articles) || fact.articles.length < 2) {
         throw new Error(`Name at least two articles for facts[${index}].`);
       }
       const targets = fact.articles.map((item, articleIndex) => {
         const named = namedArticle(item, `facts[${index}].articles[${articleIndex}]`);
-        claim(named.id || named.path);
+        claim(named.id || named.path, id);
         return named;
       });
       const replaces = readReplaces(fact.replaces, change, `facts[${index}]`);
@@ -212,8 +233,8 @@ const noticePlan = (source, version) => {
       const path = typeof item?.path === "string" ? item.path.trim() : "";
       if (!id === !path) throw new Error(`Name updates[${index}] by id or by path.`);
       const change = plainText(item?.change, `updates[${index}].change`);
-      claim(id || path);
       const factId = item.fact === undefined ? "" : factIdFor(item.fact, `updates[${index}].fact`);
+      claim(id || path, factId);
       return { id, path, change, factId, replaces: readReplaces(item.replaces, change, `updates[${index}]`) };
     }),
     articles: articles.map((item, index) => {
@@ -283,85 +304,111 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
       });
     }
   }
-  const updates = [];
   const articles = [];
   const writes = [];
-  for (const item of [...sharedUpdates, ...plan.updates]) {
+  const claimArticle = articleClaims();
+  const items = [...sharedUpdates, ...plan.updates].map((item) => {
     const matches = findRow(item.id, item.path);
     if (matches.length !== 1) throw new Error(`No single center article matches ${item.id || item.path}.`);
-    const row = matches[0];
-    const articlePath = join(center, "articles", `${row.id}.json`);
-    const current = await readCenterJson(articlePath);
-    if (!current.value?.document?.value) throw new Error(`The center article ${row.id} has no document.`);
-    const content = current.value.document.value.content || [];
-    const present = sectionText(content, version);
-    const owned = current.value.release_notice?.updates?.[version];
-    const recordedFact = item.fact ? current.value.release_notice?.facts?.[item.fact.id] : null;
+    claimArticle(matches[0].id, item.factId);
+    return { ...item, row: matches[0] };
+  });
+  const earlierFor = (review, item) => earlierSentences(review, {
+    factId: item.factId,
+    statement: item.change,
+    replaces: item.replaces,
+    others: items.filter((other) => other !== item && other.row === item.row).map((other) => other.change),
+  });
+  // Each change to an article builds on the one before it, and the article is written once.
+  const drafts = new Map();
+  const longest = new Map();
+  for (const item of items) {
+    const { value } = await readArticle(item.row);
+    if (!value?.document?.value) throw new Error(`The center article ${item.row.id} has no document.`);
+    longest.set(item, Math.max(0, ...earlierFor(value, item).map((sentence) => sentence.length)));
+  }
+  const results = new Map();
+  // One fact's earlier sentence can be part of another's, so the longest is replaced first.
+  for (const item of [...items].sort((one, other) => longest.get(other) - longest.get(one))) {
+    const { row } = item;
+    const review = drafts.get(row.id) || (await readArticle(row)).value;
+    const notice = review.release_notice || {};
+    const section = sectionChanges(review.document.value.content || [], version);
+    const written = receiptEntries(notice.updates?.[version]);
+    const change = digest(item.change);
+    const recordedFact = item.fact ? notice.facts?.[item.fact.id] : null;
     const factMatches = !item.fact
       || (recordedFact?.version === version && JSON.stringify(recordedFact.articles) === JSON.stringify(item.fact.articles));
     const noted = item.factId ? { fact: item.factId } : {};
-    if (releaseChangeDismissed(current.value?.dismissed, {
-      version,
-      factId: item.fact?.id,
-      changeDigest: digest(item.change),
-    })) {
-      updates.push({ id: row.id, action: "dismissed", ...noted });
+    // A dismissal from another release holds until the fact changes, even if the sentence later changes back.
+    const drafted = notice.statements?.[item.factId]?.at(-1) ?? item.change;
+    const factId = drafted === item.change ? item.factId : "";
+    if (releaseChangeDismissed(review.dismissed, { version, factId, changeDigest: change })) {
+      results.set(item, { id: row.id, action: "dismissed", ...noted });
       continue;
     }
-    const earlier = earlierSentences(current.value, { factId: item.factId, statement: item.change, replaces: item.replaces });
+    const earlier = earlierFor(review, item);
     // An article that already states the fact keeps its text. Only the record of the fact changes.
-    const stated = Boolean(item.factId) && !earlier.length && present === null && statesSentence(current.value, item.change);
-    if (!earlier.length && factMatches && (present === item.change || (stated && owned === digest(item.change)))) {
-      updates.push({ id: row.id, action: "unchanged", ...noted });
+    const stated = Boolean(item.factId) && !earlier.length && (!section || wroteSection(section, written))
+      && statesSentence(review, item.change);
+    const alone = section?.length === 1 && nodeDigest(section[0]) === change;
+    if (!earlier.length && factMatches && (alone || (stated && listsDigest(written, change)))) {
+      results.set(item, { id: row.id, action: "unchanged", ...noted });
       continue;
     }
-    let document = earlier.length ? withoutEarlier(current.value, earlier, item.change) : current.value.document.value;
-    const drafted = { ...current.value, document: { ...current.value.document, value: document } };
-    const kept = earlier.find((sentence) => statesSentence(drafted, sentence));
+    let document = earlier.length ? withoutEarlier(review, earlier, item.change) : review.document.value;
+    const replaced = { ...review, document: { ...review.document, value: document } };
+    const kept = earlier.find((sentence) => statesSentence(replaced, sentence));
     if (kept) throw new Error(`Folio cannot replace "${kept}" in ${row.id}. Edit that sentence in Writer first.`);
-    if (!stated && (!earlier.length || !statesSentence(drafted, item.change))) {
-      const section = sectionText(document.content || [], version);
-      if (section === null && owned && !earlier.length) {
-        throw new Error(`The center article ${row.id} no longer has the ${version} change. Reconcile it before regenerating.`);
-      }
-      if (section !== null && owned !== digest(section)) {
+    // A change takes the place of its own earlier version. What the release said about anything else stays.
+    const otherChanges = written.filter((entry) => entry.factId !== item.factId);
+    if (!stated && (!earlier.length || !statesSentence(replaced, item.change))) {
+      const changes = sectionChanges(document.content || [], version);
+      if (changes && !wroteSection(changes, written)) {
         throw new Error(`The center article ${row.id} was edited after the ${version} release notice. Reconcile it before regenerating.`);
       }
-      document = { ...document, content: withChangeSection(document.content || [], version, item.change) };
+      const removed = written.some((entry) => !otherChanges.includes(entry) && !changes?.some((node) => nodeDigest(node) === entry.digest));
+      if (removed && !earlier.length) {
+        throw new Error(`The center article ${row.id} no longer has the ${version} change. Reconcile it before regenerating.`);
+      }
+      const keptChanges = (changes || []).filter((node) => listsDigest(otherChanges, nodeDigest(node)));
+      document = { ...document, content: withSection(document.content || [], version, [...keptChanges, paragraphNode(item.change)]) };
     }
-    const releaseNotice = {
-      ...(current.value.release_notice || {}),
-      updates: { ...(current.value.release_notice?.updates || {}), [version]: digest(item.change) },
-    };
+    const receipt = [...otherChanges.map((entry) => receiptEntry(entry.factId, entry.digest)), receiptEntry(item.factId, change)].sort().join(" ");
+    const releaseNotice = { ...notice, updates: { ...(notice.updates || {}), [version]: receipt } };
     if (item.factId) {
       releaseNotice.statements = {
-        ...(current.value.release_notice?.statements || {}),
-        [item.factId]: recordSentences(current.value, item.factId, [...earlier, item.change]),
+        ...(notice.statements || {}),
+        [item.factId]: recordSentences(review, item.factId, [...earlier, item.change]),
       };
     }
     if (item.fact) {
       releaseNotice.facts = {
-        ...(current.value.release_notice?.facts || {}),
+        ...(notice.facts || {}),
         [item.fact.id]: { version, articles: item.fact.articles },
       };
     }
-    const review = compileCenterReview({
-      id: row.id,
-      title: current.value.article?.title || row.id,
-      document,
-      notes: current.value.notes,
-      publishable: current.value.publishable,
-      metadata: { ...current.value, release_notice: releaseNotice },
-    });
-    writes.push({ path: articlePath, previous: current.text, next: json(review) });
+    drafts.set(row.id, { ...review, document: { ...review.document, value: document }, release_notice: releaseNotice });
     if (stated) {
-      updates.push({ id: row.id, action: "unchanged", ...noted });
+      results.set(item, { id: row.id, action: "unchanged", ...noted });
       continue;
     }
     row.updated = new Date().toISOString();
-    updates.push(earlier.length
+    results.set(item, earlier.length
       ? { id: row.id, action: "replaced", ...noted, replaced: earlier }
       : { id: row.id, action: "updated", ...noted });
+  }
+  const updates = items.map((item) => results.get(item));
+  for (const [id, draft] of drafts) {
+    const review = compileCenterReview({
+      id,
+      title: draft.article?.title || id,
+      document: draft.document.value,
+      notes: draft.notes,
+      publishable: draft.publishable,
+      metadata: draft,
+    });
+    writes.push({ path: join(center, "articles", `${id}.json`), previous: articleCache.get(id).text, next: json(review) });
   }
   const filename = basename(sourcePath);
   for (const item of plan.articles) {

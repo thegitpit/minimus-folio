@@ -43,9 +43,11 @@ export const recordSentences = (review, factId, sentences) => {
   return [...recordedSentences(review, factId).filter((sentence) => !added.includes(sentence)), ...new Set(added)];
 };
 
-export const earlierSentences = (review, { factId, statement, replaces = [] }) => (
+// A sentence that another fact now states is not an earlier version of this one.
+export const earlierSentences = (review, { factId, statement, replaces = [], others = [] }) => (
   [...new Set([...replaces, ...recordedSentences(review, factId)])]
     .filter((sentence) => !overlaps(sentence, statement) && statesSentence(review, sentence))
+    .filter((sentence) => !others.some((other) => other.includes(sentence)))
 );
 
 const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];

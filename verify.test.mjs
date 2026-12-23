@@ -8161,57 +8161,6 @@ test("A shared release fact replaces the earlier sentence in every named article
   }
 });
 
-test("An app workflow check separates an outdated sentence from another true fact", async () => {
-  const free = "The Free plan keeps at most 3 open projects.";
-  const pro = "The Pro plan keeps at most 10 open projects.";
-  const old = "The Free plan keeps at most 5 open projects.";
-  const answer = { type: "patternBlock", attrs: { patternType: "faq-group", patternData: { entries: [{ question: "How many projects?", answer: old }] } } };
-  const center = await factCenter({
-    plans: [paragraph(free), paragraph(old), paragraph(pro)],
-    faq: [answer],
-  });
-  const entry = { id: "free-limit", kind: "limit", statement: free, articles: ["plans"] };
-  try {
-    await center.write([entry]);
-    const similar = center.check();
-    assert.equal(similar.status, 1);
-    assert.deepEqual(similar.report.stale, [{
-      id: "free-limit", kind: "limit", articleId: "plans",
-      reason: "A similar sentence in the article may be out of date.", similar: old,
-    }]);
-
-    // Listing the other sentence as its own fact says that both are true.
-    await center.write([entry, { id: "other-limit", kind: "limit", statement: old, articles: ["plans"] }]);
-    assert.equal(center.check().status, 0);
-
-    await center.write([{ ...entry, replaces: [old] }, { id: "pro-limit", kind: "limit", statement: pro, articles: ["plans"] }]);
-    const drafted = center.draft("1.1.0");
-    assert.equal(drafted.status, 0, drafted.stderr);
-    assert.deepEqual(await center.content("plans"), [paragraph(free), paragraph(free), paragraph(pro)]);
-
-    // A sentence inside a section pattern is found, and left for a person to edit.
-    await center.write([{ ...entry, articles: ["faq"], replaces: [old] }]);
-    const before = await center.raw("faq");
-    assert.equal(center.check().report.stale[0].earlier, old);
-    const section = center.draft("1.2.0");
-    assert.equal(section.status, 1);
-    assert.match(section.stderr, /faq/);
-    assert.ok(section.stderr.includes(old), section.stderr);
-    assert.equal(await center.raw("faq"), before);
-
-    for (const replaces of [old, ["Too short."], [`Note that ${free}`], [free]]) {
-      await center.write([{ ...entry, replaces }]);
-      const refused = center.check();
-      assert.equal(refused.status, 1);
-      assert.match(refused.stderr, /replaces/);
-    }
-    await center.write([{ ...entry, replaces: [pro] }, { id: "pro-limit", kind: "limit", statement: pro, articles: ["plans"] }]);
-    assert.match(center.check().stderr, /pro-limit/);
-  } finally {
-    await rm(center.temporary, { recursive: true, force: true });
-  }
-});
-
 const linkAge = "A share link at least four hours old asks for a new code.";
 const linkCount = "A file keeps at most 12 share links at one time.";
 const guestLimit = "A guest can open at most 5 shared files each day.";
@@ -8508,6 +8457,57 @@ test("Two facts on one article do not overwrite or question each other", async (
     const text = JSON.stringify(await center.content("owners"));
     assert.ok(text.includes(medium) && text.includes(large), text);
     assert.ok(!text.includes(small), text);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("An app workflow check separates an outdated sentence from another true fact", async () => {
+  const free = "The Free plan keeps at most 3 open projects.";
+  const pro = "The Pro plan keeps at most 10 open projects.";
+  const old = "The Free plan keeps at most 5 open projects.";
+  const answer = { type: "patternBlock", attrs: { patternType: "faq-group", patternData: { entries: [{ question: "How many projects?", answer: old }] } } };
+  const center = await factCenter({
+    plans: [paragraph(free), paragraph(old), paragraph(pro)],
+    faq: [answer],
+  });
+  const entry = { id: "free-limit", kind: "limit", statement: free, articles: ["plans"] };
+  try {
+    await center.write([entry]);
+    const similar = center.check();
+    assert.equal(similar.status, 1);
+    assert.deepEqual(similar.report.stale, [{
+      id: "free-limit", kind: "limit", articleId: "plans",
+      reason: "A similar sentence in the article may be out of date.", similar: old,
+    }]);
+
+    // Listing the other sentence as its own fact says that both are true.
+    await center.write([entry, { id: "other-limit", kind: "limit", statement: old, articles: ["plans"] }]);
+    assert.equal(center.check().status, 0);
+
+    await center.write([{ ...entry, replaces: [old] }, { id: "pro-limit", kind: "limit", statement: pro, articles: ["plans"] }]);
+    const drafted = center.draft("1.1.0");
+    assert.equal(drafted.status, 0, drafted.stderr);
+    assert.deepEqual(await center.content("plans"), [paragraph(free), paragraph(free), paragraph(pro)]);
+
+    // A sentence inside a section pattern is found, and left for a person to edit.
+    await center.write([{ ...entry, articles: ["faq"], replaces: [old] }]);
+    const before = await center.raw("faq");
+    assert.equal(center.check().report.stale[0].earlier, old);
+    const section = center.draft("1.2.0");
+    assert.equal(section.status, 1);
+    assert.match(section.stderr, /faq/);
+    assert.ok(section.stderr.includes(old), section.stderr);
+    assert.equal(await center.raw("faq"), before);
+
+    for (const replaces of [old, ["Too short."], [`Note that ${free}`], [free]]) {
+      await center.write([{ ...entry, replaces }]);
+      const refused = center.check();
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /replaces/);
+    }
+    await center.write([{ ...entry, replaces: [pro] }, { id: "pro-limit", kind: "limit", statement: pro, articles: ["plans"] }]);
+    assert.match(center.check().stderr, /pro-limit/);
   } finally {
     await rm(center.temporary, { recursive: true, force: true });
   }

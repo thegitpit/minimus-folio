@@ -7,10 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- `draft-workflow` can draft several changed facts for the same article in one release. Each fact is replaced in place, or added as its own paragraph under one "What changed" section. Before, a second fact on the same article stopped the whole draft. A release JSON can do the same when each change has its own fact id. Two shipped issues still cannot name the same article.
-- A fact marked Not relevant stays out of later releases when only one article states it. Before, only a fact shared by two or more articles did.
 - A changed fact replaces the earlier sentence in an article instead of adding a second one that contradicts it. An app workflow entry or a release fact can name the earlier sentence in `replaces`, and Folio records each sentence it drafts so later changes do not need it. `draft-workflow` quotes a similar sentence it was not told about and stops before it writes.
 - `check-workflow` reports an article that still states an earlier version of a fact, or a similar sentence that may be out of date. Before, an article with both sentences passed.
+- `draft-workflow` can draft several changed facts for the same article in one release. Each fact is replaced in place, or added as its own paragraph under one "What changed" section. Before, a second fact on the same article stopped the whole draft. A release JSON can do the same when each change has its own fact id. Two shipped issues still cannot name the same article.
+- A fact marked Not relevant stays out of later releases when only one article states it. Before, only a fact shared by two or more articles did.
 - The demo opens with a four-step path: fix a mistake in the starter guide, see what changed, preview the article, and open a finished help center. The steps can be closed or started over.
 - The starter guide is shorter, and **Choose an article** shows three starters with the rest under **More starting points**.
 - Revision compare lists your changes before the labeled sample.

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Search, pictures, and the logo load on every published page, including on hosts that do not add a slash to the end of page addresses. Before, those hosts showed them only on the home page. The first publish after this change lists every page file as updated. No article changes, and approvals stay current.
 - `review --short` prints what changed in each article as plain text, with the command that approves it. It covers everything an approval covers, including tables, code, link destinations, pictures, and block settings. The JSON report is unchanged.
 - `approve --revision` accepts the first 12 or more characters of the revision ID. It still refuses an article that changed after the review.
 - `status` compares each app workflow fact with the published site. It reports `current`, `needs-publish`, `needs-approval`, or `outdated`, and quotes the sentence readers still see. `check-workflow` reads the saved articles, so it can pass before a change is approved and published.

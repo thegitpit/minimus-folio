@@ -4314,8 +4314,8 @@ test("A theme file sets colors, type, and a logo, and a bad color stays at the b
     assert.match(home, /system-ui, sans-serif/);
     assert.doesNotMatch(home, /evil\.example/);
     assert.match(home, /class="site-logo"/);
-    assert.match(home, new RegExp(`src="images/${hash}\\.png"`));
-    assert.match(article, new RegExp(`src="../../images/${hash}\\.png"`));
+    assert.match(home, new RegExp(`src="/images/${hash}\\.png"`));
+    assert.match(article, new RegExp(`src="/images/${hash}\\.png"`));
     assert.equal((await publicFiles(out)).includes(`images/${hash}.png`), true);
 
     await writeFile(join(center, "theme.json"), "{");
@@ -4494,7 +4494,7 @@ test("A screenshot slot keeps its article, step or field, and alt text, and new 
     assert.deepEqual(stepOnly.blockers, []);
     const stepPage = await readFile(join(out, "help/reset-password/index.html"), "utf8");
     const stepFigure = figureOf(stepPage);
-    assert.match(stepFigure, new RegExp(`src="../../images/${stepHash}\\.png"`));
+    assert.match(stepFigure, new RegExp(`src="/images/${stepHash}\\.png"`));
     assert.match(stepFigure, /alt="Open settings"/);
     assert.doesNotMatch(await readFile(join(out, "index.html"), "utf8"), /data-preview-figure/);
 
@@ -4534,7 +4534,7 @@ test("A screenshot slot keeps its article, step or field, and alt text, and new 
     assert.deepEqual(withImage.blockers, []);
     const imagePage = await readFile(join(out, "help/reset-password/index.html"), "utf8");
     const imageFigure = figureOf(imagePage);
-    assert.match(imageFigure, new RegExp(`src="../../images/${fieldHash}\\.png"`));
+    assert.match(imageFigure, new RegExp(`src="/images/${fieldHash}\\.png"`));
     assert.match(imageFigure, /alt="Password reset form"/);
     assert.doesNotMatch(imageFigure, /Open settings/);
     assert.equal((await publicFiles(out)).includes(`images/${fieldHash}.png`), true);
@@ -5380,7 +5380,7 @@ test("Publish the public directory from publishable rows only", async () => {
     assert.match(article, /Terms &amp; conditions apply\./);
     assert.match(article, /Copy the current password first\./);
     assert.doesNotMatch(article, /src="blob:|blob:http/);
-    assert.match(article, new RegExp(`src="\\.\\./\\.\\./images/${hash}\\.png"`));
+    assert.match(article, new RegExp(`src="/images/${hash}\\.png"`));
     assert.match(article, /alt="Reset diagram"/);
     assert.deepEqual(await readFile(join(out, "images", `${hash}.png`)), ONE_PIXEL_PNG);
     assert.equal((await publicText(out)).includes(SHARED_SECTION_TEXT), false);
@@ -6593,11 +6593,47 @@ test("Publish the public directory loads search-index.js without fetch", async (
     const article = await readFile(join(out, "help/reset-password/index.html"), "utf8");
     const search = await readFile(join(out, "search-index.js"), "utf8");
     assert.equal(files.includes("search-index.js"), true);
-    assert.match(article, /<script src="\.\.\/\.\.\/search-index\.js"><\/script>/);
+    assert.match(article, /<script src="\/search-index\.js"><\/script>/);
     assert.match(article, /connect-src 'none'/);
     assert.match(article, /script-src 'self'/);
     assert.doesNotMatch(article, /\b(fetch|XMLHttpRequest|WebSocket|sendBeacon)\b/);
     assert.doesNotMatch(search, /\b(fetch|XMLHttpRequest|WebSocket|sendBeacon)\b/);
+  });
+});
+
+test("Published pages load search and pictures whether or not the host adds a trailing slash", async () => {
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  await withPublishDirs(async (center, out) => {
+    await writeFile(join(center, "images", hash), ONE_PIXEL_PNG);
+    await writePublishableResetArticle(center, { includeImage: true, imageHash: hash });
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account"),
+    ]));
+    await writeFile(join(center, "theme.json"), JSON.stringify({ logo: hash }));
+    for (const base of ["/", "/folio-help/"]) {
+      runPublishCenter(center, out, ["--base", base]);
+      const files = await publicFiles(out);
+      const sourcesOn = {};
+      for (const file of files.filter((name) => name.endsWith("index.html"))) {
+        const html = await readFile(join(out, file), "utf8");
+        const sources = [...html.matchAll(/<(?:script|img)\b[^>]*\ssrc="([^"]+)"/gu)].map((match) => match[1]);
+        sourcesOn[file] = sources.length;
+        const page = `${base}${file.slice(0, -"index.html".length)}`;
+        for (const address of new Set([page, page === "/" ? page : page.slice(0, -1)])) {
+          for (const source of sources) {
+            const { pathname } = new URL(source, `https://help.test${address}`);
+            assert.ok(pathname.startsWith(base) && files.includes(pathname.slice(base.length)),
+              `${address} loads ${pathname}, which is not a published file`);
+          }
+        }
+      }
+      // Each page has the search script and the logo. The article also has its picture.
+      assert.deepEqual(sourcesOn, {
+        "categories/account/index.html": 2, "help/reset-password/index.html": 3, "index.html": 2,
+      });
+      const { articles } = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
+      assert.match(articles[0].body, new RegExp(`src="${base}images/${hash}\\.png"`));
+    }
   });
 });
 

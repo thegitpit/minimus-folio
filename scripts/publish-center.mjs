@@ -110,10 +110,9 @@ const categorySlug = (name) => String(name ?? "")
   .replace(/[^a-z0-9]+/gu, "-")
   .replace(/^-+|-+$/gu, "");
 
-const siteRelative = (fromFile, toFile) => {
-  const relative = posix.relative(posix.dirname(fromFile), toFile);
-  return relative || posix.basename(toFile);
-};
+// Some hosts add a slash to the end of a page address and some do not, so an address
+// relative to the page would point to a different place on each.
+const siteFileHref = (base, file) => `${base}${file}`;
 
 const insideDirectory = (parent, child) => {
   const boundary = parent.endsWith(sep) ? parent : `${parent}${sep}`;
@@ -845,11 +844,11 @@ const themeFont = (font) => (
 
 const renderPage = ({
   title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, crumbs = [],
-  pageFile = "index.html", theme = DEFAULT_THEME, logoFile = "",
+  theme = DEFAULT_THEME, logoSrc = "",
   lang = "en", description = "", canonical = "",
 }) => {
-  const logo = logoFile
-    ? `<img class="site-logo" src="${escapeHTML(siteRelative(pageFile, logoFile))}" alt="">`
+  const logo = logoSrc
+    ? `<img class="site-logo" src="${escapeHTML(logoSrc)}" alt="">`
     : "";
   const layout = themeLayout(theme.layout);
   const descriptionTag = description ? `<meta name="description" content="${escapeHTML(description)}">\n` : "";
@@ -1378,21 +1377,20 @@ const renderPublicSite = ({
     const description = categoryDescriptions.get(name);
     return description ? `<p>${escapeHTML(description)}</p>` : "";
   };
-  const imageSrcFor = (fromFile) => (hash) => {
-    const image = imageFiles.get(hash);
-    return image ? siteRelative(fromFile, image.file) : "";
-  };
+  const searchSrc = siteFileHref(base, "search-index.js");
+  const logoSrc = logoFile ? siteFileHref(base, logoFile) : "";
   for (const article of published) {
     const updated = article.updated
       ? `<p>Updated <time datetime="${escapeHTML(article.updated)}">${escapeHTML(article.updated.slice(0, 10))}</time></p>`
       : "";
     const images = [];
-    const resolveImage = imageSrcFor(article.file);
     const context = {
       base,
       imageSrc: (hash) => {
-        const src = resolveImage(hash);
-        if (src) images.push(src);
+        const image = imageFiles.get(hash);
+        if (!image) return "";
+        const src = siteFileHref(base, image.file);
+        images.push(src);
         return src;
       },
       anchors: new Set(),
@@ -1425,15 +1423,14 @@ ${body}`;
       title: `${article.title} · ${siteTitle}`,
       siteTitle,
       main,
-      searchSrc: siteRelative(article.file, "search-index.js"),
+      searchSrc,
       homeHref,
       categoryLinks,
       helpHref,
       crumbs: [homeCrumb, ...(article.categoryHref ? [{ title: article.category, href: article.categoryHref }] : []),
         { title: article.title }],
-      pageFile: article.file,
       theme,
-      logoFile,
+      logoSrc,
       lang,
       description: articleLead(article.document),
       canonical: article.href,
@@ -1449,14 +1446,13 @@ ${body}`;
       title: `${name} · ${siteTitle}`,
       siteTitle,
       main: `<h1>${escapeHTML(name)}</h1>\n${descriptionFor(name)}<ul>${links}</ul>`,
-      searchSrc: siteRelative(file, "search-index.js"),
+      searchSrc,
       homeHref,
       categoryLinks,
       helpHref,
       crumbs: [homeCrumb, { title: name }],
-      pageFile: file,
       theme,
-      logoFile,
+      logoSrc,
       lang,
       description: clipDescription(categoryDescriptions.get(name) || ""),
       canonical: joinBase(base, `/categories/${slug}`),
@@ -1478,13 +1474,12 @@ ${body}`;
     title: siteTitle,
     siteTitle,
     main: `<h1>${escapeHTML(siteTitle)}</h1>\n${grouped}${loose ? `<ul>${loose}</ul>` : ""}`,
-    searchSrc: siteRelative("index.html", "search-index.js"),
+    searchSrc,
     homeHref,
     categoryLinks,
     helpHref,
-    pageFile: "index.html",
     theme,
-    logoFile,
+    logoSrc,
     lang,
     description,
     canonical: homeHref,

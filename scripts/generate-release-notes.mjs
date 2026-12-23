@@ -86,10 +86,15 @@ const releaseMarkdown = (source) => {
   });
   const content = [paragraph(summary), heading("What changed"), list(changes)];
   if (links.length) content.push(heading("Related guides"), list(links));
-  const title = `Minimus Folio ${version} release notes`;
+  const title = `Release notes for ${version}`;
   const body = compileArticleMarkdown({ title, document: { type: "doc", content } });
   const filenameVersion = match[2] || match[3] ? `${match[1]}-${digest(version).slice(0, 16)}` : match[1];
-  return { version, file: `folio-release-${filenameVersion}.md`, body };
+  return {
+    version,
+    file: `release-notes-${filenameVersion}.md`,
+    formerFile: `folio-release-${filenameVersion}.md`,
+    body,
+  };
 };
 
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "");
@@ -463,8 +468,11 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
 
 export const generateReleaseNotes = async ({ inbox, center, pathPrefix = "/guides", category = "Guides", source }) => {
   const parsed = await readSource(source);
-  const { version, file, body } = releaseMarkdown(parsed);
+  const notes = releaseMarkdown(parsed);
+  const { version, body } = notes;
   const plan = noticePlan(parsed, version);
+  // The inbox file name sets the public address, so a file with the former name keeps it.
+  const file = await readExisting(join(inbox, notes.formerFile)) === null ? notes.file : notes.formerFile;
   const path = join(inbox, file);
   const factsOnly = plan.facts.length > 0 && plan.articles.length === 0;
   const contents = `<!-- minimus-folio-release-notes.v1 version=${version} sha256=${digest(body)}${factsOnly ? " facts-only" : ""} -->\n${body}`;

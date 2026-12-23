@@ -7809,25 +7809,39 @@ test("An app workflow check names articles that miss a changed fact", async () =
     const staleReport = JSON.parse(staleRun.stdout);
     assert.equal(staleReport.status, "stale");
     assert.deepEqual(staleReport.stale, [
-      { id: "horizon", kind: "limit", articleId: "limits", reason: "The article does not state this fact." },
-      { id: "horizon", kind: "limit", articleId: "question-limits", reason: "The article does not state this fact." },
+      { id: "horizon", kind: "limit", articleId: "limits", reason: "The article does not state this fact.", similar: limit },
+      {
+        id: "horizon",
+        kind: "limit",
+        articleId: "question-limits",
+        reason: "The article does not state this fact.",
+        similar: `The horizon sentence is ${limit}`,
+      },
     ]);
     assert.equal(staleReport.entries[1].articles[0].status, "current");
     assert.equal(await readFile(limitsPath, "utf8"), beforeLimits);
     assert.deepEqual(await readdir(inbox), []);
 
-    await writeFile(source, JSON.stringify({
+    const release = {
       version: "1.6.0",
       summary: "The horizon limit changed.",
       changes: ["The horizon sentence is stated on every named article."],
       facts: [{ id: "horizon", change: changed, articles: ["limits", "question-limits"] }],
-    }));
+    };
+    await writeFile(source, JSON.stringify(release));
     const released = call("generate-release", config, source);
     assert.equal(released.status, 0, released.stderr);
+    const contradicted = call("check-workflow", config, workflow);
+    assert.equal(contradicted.status, 1);
+    assert.deepEqual(JSON.parse(contradicted.stdout).stale.map((item) => item.similar), [limit, `The horizon sentence is ${limit}`]);
+    await writeFile(source, JSON.stringify({ ...release, facts: [{ ...release.facts[0], replaces: [limit] }] }));
+    const replaced = call("generate-release", config, source);
+    assert.equal(replaced.status, 0, replaced.stderr);
     const after = call("check-workflow", config, workflow);
     assert.equal(after.status, 0, after.stderr);
     assert.equal(JSON.parse(after.stdout).status, "complete");
     assert.match(await readFile(limitsPath, "utf8"), /at most 60 months/);
+    assert.doesNotMatch(JSON.stringify(JSON.parse(await readFile(limitsPath, "utf8")).document), /at most 120 months/);
 
     await writeWorkflow([{ id: "horizon", kind: "limit", statement: "Too short.", articles: ["limits"] }]);
     const shortSentence = call("check-workflow", config, workflow);
@@ -7919,7 +7933,7 @@ test("A stale app workflow fact becomes an unapproved draft", async () => {
 
     await writeFile(workflow, JSON.stringify({
       version: 1,
-      entries: [{ id: "horizon", kind: "limit", statement: changed, articles: ["limits", "question-limits"] }],
+      entries: [{ id: "horizon", kind: "limit", statement: changed, replaces: [limit], articles: ["limits", "question-limits"] }],
     }));
     const drafted = call("draft-workflow", config, workflow, "--version", "1.6.0");
     assert.equal(drafted.status, 0, drafted.stderr);
@@ -7930,6 +7944,7 @@ test("A stale app workflow fact becomes an unapproved draft", async () => {
     const questions = JSON.parse(await readFile(questionsPath, "utf8"));
     assert.match(JSON.stringify(limits.document), /60 months/);
     assert.match(JSON.stringify(questions.document), /60 months/);
+    assert.doesNotMatch(JSON.stringify([limits.document, questions.document]), /120 months/);
     assert.equal(limits.approved_revision, approvedLimits);
     assert.equal(limits.publishable, true);
     const rows = await centerReviewQueue({
@@ -7960,6 +7975,240 @@ test("A stale app workflow fact becomes an unapproved draft", async () => {
   } finally {
     await rm(temporary, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+const factCenter = async (articles) => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-fact-change-"));
+  const center = join(temporary, "center");
+  const config = join(temporary, "folio-local.json");
+  const workflow = join(temporary, "app-workflow.json");
+  await mkdir(join(center, "articles"), { recursive: true });
+  await mkdir(join(temporary, "inbox"));
+  const path = (id) => join(center, "articles", `${id}.json`);
+  for (const [id, content] of Object.entries(articles)) {
+    await writeFile(path(id), `${JSON.stringify({
+      article: { local_document_id: id, title: `About ${id}` },
+      document: { value: { type: "doc", content } },
+      notes: { comments: [], activity: [] },
+      publishable: true,
+    }, null, 2)}\n`);
+  }
+  await writeFile(join(center, "catalog.json"), centerCatalogJSON(
+    Object.keys(articles).map((id) => centerRow(id, `/help/${id}`, "Help")),
+  ));
+  await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site", pathPrefix: "/help" }));
+  const call = (...args) => {
+    const result = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], { cwd: temporary, encoding: "utf8" });
+    return { ...result, report: result.stdout ? JSON.parse(result.stdout) : null };
+  };
+  return {
+    temporary,
+    center,
+    path,
+    raw: (id) => readFile(path(id), "utf8"),
+    content: async (id) => JSON.parse(await readFile(path(id), "utf8")).document.value.content,
+    write: (entries) => writeFile(workflow, JSON.stringify({ version: 1, entries })),
+    check: () => call("check-workflow", config, workflow),
+    draft: (version) => call("draft-workflow", config, workflow, "--version", version),
+    release: async (source) => {
+      const file = join(temporary, "release-notes.json");
+      await writeFile(file, JSON.stringify(source));
+      return call("generate-release", config, file);
+    },
+  };
+};
+
+test("A changed fact replaces the earlier sentence instead of adding a second one", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "folio-fact-change-site-"));
+  const out = join(workspace, "output");
+  const old = "A share link at least six hours old asks for a new code.";
+  const next = "A share link at least four hours old asks for a new code.";
+  const later = "A share link at least five hours old asks for a new code.";
+  const bold = [{ type: "bold" }];
+  const center = await factCenter({
+    share: [
+      paragraph("Open a file and choose Share."),
+      { type: "paragraph", content: [
+        { type: "text", text: "A share link at least " },
+        { type: "text", text: "six hours", marks: bold },
+        { type: "text", text: " old asks for a new code. Nothing else expires." },
+      ] },
+    ],
+  });
+  const entry = { id: "link-age", kind: "limit", statement: next, articles: ["share"] };
+  try {
+    await mkdir(out);
+    await center.write([{ ...entry, statement: old }]);
+    assert.equal(center.check().status, 0);
+
+    // Folio has not seen this sentence change before, so it quotes the old one and writes nothing.
+    await center.write([entry]);
+    const before = await center.raw("share");
+    const stale = center.check();
+    assert.equal(stale.status, 1);
+    assert.deepEqual(stale.report.stale, [{
+      id: "link-age", kind: "limit", articleId: "share", reason: "The article does not state this fact.", similar: old,
+    }]);
+    const unnamed = center.draft("1.1.0");
+    assert.equal(unnamed.status, 1);
+    assert.match(unnamed.stderr, /share/);
+    assert.ok(unnamed.stderr.includes(old), unnamed.stderr);
+    assert.match(unnamed.stderr, /replaces/);
+    assert.equal(await center.raw("share"), before);
+    assert.deepEqual(await readdir(join(center.temporary, "inbox")), []);
+
+    await center.write([{ ...entry, replaces: [old] }]);
+    assert.equal(center.check().report.stale[0].earlier, old);
+    const drafted = center.draft("1.1.0");
+    assert.equal(drafted.status, 0, drafted.stderr);
+    assert.equal(drafted.report.status, "complete");
+    assert.deepEqual(drafted.report.updates, [{ id: "share", action: "replaced", fact: "link-age", replaced: [old] }]);
+    assert.deepEqual(await center.content("share"), [
+      paragraph("Open a file and choose Share."),
+      { type: "paragraph", content: [
+        { type: "text", text: "A share link at least " },
+        { type: "text", text: "four hours", marks: bold },
+        { type: "text", text: " old asks for a new code. Nothing else expires." },
+      ] },
+    ]);
+    assert.equal(center.check().status, 0);
+    assert.equal(center.draft("1.1.0").status, 0);
+
+    const approve = () => spawnSync(process.execPath, [
+      resolve("scripts/publish-center.mjs"), "--center", center.center, "--approve", "share",
+    ], { encoding: "utf8" });
+    assert.equal(approve().status, 0);
+    assert.deepEqual(runPublishCenter(center.center, out).blockers, []);
+    const page = await readFile(join(out, "help/share/index.html"), "utf8");
+    assert.match(page, /four hours/);
+    assert.doesNotMatch(page, /six hours|What changed in/);
+
+    // Folio wrote the four-hour sentence, so the next change needs no help.
+    await center.write([{ ...entry, statement: later }]);
+    assert.equal(center.check().report.stale[0].earlier, next);
+    const again = center.draft("1.2.0");
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(again.report.updates[0].replaced, [next]);
+    const text = JSON.stringify(await center.content("share"));
+    assert.match(text, /five hours/);
+    assert.doesNotMatch(text, /six hours|four hours|What changed in/);
+
+    // The current sentence alone does not make the article current while an earlier one remains.
+    const saved = JSON.parse(await center.raw("share"));
+    saved.document.value.content.push(paragraph(next));
+    await writeFile(center.path("share"), JSON.stringify(saved));
+    const both = center.check();
+    assert.equal(both.status, 1);
+    assert.deepEqual(both.report.stale, [{
+      id: "link-age", kind: "limit", articleId: "share",
+      reason: "The article still states the earlier version of this fact.", earlier: next,
+    }]);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("A shared release fact replaces the earlier sentence in every named article", async () => {
+  const first = "A forecast horizon is at most 120 months.";
+  const second = "A forecast horizon is at most 60 months.";
+  const third = "A forecast horizon is at most 48 months.";
+  const center = await factCenter({
+    limits: [paragraph(first)],
+    questions: [paragraph(`The horizon sentence is ${first}`)],
+    files: [paragraph("Save writes a forecast file.")],
+    extra: [paragraph("Choose a horizon before you start.")],
+  });
+  const release = (version, change, extra = {}) => center.release({
+    version,
+    summary: "The horizon limit changed.",
+    changes: ["The horizon sentence is stated on every named article."],
+    facts: [{ id: "horizon", change, articles: ["limits", "questions", "files"], ...extra }],
+  });
+  try {
+    const refused = await release("1.6.0", second, { replaces: "A forecast horizon" });
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /replaces/);
+
+    const released = await release("1.6.0", second, { replaces: [first] });
+    assert.equal(released.status, 0, released.stderr);
+    assert.deepEqual(released.report.updates.map((item) => item.action), ["replaced", "replaced", "updated"]);
+    assert.deepEqual(await center.content("limits"), [paragraph(second)]);
+    assert.deepEqual(await center.content("questions"), [paragraph(`The horizon sentence is ${second}`)]);
+    assert.match(JSON.stringify(await center.content("files")), /What changed in 1\.6\.0/);
+    const rerun = await release("1.6.0", second, { replaces: [first] });
+    assert.deepEqual(rerun.report.updates.map((item) => item.action), ["unchanged", "unchanged", "unchanged"]);
+
+    // A release section Folio wrote for the old sentence gives way to the new section.
+    const later = await release("1.7.0", third);
+    assert.equal(later.status, 0, later.stderr);
+    assert.deepEqual(await center.content("limits"), [paragraph(third)]);
+    const files = await center.content("files");
+    assert.equal(files.length, 3);
+    assert.match(JSON.stringify(files), /What changed in 1\.7\.0/);
+    assert.doesNotMatch(JSON.stringify(files), /1\.6\.0|60 months/);
+
+    // Adding an article to the fact leaves the articles that already state it alone.
+    const before = await center.content("limits");
+    const joined = await release("1.8.0", third, { articles: ["limits", "questions", "files", "extra"] });
+    assert.equal(joined.status, 0, joined.stderr);
+    assert.deepEqual(joined.report.updates.map((item) => item.action), ["unchanged", "unchanged", "unchanged", "updated"]);
+    assert.deepEqual(await center.content("limits"), before);
+    assert.equal(JSON.parse(await center.raw("limits")).release_notice.facts.horizon.articles.includes("extra"), true);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("An app workflow check separates an outdated sentence from another true fact", async () => {
+  const free = "The Free plan keeps at most 3 open projects.";
+  const pro = "The Pro plan keeps at most 10 open projects.";
+  const old = "The Free plan keeps at most 5 open projects.";
+  const answer = { type: "patternBlock", attrs: { patternType: "faq-group", patternData: { entries: [{ question: "How many projects?", answer: old }] } } };
+  const center = await factCenter({
+    plans: [paragraph(free), paragraph(old), paragraph(pro)],
+    faq: [answer],
+  });
+  const entry = { id: "free-limit", kind: "limit", statement: free, articles: ["plans"] };
+  try {
+    await center.write([entry]);
+    const similar = center.check();
+    assert.equal(similar.status, 1);
+    assert.deepEqual(similar.report.stale, [{
+      id: "free-limit", kind: "limit", articleId: "plans",
+      reason: "A similar sentence in the article may be out of date.", similar: old,
+    }]);
+
+    // Listing the other sentence as its own fact says that both are true.
+    await center.write([entry, { id: "other-limit", kind: "limit", statement: old, articles: ["plans"] }]);
+    assert.equal(center.check().status, 0);
+
+    await center.write([{ ...entry, replaces: [old] }, { id: "pro-limit", kind: "limit", statement: pro, articles: ["plans"] }]);
+    const drafted = center.draft("1.1.0");
+    assert.equal(drafted.status, 0, drafted.stderr);
+    assert.deepEqual(await center.content("plans"), [paragraph(free), paragraph(free), paragraph(pro)]);
+
+    // A sentence inside a section pattern is found, and left for a person to edit.
+    await center.write([{ ...entry, articles: ["faq"], replaces: [old] }]);
+    const before = await center.raw("faq");
+    assert.equal(center.check().report.stale[0].earlier, old);
+    const section = center.draft("1.2.0");
+    assert.equal(section.status, 1);
+    assert.match(section.stderr, /faq/);
+    assert.ok(section.stderr.includes(old), section.stderr);
+    assert.equal(await center.raw("faq"), before);
+
+    for (const replaces of [old, ["Too short."], [`Note that ${free}`], [free]]) {
+      await center.write([{ ...entry, replaces }]);
+      const refused = center.check();
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /replaces/);
+    }
+    await center.write([{ ...entry, replaces: [pro] }, { id: "pro-limit", kind: "limit", statement: pro, articles: ["plans"] }]);
+    assert.match(center.check().stderr, /pro-limit/);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
   }
 });
 

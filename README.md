@@ -311,11 +311,27 @@ node scripts/folio-local.mjs check-workflow folio-local.json app-workflow.json
 
 The check is read-only. An article is current when its title or body contains the statement. Spacing can differ. When that sentence changes, the report names each listed article that does not contain the new sentence, and any listed id the catalog does not have. The JSON report uses `status: "complete"` when every listed article states the current fact. A stale article sets `status` to `stale` and the command exits with status 1.
 
+An article is also stale while an earlier version of the sentence remains, even when it states the current one. The report quotes that sentence. `earlier` is a sentence Folio knows it should replace. `similar` is a sentence that repeats at least 80% of the words in the same order, so it may be out of date. When both sentences are true, list the other one as its own entry. A sentence that was fully reworded is not found this way, so name it in `replaces`.
+
 ```sh
 node scripts/folio-local.mjs draft-workflow folio-local.json app-workflow.json --version 1.6.0
 ```
 
-`draft-workflow` writes an unapproved release draft for each stale sentence. A fact with two or more articles uses a shared release fact. A fact with one article uses `updates`. The new section stays off the public site until that revision is approved. A missing catalog id stops the command and names the article. An edited release section still has to be reconciled before the command will write it again. Review shows the fact id on the queue row.
+`draft-workflow` writes an unapproved release draft for each stale sentence. The new sentence takes the place of the earlier one, and bold text and links around the changed words stay. The first time a sentence changes, add the earlier one to the entry:
+
+```json
+{
+  "id": "horizon",
+  "kind": "limit",
+  "statement": "A forecast horizon is at most 60 months.",
+  "replaces": ["A forecast horizon is at most 120 months."],
+  "articles": ["inbox-limits-what-money-leaves-out", "inbox-forecast-question-limits"]
+}
+```
+
+Folio records each sentence it drafts in the article's review file, so later changes to that fact do not need `replaces`. If an article has a similar sentence that `replaces` does not name, the command quotes it and stops before it writes. A sentence inside a section pattern or alt text is quoted too, and a person edits it in Writer. An article with no earlier sentence gets a new "What changed" section.
+
+A fact with two or more articles uses a shared release fact. A fact with one article uses `updates`. The change stays off the public site until that revision is approved. A missing catalog id stops the command and names the article. An edited release section still has to be reconciled before the command will write it again. Review shows the fact id on the queue row.
 
 ### Check a dropped list of searches
 
@@ -373,7 +389,7 @@ The command writes `zendesk-articles.json` for articles that are the approved re
 
 HubSpot's HTML allowlist is not published. The command does not write a HubSpot file. Images larger than 200 KB are copied beside the JSON instead of being placed in the HTML, because Zendesk does not keep a relative image address.
 
-A shared release fact still updates the named articles. Use the entry `id`, put the same sentence in `change`, and name the same articles. A later release of that fact still has to name every article that already carries it. A step that only one article states can use `updates` with that sentence as `change`. Run the check again after `generate-release`. The release section is appended, so an older sentence can remain in the article until someone edits it. The check looks for the current sentence.
+A shared release fact still updates the named articles. Use the entry `id`, put the same sentence in `change`, and name the same articles. A later release of that fact still has to name every article that already carries it. A step that only one article states can use `updates` with that sentence as `change`. Add `fact` with the entry `id` to that update, so Folio records the sentence. Either form can name earlier sentences in `replaces`. When Folio has no earlier sentence to go by, `generate-release` adds a section and leaves the article text as it was. Run the check again after `generate-release`. It reports a recorded, named, or similar older sentence that remains.
 
 ### Pilot automatic approval for the section pattern reference
 

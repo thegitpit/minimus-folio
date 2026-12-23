@@ -138,8 +138,10 @@ command already created the note. A facts-only release does not create that
 note, and intake does not add its generated Markdown as a center article.
 An app workflow JSON file lists each step, default, or limit and the article
 ids that state it. check-workflow names the articles that do not contain the
-current sentence. The check is read-only. draft-workflow writes that
-sentence into an unapproved release draft. Name the version, such as 1.6.0.
+current sentence, or that still state an earlier one. The check is
+read-only. draft-workflow replaces the earlier sentence in an unapproved
+draft. Name that sentence in replaces the first time a fact changes, and
+name the version, such as 1.6.0.
 A missing article stops the command. Screenshots, analytics, and host
 setup stay out of that file.
 A dropped searches.json lists phrases customers typed. check-searches names

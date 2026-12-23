@@ -1,22 +1,28 @@
 // These strings are trusted, bundled editorial copy. Never interpolate draft text here.
+export const PRACTICE_MISTAKE = "when you close the page";
 export const guides = [
   {
     id: "existing",
     path: "/first-draft",
     title: "Create and save your first draft",
-    lead: "Make a change in the opening paragraph to try Minimus Folio. Your edits save in this browser. You can practice on this guide or start with an empty page.",
+    // The practice mistake. The demo path asks the visitor to correct it.
+    lead: "Folio saves your draft when you close the page. Come back in the same browser to keep writing.",
     sections: [
       [
-        "Where should I start?",
-        "Select Choose an article. Under My drafts, New blank draft, New support draft, Duplicate current, and Import draft keep extra copies in this browser. A new draft asks once who is starting it. That answer is a decision note titled Started by. New support draft starts with Issue, Environment, Resolution, and Cause. The library keeps the 50 newest and names any older draft it removes. The open draft stays. Import accepts JSON, Markdown, and Storyblok JSON up to 2 MB. A Minimus Folio JSON file can replace the draft it was saved from after you confirm. Other files open as a new draft in My drafts. Under Templates and starters, select Start writing for a blank page or Use template for a how-to outline. Article goals open a shaped outline. Lay out the details is a reference article: Article Health asks for a heading with facts under it, and it does not ask for a procedure. Each starter reopens its own draft. Type a title at the top. If you chose the template, replace its prompts with your instructions. On this starter guide, choose Rename to edit the title.",
+        "How do I know it saved?",
+        "Folio saves as you type. Type a sentence and pause. When the top of the page says Saved in this browser, reload the page. Your sentence should still be here.",
       ],
       [
-        "How do I know it saved?",
-        "Type a sentence, pause and check the save indicator at the top. Once it says Saved in this browser, reload this page. Your sentence should still be here. Return in the same browser profile at the same address and port.",
+        "Where does my draft live?",
+        "Your draft stays in this browser on this device. Nothing is uploaded. Clearing browser storage can erase all your drafts, so download a copy from Review if you want to keep one.",
+      ],
+      [
+        "How do I write my own article?",
+        "Select Choose an article. Select New blank draft for an empty page, or Use template for a how-to outline. Import draft opens a JSON or Markdown file you already have.",
       ],
       [
         "How do I start over?",
-        "Copy any text you want to keep before resetting. An HTML review report summarizes changes and cannot restore a draft. Review JSON and Markdown can be imported again from Choose an article. Importing review JSON also restores comments and decision notes. Markdown does not include them. Open Choose an article, select Reset current draft and confirm. This discards your changes to the open draft. Clearing browser storage can erase all your drafts.",
+        "Copy any text you want to keep. Select Choose an article, select Reset current draft and confirm. This discards your changes to the open draft.",
       ],
     ],
   },

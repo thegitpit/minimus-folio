@@ -1,4 +1,4 @@
-import { guides, guideHTML, earlierRevision, related, catalog, SAMPLE_COMPARISON_ORIGIN } from "./guides.js";
+import { guides, PRACTICE_MISTAKE, guideHTML, earlierRevision, related, catalog, SAMPLE_COMPARISON_ORIGIN } from "./guides.js";
 import { createDraftSummary, writeDraftSummary, removeDraftSummary, readDraftSummary, TEMPLATE_DOCUMENT_IDS } from "./draft-summary.js";
 import { compileArticleHealth, linkAuthorityForDocument } from "./article-health.js";
 import { profileAllowsPublish, profileLabel, REFERENCE_PROFILE, supportDocument, SUPPORT_CONFIDENCE, SUPPORT_PROFILE } from "./article-profile.js";
@@ -1236,7 +1236,8 @@ import {
         if (mappingTitle) mappingTitle.textContent = "Preview is stale";
         if (mappingSummary) mappingSummary.textContent = "Refresh preview to update this rendering.";
       } else {
-        mappingReceipt.hidden = false;
+        // The guided path already says what Preview shows, and this covers its button on a phone.
+        mappingReceipt.hidden = Boolean(demoPath && !demoPath.hidden);
         mappingReceipt.dataset.previewState = "current";
         if (mappingTitle) mappingTitle.textContent = "Preview updated";
         if (mappingSummary) mappingSummary.textContent = lastPreviewStats || "Article preview is current.";
@@ -1473,7 +1474,68 @@ import {
       saveState.dataset.state = "dirty";
     }
     syncDraftCardStatus(currentDocumentId, saveState.textContent);
+    // Wait for the save, so the step does not change in the middle of a correction.
+    if (saveState.dataset.state !== "dirty") updateDemoPath();
   };
+
+  // The guided path covers the starter guide only. Progress stays in memory.
+  const demoPath = document.querySelector("[data-demo-path]");
+  const demoPathSeen = { compared: false, previewed: false, published: false };
+  let demoPathDismissed = false;
+  const demoPathSteps = {
+    fix: ["Step 1 of 4 · Fix the mistake.", "The first sentence says drafts save when you close the page. They save as you type. Correct it.", "Show me the mistake"],
+    compare: ["Step 2 of 4 · See what changed.", "Your edit is saved. Compare it with the article you started from.", "See what changed"],
+    preview: ["Step 3 of 4 · Read it as a customer.", "Preview shows the article the way a reader sees it.", "Preview the article"],
+    publish: ["Step 4 of 4 · See a finished help center.", "Folio publishes articles like this one as a searchable site. Your own edit stays in this browser.", ""],
+    done: ["That is Folio.", "You fixed an article, checked the change, and saw where it goes. Now write your own.", "Write my own article"],
+  };
+  const demoPathStep = () => {
+    if (!writerEditor || writerEditor.state.doc.textContent.includes(PRACTICE_MISTAKE)) return "fix";
+    if (!demoPathSeen.compared) return "compare";
+    if (!demoPathSeen.previewed) return "preview";
+    return demoPathSeen.published ? "done" : "publish";
+  };
+  const updateDemoPath = () => {
+    if (!demoPath) return;
+    demoPath.hidden = demoPathDismissed || currentDocumentId !== "existing";
+    const step = demoPathStep();
+    if (demoPath.dataset.step === step) return;
+    demoPath.dataset.step = step;
+    const [title, text, label] = demoPathSteps[step];
+    demoPath.querySelector("[data-demo-path-title]").textContent = title;
+    demoPath.querySelector("[data-demo-path-text]").textContent = text;
+    const next = demoPath.querySelector("[data-demo-path-next]");
+    next.textContent = label;
+    next.hidden = !label;
+    const link = demoPath.querySelector("[data-demo-path-link]");
+    link.href = appRoute("/help/save-a-draft/");
+    link.hidden = step !== "publish";
+    demoPath.querySelector("[data-demo-path-reset]").hidden = step !== "done";
+  };
+  const markDemoPath = (milestone) => {
+    if (currentDocumentId !== "existing" || demoPathStep() === "fix") return;
+    demoPathSeen[milestone] = true;
+    updateDemoPath();
+  };
+  const selectPracticeMistake = () => {
+    if (currentSurface !== "write") showSurface("write");
+    let from = null;
+    writerEditor.state.doc.descendants((node, position) => {
+      const index = node.isText && from === null ? node.text.indexOf(PRACTICE_MISTAKE) : -1;
+      if (index >= 0) from = position + index;
+    });
+    if (from === null) return;
+    writerEditor.chain().focus().setTextSelection({ from, to: from + PRACTICE_MISTAKE.length }).scrollIntoView().run();
+  };
+  const runDemoPathStep = () => {
+    const step = demoPathStep();
+    if (step === "fix") selectPracticeMistake();
+    if (step === "compare") openReviewDestination("revision-compare", () => showRevisionCompare());
+    if (step === "compare") markDemoPath("compared");
+    if (step === "preview") setSurface("preview");
+    if (step === "done") void createNewCustomDraft();
+  };
+  demoPath?.querySelector("[data-demo-path-link]").addEventListener("click", () => markDemoPath("published"));
 
   const setSavingState = () => {
     saveState.textContent = "Unsaved · saving…";
@@ -1705,6 +1767,10 @@ import {
     if (resetFromArticlesDialog && articlesResetConfirmation) {
       if (articlesResetSaveState) articlesResetSaveState.textContent = `Current save state: ${saveState.textContent}.`;
       articlesResetConfirmation.hidden = false;
+    }
+    if (currentDocumentId === "existing") {
+      Object.keys(demoPathSeen).forEach((milestone) => { demoPathSeen[milestone] = false; });
+      updateDemoPath();
     }
     showToast("Draft reset");
   };
@@ -4701,9 +4767,13 @@ import {
       return true;
     }
     if (surface === "preview") {
-      if (previewBuildState() === "never_built") return refreshPreview();
+      const guided = currentDocumentId === "existing" && !demoPathDismissed && demoPathStep() === "preview";
+      const built = previewBuildState() !== "never_built" || refreshPreview();
       showSurface("preview");
-      return true;
+      // On the guided path, start at the top so the corrected sentence is in view.
+      if (guided) window.scrollTo(0, 0);
+      markDemoPath("previewed");
+      return built;
     }
     showSurface("write", options);
     return true;
@@ -5002,6 +5072,8 @@ import {
       "storyblok-export": showStoryblokExport,
     };
     if (Object.hasOwn(reviewDestinations, action)) openReviewDestination(action, reviewDestinations[action]);
+    if (action === "revision-compare") markDemoPath("compared");
+    if (action === "demo-path-next") runDemoPathStep();
     if (action === "back-to-review") {
       const originAction = drawerReviewAction;
       closeDrawer();
@@ -5659,6 +5731,7 @@ import {
   window.addEventListener("scroll", syncTopbarVisibleHeight, { passive: true });
   window.addEventListener("resize", syncTopbarVisibleHeight, { passive: true });
   document.querySelector('[data-action="dismiss-banner"]')?.addEventListener("click", (event) => {
+    demoPathDismissed = true;
     event.currentTarget.closest("[data-preservation-banner]")?.setAttribute("hidden", "");
     syncTopbarVisibleHeight();
   });

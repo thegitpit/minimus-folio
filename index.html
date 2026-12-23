@@ -22,10 +22,15 @@
     <script src="app.js" defer></script>
   </head>
   <body>
-    <div class="concept-boundary" data-runtime-boundary data-runtime-mode="demo" data-preservation-banner role="note">
-      <span>Minimus Folio Help Center · Drafts stay in this browser. Publish reads a shared folder and writes a public directory. Storyblok stays an export.</span>
-      <button class="concept-boundary__dismiss" type="button" data-action="dismiss-banner" aria-label="Dismiss notice">×</button>
-    </div>
+    <section class="concept-boundary demo-path" data-runtime-boundary data-runtime-mode="demo" data-preservation-banner data-demo-path aria-label="Two-minute demo">
+      <p aria-live="polite"><strong data-demo-path-title></strong> <span data-demo-path-text></span></p>
+      <div class="demo-path__actions">
+        <button class="demo-path__action" type="button" data-action="demo-path-next" data-demo-path-next></button>
+        <a class="demo-path__action" data-demo-path-link target="_blank" rel="noopener" hidden>Open the help center</a>
+        <button class="demo-path__secondary" type="button" data-action="reset" data-demo-path-reset hidden>Start over</button>
+        <button class="concept-boundary__dismiss" type="button" data-action="dismiss-banner" aria-label="Close the demo steps">×</button>
+      </div>
+    </section>
 
     <form class="started-by" data-started-by hidden>
       <p>Who is starting this draft? The name is saved once as a decision note.</p>
@@ -524,6 +529,10 @@
             </div>
             <button class="primary-soft" type="button" data-action="create-from-template" data-document-id="fix-a-problem">Use this goal</button>
           </article>
+        </div>
+        <details class="entry-more" data-more-starters>
+          <summary>More starting points</summary>
+          <div class="entry-grid">
           <article class="entry-card">
             <span class="entry-card__eyebrow">Article goal</span>
             <h3>Explain an idea</h3>
@@ -569,7 +578,8 @@
             </div>
             <button class="primary-soft" type="button" data-action="create-from-scratch">Start writing</button>
           </article>
-        </div>
+          </div>
+        </details>
         <section><h3>More Minimus Folio guides</h3><div class="entry-grid" data-guide-choices></div></section>
         <p class="entry-runtime-boundary" data-reset-confirmation hidden role="status" aria-live="polite">
           <strong>Draft reset</strong>

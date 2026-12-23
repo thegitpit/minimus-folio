@@ -14,6 +14,7 @@ import { build } from "esbuild";
 import { guides } from "./guides.js";
 import { createArticleHealthLinkAuthority } from "./article-health-link-authority.js";
 import { validateDemoAllowlist } from "./scripts/package-demo.mjs";
+import { publishCenter } from "./scripts/publish-center.mjs";
 const out = "dist-demo";
 await rm(out, { recursive: true, force: true });
 await mkdir(out + "/assets", { recursive: true });
@@ -53,6 +54,10 @@ await cp("demo/sample-center", out + "/sample-center", {
   recursive: true,
   filter: (source) => !/[\\/]sample-center[\\/]pages(?:[\\/]|$)/u.test(source),
 });
+// The last step of the demo path opens this finished help center.
+const help = await publishCenter({ center: "demo/sample-center", out: out + "/help", base: "/help/", blockOnWarnings: true });
+if (help.blockers?.length || !help.published.length) throw Error("The sample help center did not publish.");
+await rm(out + "/help/.folio-publish-manifest");
 const font = "node_modules/@fontsource-variable/atkinson-hyperlegible-next/";
 await copyFile(font + "LICENSE", out + "/assets/atkinson-hyperlegible-next-OFL.txt");
 await copyFile(

@@ -73,7 +73,7 @@ import {
   saveCenterTheme,
   saveScreenshotSlot,
 } from "./center-folder.js";
-import { publicationRevision } from "./scripts/publish-center.mjs";
+import { approveCenterArticle, publicationRevision, publishCenter } from "./scripts/publish-center.mjs";
 import { importMarkdownInbox } from "./scripts/folio-local.mjs";
 import { reviewChanges } from "./scripts/short-review.mjs";
 import { generateReleaseNotes } from "./scripts/generate-release-notes.mjs";
@@ -4314,8 +4314,8 @@ test("A theme file sets colors, type, and a logo, and a bad color stays at the b
     assert.match(home, /system-ui, sans-serif/);
     assert.doesNotMatch(home, /evil\.example/);
     assert.match(home, /class="site-logo"/);
-    assert.match(home, new RegExp(`src="images/${hash}\\.png"`));
-    assert.match(article, new RegExp(`src="../../images/${hash}\\.png"`));
+    assert.match(home, new RegExp(`src="/images/${hash}\\.png"`));
+    assert.match(article, new RegExp(`src="/images/${hash}\\.png"`));
     assert.equal((await publicFiles(out)).includes(`images/${hash}.png`), true);
 
     await writeFile(join(center, "theme.json"), "{");
@@ -4494,7 +4494,7 @@ test("A screenshot slot keeps its article, step or field, and alt text, and new 
     assert.deepEqual(stepOnly.blockers, []);
     const stepPage = await readFile(join(out, "help/reset-password/index.html"), "utf8");
     const stepFigure = figureOf(stepPage);
-    assert.match(stepFigure, new RegExp(`src="../../images/${stepHash}\\.png"`));
+    assert.match(stepFigure, new RegExp(`src="/images/${stepHash}\\.png"`));
     assert.match(stepFigure, /alt="Open settings"/);
     assert.doesNotMatch(await readFile(join(out, "index.html"), "utf8"), /data-preview-figure/);
 
@@ -4534,7 +4534,7 @@ test("A screenshot slot keeps its article, step or field, and alt text, and new 
     assert.deepEqual(withImage.blockers, []);
     const imagePage = await readFile(join(out, "help/reset-password/index.html"), "utf8");
     const imageFigure = figureOf(imagePage);
-    assert.match(imageFigure, new RegExp(`src="../../images/${fieldHash}\\.png"`));
+    assert.match(imageFigure, new RegExp(`src="/images/${fieldHash}\\.png"`));
     assert.match(imageFigure, /alt="Password reset form"/);
     assert.doesNotMatch(imageFigure, /Open settings/);
     assert.equal((await publicFiles(out)).includes(`images/${fieldHash}.png`), true);
@@ -5380,7 +5380,7 @@ test("Publish the public directory from publishable rows only", async () => {
     assert.match(article, /Terms &amp; conditions apply\./);
     assert.match(article, /Copy the current password first\./);
     assert.doesNotMatch(article, /src="blob:|blob:http/);
-    assert.match(article, new RegExp(`src="\\.\\./\\.\\./images/${hash}\\.png"`));
+    assert.match(article, new RegExp(`src="/images/${hash}\\.png"`));
     assert.match(article, /alt="Reset diagram"/);
     assert.deepEqual(await readFile(join(out, "images", `${hash}.png`)), ONE_PIXEL_PNG);
     assert.equal((await publicText(out)).includes(SHARED_SECTION_TEXT), false);
@@ -6593,11 +6593,47 @@ test("Publish the public directory loads search-index.js without fetch", async (
     const article = await readFile(join(out, "help/reset-password/index.html"), "utf8");
     const search = await readFile(join(out, "search-index.js"), "utf8");
     assert.equal(files.includes("search-index.js"), true);
-    assert.match(article, /<script src="\.\.\/\.\.\/search-index\.js"><\/script>/);
+    assert.match(article, /<script src="\/search-index\.js"><\/script>/);
     assert.match(article, /connect-src 'none'/);
     assert.match(article, /script-src 'self'/);
     assert.doesNotMatch(article, /\b(fetch|XMLHttpRequest|WebSocket|sendBeacon)\b/);
     assert.doesNotMatch(search, /\b(fetch|XMLHttpRequest|WebSocket|sendBeacon)\b/);
+  });
+});
+
+test("Published pages load search and pictures whether or not the host adds a trailing slash", async () => {
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  await withPublishDirs(async (center, out) => {
+    await writeFile(join(center, "images", hash), ONE_PIXEL_PNG);
+    await writePublishableResetArticle(center, { includeImage: true, imageHash: hash });
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([
+      centerRow("reset-password", "/help/reset-password", "Account"),
+    ]));
+    await writeFile(join(center, "theme.json"), JSON.stringify({ logo: hash }));
+    for (const base of ["/", "/folio-help/"]) {
+      runPublishCenter(center, out, ["--base", base]);
+      const files = await publicFiles(out);
+      const sourcesOn = {};
+      for (const file of files.filter((name) => name.endsWith("index.html"))) {
+        const html = await readFile(join(out, file), "utf8");
+        const sources = [...html.matchAll(/<(?:script|img)\b[^>]*\ssrc="([^"]+)"/gu)].map((match) => match[1]);
+        sourcesOn[file] = sources.length;
+        const page = `${base}${file.slice(0, -"index.html".length)}`;
+        for (const address of new Set([page, page === "/" ? page : page.slice(0, -1)])) {
+          for (const source of sources) {
+            const { pathname } = new URL(source, `https://help.test${address}`);
+            assert.ok(pathname.startsWith(base) && files.includes(pathname.slice(base.length)),
+              `${address} loads ${pathname}, which is not a published file`);
+          }
+        }
+      }
+      // Each page has the search script and the logo. The article also has its picture.
+      assert.deepEqual(sourcesOn, {
+        "categories/account/index.html": 2, "help/reset-password/index.html": 3, "index.html": 2,
+      });
+      const { articles } = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
+      assert.match(articles[0].body, new RegExp(`src="${base}images/${hash}\\.png"`));
+    }
   });
 });
 
@@ -7352,7 +7388,7 @@ Cash records money when it moves.
   }
 });
 
-test("Publish copies locale, description, canonical, sitemap, and robots, and warns when the base repeats a path", async () => {
+test("Publish copies locale, description, canonical, sitemap, and robots, including when the base repeats a path", async () => {
   await withPublishDirs(async (center, out) => {
     await writeFile(join(center, "articles", "cash.json"), publishReviewJSON({
       id: "cash",
@@ -7392,7 +7428,6 @@ test("Publish copies locale, description, canonical, sitemap, and robots, and wa
     const category = await readFile(join(out, "categories/forecast/index.html"), "utf8");
     const sitemap = await readFile(join(out, "sitemap.xml"), "utf8");
     const robots = await readFile(join(out, "robots.txt"), "utf8");
-    assert.deepEqual(report.baseWarnings, []);
     assert.equal(report.published[0].href, "/docs/help/cash");
     assert.match(article, /<html lang="fr">/);
     assert.match(article, /<meta name="description" content="Cash records money when it moves\.">/);
@@ -7412,7 +7447,6 @@ test("Publish copies locale, description, canonical, sitemap, and robots, and wa
     const root = runPublishCenter(center, out, ["--base", "/"]);
     const rootPage = await readFile(join(out, "help/cash/index.html"), "utf8");
     const rootSitemap = await readFile(join(out, "sitemap.xml"), "utf8");
-    assert.deepEqual(root.baseWarnings, []);
     assert.equal(root.published[0].href, "/help/cash");
     assert.match(rootPage, /<link rel="canonical" href="\/help\/cash">/);
     assert.match(rootPage, /href="\/help\/save"/);
@@ -7420,12 +7454,12 @@ test("Publish copies locale, description, canonical, sitemap, and robots, and wa
     assert.doesNotMatch(rootSitemap, /\/help\/help\//);
 
     const repeated = runPublishCenter(center, out, ["--base", "/help/"]);
-    const kept = await readFile(join(out, "help/cash/index.html"), "utf8");
+    const kept = await readFile(join(out, "cash/index.html"), "utf8");
     const helpSitemap = await readFile(join(out, "sitemap.xml"), "utf8");
     const listed = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
     assert.equal(repeated.base, "/help/");
     assert.equal(repeated.published[0].href, "/help/cash");
-    assert.equal(repeated.published[0].file, "help/cash/index.html");
+    assert.equal(repeated.published[0].file, "cash/index.html");
     assert.equal(repeated.published[1].href, "/help/save");
     assert.deepEqual(repeated.linkWarnings, [{
       source: { id: "cash", path: "/help/cash", title: "Cash and accrual" },
@@ -7433,20 +7467,6 @@ test("Publish copies locale, description, canonical, sitemap, and robots, and wa
       destination: "/help/missing",
       reason: "target is missing from the published site",
     }]);
-    assert.deepEqual(repeated.baseWarnings, [
-      {
-        id: "cash",
-        path: "/help/cash",
-        href: "/help/cash",
-        reason: "article path already starts with the publish base",
-      },
-      {
-        id: "save",
-        path: "/help/save",
-        href: "/help/save",
-        reason: "article path already starts with the publish base",
-      },
-    ]);
     assert.match(kept, /href="\/help\/save"/);
     assert.match(kept, /href="\/help\/categories\/forecast"/);
     assert.match(kept, /<link rel="canonical" href="\/help\/cash">/);
@@ -7456,6 +7476,95 @@ test("Publish copies locale, description, canonical, sitemap, and robots, and wa
     assert.match(helpSitemap, /<loc>\/help\/categories\/forecast<\/loc>/);
     assert.doesNotMatch(helpSitemap, /\/help\/help\//);
     assert.deepEqual(listed.articles.map((item) => item.url), ["/help/cash", "/help/save"]);
+  });
+});
+
+const writeForecastHelp = async (center, paths) => {
+  for (const id of Object.keys(paths)) {
+    await writeFile(join(center, "articles", `${id}.json`), publishReviewJSON({
+      id, title: `About ${id}`, body: `This page explains ${id}.`, publishable: true,
+    }));
+  }
+  await writeFile(join(center, "catalog.json"), centerCatalogJSON(
+    Object.entries(paths).map(([id, path]) => centerRow(id, path, "Forecast")),
+  ));
+};
+
+test("Published pages are written where their links point for any base", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writeForecastHelp(center, { cash: "/help/cash", save: "/help/files/save", tax: "/tax" });
+    for (const base of ["/", "/docs/", "/help/", "/categories/"]) {
+      runPublishCenter(center, out, ["--base", base]);
+      const files = await publicFiles(out);
+      const pages = files.filter((file) => file.endsWith("index.html"));
+      const linked = new Set();
+      for (const page of pages) {
+        const html = await readFile(join(out, page), "utf8");
+        for (const [, href] of html.matchAll(/\shref="([^"]+)"/gu)) linked.add(href);
+      }
+      const sitemap = await readFile(join(out, "sitemap.xml"), "utf8");
+      for (const [, href] of sitemap.matchAll(/<loc>([^<]+)<\/loc>/gu)) linked.add(href);
+      const reached = new Set();
+      for (const href of linked) {
+        assert.ok(href.startsWith(base), `${href} is outside ${base}`);
+        const file = `${href.slice(base.length).replace(/\/?$/u, "/")}index.html`.replace(/^\//u, "");
+        assert.ok(pages.includes(file), `${href} points to ${file}, which was not published at ${base}`);
+        reached.add(file);
+      }
+      assert.deepEqual([...reached].sort(), [...pages].sort(), `every page is linked at ${base}`);
+      assert.match(await readFile(join(out, "robots.txt"), "utf8"), new RegExp(`Sitemap: ${base}sitemap\\.xml`));
+    }
+  });
+});
+
+test("Publish refuses two pages at one address and keeps the current site", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writeForecastHelp(center, { cash: "/help/cash", save: "/help/save" });
+    runPublishCenter(center, out, ["--base", "/help/"]);
+    const before = await listRelativeFiles(out);
+
+    await writeForecastHelp(center, { start: "/help", save: "/help/save" });
+    const home = await publishCenter({ center, out, base: "/help/" });
+    assert.deepEqual(home.blockers, [
+      { id: "start", path: "/help", reason: "address is the help center home page" },
+    ]);
+
+    await writeForecastHelp(center, { cash: "/help/cash", money: "/cash", save: "/help/save" });
+    const shared = await publishCenter({ center, out, base: "/help/" });
+    assert.deepEqual(shared.blockers, [
+      { id: "cash", path: "/help/cash", reason: "address is used by another article" },
+      { id: "money", path: "/cash", reason: "address is used by another article" },
+    ]);
+    assert.deepEqual(await listRelativeFiles(out), before);
+    assert.deepEqual((await publishCenter({ center, out, base: "/" })).blockers, []);
+
+    // A category moves aside for an article, as it does without a repeated base.
+    await writeForecastHelp(center, { cash: "/help/cash", own: "/help/categories/forecast" });
+    const category = await publishCenter({ center, out, base: "/help/" });
+    assert.deepEqual(category.blockers, []);
+    assert.match(await readFile(join(out, "categories/forecast/index.html"), "utf8"), /<h1>About own<\/h1>/);
+    assert.match(await readFile(join(out, "categories/forecast-2/index.html"), "utf8"), /<h1>Forecast<\/h1>/);
+  });
+});
+
+test("Moving a help center to the base its paths start with keeps approvals and can be rolled back", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writeForecastHelp(center, { cash: "/help/cash", save: "/help/save" });
+    for (const id of ["cash", "save"]) await approveCenterArticle({ center, id });
+    const policy = { center, out, requireApproval: true, blockOnWarnings: true };
+    assert.deepEqual((await publishCenter({ ...policy, base: "/" })).blockers, []);
+    const before = await publicFiles(out);
+    assert.ok(before.includes("help/cash/index.html"));
+
+    const moved = await publishCenter({ ...policy, base: "/help/" });
+    assert.deepEqual(moved.blockers, []);
+    assert.deepEqual(moved.changes.files.removed.toSorted(), ["help/cash/index.html", "help/save/index.html"]);
+    const after = await publicFiles(out);
+    assert.ok(after.includes("cash/index.html") && after.includes("save/index.html"));
+    assert.equal(after.some((file) => file.startsWith("help/")), false);
+
+    assert.equal(spawnRollback(out).status, 0);
+    assert.deepEqual(await publicFiles(out), before);
   });
 });
 

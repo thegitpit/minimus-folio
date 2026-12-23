@@ -98,11 +98,8 @@ const normalizeCatalogPath = (value) => {
   return CATALOG_PATH.test(path) ? path : "";
 };
 
-const fileForCatalogPath = (catalogPath) => {
-  const parts = catalogPath.split("/").filter(Boolean);
-  if (!parts.length || parts.some((part) => part === "." || part === "..")) return "";
-  return `${parts.join("/")}/index.html`;
-};
+// The file a host serves at an address when the site is mounted at its base.
+const fileForHref = (base, href) => [...href.slice(base.length).split("/").filter(Boolean), "index.html"].join("/");
 
 const categorySlug = (name) => String(name ?? "")
   .trim()
@@ -110,10 +107,11 @@ const categorySlug = (name) => String(name ?? "")
   .replace(/[^a-z0-9]+/gu, "-")
   .replace(/^-+|-+$/gu, "");
 
-const siteRelative = (fromFile, toFile) => {
-  const relative = posix.relative(posix.dirname(fromFile), toFile);
-  return relative || posix.basename(toFile);
-};
+// Some hosts add a slash to the end of a page address and some do not, so an address
+// relative to the page would point to a different place on each.
+const siteFileHref = (base, file) => `${base}${file}`;
+
+const categoryHref = (base, slug) => siteFileHref(base, `categories/${slug}`);
 
 const insideDirectory = (parent, child) => {
   const boundary = parent.endsWith(sep) ? parent : `${parent}${sep}`;
@@ -577,11 +575,19 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
   return { skipped, accepted, addressable };
 };
 
-const assignCategoryPaths = (accepted) => {
+const addressCollisions = (articles) => {
+  const byFile = Map.groupBy(articles, (article) => article.file);
+  return articles.flatMap(({ id, path, file }) => {
+    if (file === "index.html") return [{ id, path, reason: "address is the help center home page" }];
+    return byFile.get(file).length > 1 ? [{ id, path, reason: "address is used by another article" }] : [];
+  });
+};
+
+const assignCategoryPaths = (articles) => {
   const slugFor = new Map();
   const used = new Set();
-  const articleFiles = new Set(accepted.map((article) => fileForCatalogPath(article.path)).filter(Boolean));
-  for (const article of accepted) {
+  const articleFiles = new Set(articles.map((article) => article.file));
+  for (const article of articles) {
     if (!article.category || slugFor.has(article.category)) continue;
     const slug = categorySlug(article.category);
     if (!slug) continue;
@@ -845,11 +851,11 @@ const themeFont = (font) => (
 
 const renderPage = ({
   title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, crumbs = [],
-  pageFile = "index.html", theme = DEFAULT_THEME, logoFile = "",
+  theme = DEFAULT_THEME, logoSrc = "",
   lang = "en", description = "", canonical = "",
 }) => {
-  const logo = logoFile
-    ? `<img class="site-logo" src="${escapeHTML(siteRelative(pageFile, logoFile))}" alt="">`
+  const logo = logoSrc
+    ? `<img class="site-logo" src="${escapeHTML(logoSrc)}" alt="">`
     : "";
   const layout = themeLayout(theme.layout);
   const descriptionTag = description ? `<meta name="description" content="${escapeHTML(description)}">\n` : "";
@@ -1260,14 +1266,16 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
     return /[A-Za-z0-9._~-]/u.test(char) ? char : encoded;
   });
   const sitePath = (value) => value.replace(/\/index\.html$/u, "").replace(/\/+$/u, "") || "/";
+  const addressOf = (href) => sitePath(normalizePath(new URL(href, origin).pathname));
   const mount = normalizePath(new URL(base, origin).pathname);
-  const pages = new Map([["/", new Set()]]);
-  for (const slug of slugFor.values()) pages.set(`/categories/${slug}`, new Set());
-  for (const { article, anchors } of articleReferences) pages.set(article.path, anchors);
-  const assets = new Set(["/search-index.js", ...Array.from(imageFiles.values(), (image) => `/${image.file}`)]);
+  const pages = new Map([[addressOf(base), new Set()]]);
+  for (const slug of slugFor.values()) pages.set(addressOf(categoryHref(base, slug)), new Set());
+  for (const { article, anchors } of articleReferences) pages.set(addressOf(article.href), anchors);
+  const assets = new Set(["search-index.js", ...Array.from(imageFiles.values(), (image) => image.file)]
+    .map((file) => addressOf(siteFileHref(base, file))));
   const unpublished = new Set(skipped.filter((row) => (
     row.reason === "not publishable" || row.reason === "support confidence is not validated"
-  )).map((row) => row.path));
+  )).map((row) => addressOf(joinBase(base, row.path))));
   const warnings = [];
   for (const { article, links } of articleReferences) {
     const sourceURL = new URL(`${article.href}/`, origin);
@@ -1276,17 +1284,13 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
       const url = URL.parse(href, sourceURL);
       if (url?.origin !== origin) continue;
       const pathname = normalizePath(url.pathname);
-      const direct = sitePath(pathname);
-      // A path that already starts with the base is published as itself, so it matches the catalog path.
-      const knownDirect = pages.has(direct) || unpublished.has(direct);
-      if (pathname !== mount.slice(0, -1) && !pathname.startsWith(mount) && !knownDirect) continue;
-      const file = `/${pathname.slice(mount.length)}`;
-      if (!knownDirect && assets.has(file)) continue;
-      const path = knownDirect ? direct : sitePath(file);
-      const anchors = pages.get(path);
+      if (pathname !== mount.slice(0, -1) && !pathname.startsWith(mount)) continue;
+      const address = sitePath(pathname);
+      if (assets.has(address)) continue;
+      const anchors = pages.get(address);
       let reason;
       if (!anchors) {
-        reason = unpublished.has(path) ? "target is not publishable" : "target is missing from the published site";
+        reason = unpublished.has(address) ? "target is not publishable" : "target is missing from the published site";
       } else {
         let fragment = url.hash.slice(1).split(":~:", 1)[0];
         try { fragment = decodeURIComponent(fragment); } catch { /* Keep the literal identifier. */ }
@@ -1371,28 +1375,27 @@ const renderPublicSite = ({
   const homeHref = base;
   const lang = locale || "en";
   const categoryLinks = [...slugFor.entries()].map(([name, slug]) => (
-    `<a href="${escapeHTML(joinBase(base, `/categories/${slug}`))}">${escapeHTML(name)}</a>`
+    `<a href="${escapeHTML(categoryHref(base, slug))}">${escapeHTML(name)}</a>`
   )).join("");
   const homeCrumb = { title: "Home", href: homeHref };
   const descriptionFor = (name) => {
     const description = categoryDescriptions.get(name);
     return description ? `<p>${escapeHTML(description)}</p>` : "";
   };
-  const imageSrcFor = (fromFile) => (hash) => {
-    const image = imageFiles.get(hash);
-    return image ? siteRelative(fromFile, image.file) : "";
-  };
+  const searchSrc = siteFileHref(base, "search-index.js");
+  const logoSrc = logoFile ? siteFileHref(base, logoFile) : "";
   for (const article of published) {
     const updated = article.updated
       ? `<p>Updated <time datetime="${escapeHTML(article.updated)}">${escapeHTML(article.updated.slice(0, 10))}</time></p>`
       : "";
     const images = [];
-    const resolveImage = imageSrcFor(article.file);
     const context = {
       base,
       imageSrc: (hash) => {
-        const src = resolveImage(hash);
-        if (src) images.push(src);
+        const image = imageFiles.get(hash);
+        if (!image) return "";
+        const src = siteFileHref(base, image.file);
+        images.push(src);
         return src;
       },
       anchors: new Set(),
@@ -1425,15 +1428,14 @@ ${body}`;
       title: `${article.title} · ${siteTitle}`,
       siteTitle,
       main,
-      searchSrc: siteRelative(article.file, "search-index.js"),
+      searchSrc,
       homeHref,
       categoryLinks,
       helpHref,
       crumbs: [homeCrumb, ...(article.categoryHref ? [{ title: article.category, href: article.categoryHref }] : []),
         { title: article.title }],
-      pageFile: article.file,
       theme,
-      logoFile,
+      logoSrc,
       lang,
       description: articleLead(article.document),
       canonical: article.href,
@@ -1449,17 +1451,16 @@ ${body}`;
       title: `${name} · ${siteTitle}`,
       siteTitle,
       main: `<h1>${escapeHTML(name)}</h1>\n${descriptionFor(name)}<ul>${links}</ul>`,
-      searchSrc: siteRelative(file, "search-index.js"),
+      searchSrc,
       homeHref,
       categoryLinks,
       helpHref,
       crumbs: [homeCrumb, { title: name }],
-      pageFile: file,
       theme,
-      logoFile,
+      logoSrc,
       lang,
       description: clipDescription(categoryDescriptions.get(name) || ""),
-      canonical: joinBase(base, `/categories/${slug}`),
+      canonical: categoryHref(base, slug),
     }));
   }
   const grouped = [...slugFor].map(([name, slug]) => {
@@ -1467,7 +1468,7 @@ ${body}`;
       .filter((article) => article.category === name)
       .map((article) => `<li><a href="${escapeHTML(article.href)}">${escapeHTML(article.title)}</a></li>`)
       .join("");
-    const href = joinBase(base, `/categories/${slug}`);
+    const href = categoryHref(base, slug);
     return `<section><h2><a href="${escapeHTML(href)}">${escapeHTML(name)}</a></h2>${descriptionFor(name)}<ul>${links}</ul></section>`;
   }).join("\n");
   const loose = published
@@ -1478,13 +1479,12 @@ ${body}`;
     title: siteTitle,
     siteTitle,
     main: `<h1>${escapeHTML(siteTitle)}</h1>\n${grouped}${loose ? `<ul>${loose}</ul>` : ""}`,
-    searchSrc: siteRelative("index.html", "search-index.js"),
+    searchSrc,
     homeHref,
     categoryLinks,
     helpHref,
-    pageFile: "index.html",
     theme,
-    logoFile,
+    logoSrc,
     lang,
     description,
     canonical: homeHref,
@@ -1492,12 +1492,12 @@ ${body}`;
   add("search-index.js", renderSearchScript(published));
   const sitemapLocs = [
     homeHref,
-    ...[...slugFor.values()].map((slug) => joinBase(base, `/categories/${slug}`)),
+    ...[...slugFor.values()].map((slug) => categoryHref(base, slug)),
     ...published.map((article) => article.href),
   ];
   const sitemapBody = sitemapLocs.map((loc) => `  <url><loc>${escapeHTML(loc)}</loc></url>`).join("\n");
   add("sitemap.xml", `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapBody}\n</urlset>\n`);
-  add("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${joinBase(base, "/sitemap.xml")}\n`);
+  add("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${siteFileHref(base, "sitemap.xml")}\n`);
   add("articles.json", `${JSON.stringify({
     format: "minimus-folio-public-articles.v1",
     articles: publicArticles,
@@ -1541,16 +1541,17 @@ export const publishCenter = async ({
   const { articles, title: siteTitle, categoryDescriptions, helpUrl, locale, description } = await readCenterCatalog(centerRoot);
   const theme = await readTheme(centerRoot);
   const { skipped, accepted, addressable } = await classifyRows(centerRoot, articles);
-  const slugFor = assignCategoryPaths(accepted);
-  const published = accepted.map((article) => {
-    const slug = slugFor.get(article.category) || "";
-    return {
-      ...article,
-      href: joinBase(normalizedBase, article.path),
-      file: fileForCatalogPath(article.path),
-      categoryHref: slug ? joinBase(normalizedBase, `/categories/${slug}`) : "",
-      categoryFile: slug ? `categories/${slug}/index.html` : "",
-    };
+  const placed = accepted.map((article) => {
+    const href = joinBase(normalizedBase, article.path);
+    return { ...article, href, file: fileForHref(normalizedBase, href) };
+  });
+  const collisions = addressCollisions(placed);
+  const colliding = new Set(collisions.map(({ id }) => id));
+  const addressed = placed.filter(({ id }) => !colliding.has(id));
+  const slugFor = assignCategoryPaths(addressed);
+  const published = addressed.map((article) => {
+    const slug = slugFor.get(article.category);
+    return { ...article, categoryHref: slug ? categoryHref(normalizedBase, slug) : "" };
   });
   const { files: imageFiles, omittedImages } = await copyImages(centerRoot, published);
   let logoFile = "";
@@ -1574,12 +1575,7 @@ export const publishCenter = async ({
     ...checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped }),
     ...articleReferences.flatMap((item) => item.unresolvedRelated),
   ];
-  const baseWarnings = published
-    .filter((article) => repeatedBase(normalizedBase, article.path))
-    .map(({ id, path, href }) => ({
-      id, path, href, reason: "article path already starts with the publish base",
-    }));
-  const blockers = [];
+  const blockers = [...collisions];
   const manifestArticles = published.map((article) => {
     const { id, path, approvedRevision } = article;
     const revision = publicationRevision(article);
@@ -1593,9 +1589,6 @@ export const publishCenter = async ({
   });
   if (blockOnWarnings && (omittedImages.length || linkWarnings.length)) {
     blockers.push({ reason: "publish policy blocks link or image warnings" });
-  }
-  if (blockOnWarnings && baseWarnings.length) {
-    blockers.push({ reason: "publish base repeats an article path" });
   }
   if (requireApproval) {
     blockers.push(...skipped.filter(({ reason }) => reason !== "not publishable" && reason !== "the search page has no answer yet"));
@@ -1611,7 +1604,6 @@ export const publishCenter = async ({
     skipped,
     omittedImages,
     linkWarnings,
-    baseWarnings,
     blockers,
     theme: {
       source: theme.source,
@@ -1647,7 +1639,7 @@ export const publishCenter = async ({
     if (verifyStaged) {
       const pages = [
         { href: normalizedBase, title: siteTitle },
-        ...Array.from(slugFor, ([title, slug]) => ({ href: joinBase(normalizedBase, `/categories/${slug}`), title })),
+        ...Array.from(slugFor, ([title, slug]) => ({ href: categoryHref(normalizedBase, slug), title })),
         ...articleReferences.map(({ article, anchors, images }) => ({
           href: article.href,
           title: article.title,

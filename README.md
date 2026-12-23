@@ -141,7 +141,7 @@ node scripts/publish-center.mjs --center center --out help-site --check
 
 `changes` lists added, updated, and removed articles and files. An output built before article summaries were added reports a `files-only` baseline until the next publish. `blockers` lists conditions that prevent installing the plan. A check returns the report for inspection. A blocked publish prints the report and exits with status 1.
 
-Approve the saved center article, or supply `--revision <revision-id>` to require the exact revision you reviewed.
+Approve the saved center article, or supply `--revision <revision-id>` to require the exact revision you reviewed. The first 12 characters of the ID are enough.
 
 ```sh
 node scripts/publish-center.mjs --center center --approve inbox-getting-started
@@ -198,13 +198,28 @@ Stage the inbox and open the review queue.
 
 ```sh
 node scripts/folio-local.mjs intake folio-local.json
-node scripts/folio-local.mjs review folio-local.json
-node scripts/folio-local.mjs review folio-local.json inbox-getting-started
+node scripts/folio-local.mjs review folio-local.json --short
+node scripts/folio-local.mjs review folio-local.json inbox-getting-started --short
 ```
 
-The read-only queue lists drafts, missing or stale approvals, inbox conflicts, and publish blockers. Select an article by ID to see its diff, its complete proposed revision, and the revision ID in `selected.revision`. Folio stores the approved article snapshot in the center's `.folio-approved/` directory. For older approvals without a snapshot, the queue shows the current article and reports that the earlier diff is unavailable.
+`--short` prints plain text to read before you approve. For an article that was approved before, it lists only what changed. A new article is named in the list, and opening it by ID shows all of its text.
 
-Pass the revision ID you reviewed, then run the workflow. If the article changed in the meantime, reopen its diff to review the new revision.
+```text
+Getting started
+inbox-getting-started
+Changed since it was approved.
+
+- A share link stops working after 6 hours.
++ A share link stops working after 4 hours.
+
+Approve: node scripts/folio-local.mjs approve folio-local.json inbox-getting-started --revision 7e890bdf43e3
+```
+
+A line that starts with `-` leaves the article and a line that starts with `+` is new. `~` marks text that stays the same while its layout or settings change. The short review covers everything the approval covers: title, address, category, related articles, pictures, tables, code, link destinations, and block settings. The approval command appears under the text it approves.
+
+Leave out `--short` for the full JSON report. The read-only queue lists drafts, missing or stale approvals, inbox conflicts, and publish blockers. Select an article by ID to see its diff, its complete proposed revision, and the revision ID in `selected.revision`. Folio stores the approved article snapshot in the center's `.folio-approved/` directory. For older approvals without a snapshot, the queue shows the current article and reports that the earlier diff is unavailable.
+
+Pass the revision ID you reviewed, or at least its first 12 characters, then run the workflow. If the article changed in the meantime, Folio refuses the approval. Review the new revision first.
 
 ```sh
 node scripts/folio-local.mjs approve folio-local.json inbox-getting-started --revision "REVISION_ID_FROM_DIFF"

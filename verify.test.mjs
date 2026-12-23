@@ -764,7 +764,7 @@ test("Fresh browser walkthrough and exported files", async (t) => {
     marker,
     "What changed",
     "Article Health",
-    "Make a change in the opening",
+    guides[0].lead.slice(0, 24),
     "Comments and decisions",
     commentText,
     decisionText,
@@ -922,6 +922,7 @@ test("Fresh browser walkthrough and exported files", async (t) => {
     ["create-from-template", "template"],
   ]) {
     await action("articles");
+    await click("[data-more-starters] > summary");
     if (choice === "create-from-template") await click('[data-document-id="new"]');
     else await action(choice);
     await expect(p).toHaveURL(origin + "/?draft=" + path);
@@ -1094,7 +1095,7 @@ test("Review file badges, section kinds, and article goal summaries", async () =
     savedAt, title: "Fix a problem", startKind: "template", documentId: "existing",
     previewState: "never_built", reviewState: "draft", document: { type: "doc", content: [] },
   }), null);
-  assert.match(guides[0].sections[0][1], /Use template for a how-to outline/);
+  assert.ok(guides[0].sections.some(([, text]) => text.includes("Use template for a how-to outline")));
   const picker = await readFile("index.html", "utf8");
   assert.match(picker, /How-to article/);
   assert.match(picker, /Use template/);
@@ -1252,7 +1253,7 @@ test("Editorial standards, compare display, article goals, and review file", asy
   const reviewHtml = await readFile(reviewPath, "utf8");
   const comparedSection = reviewHtml.slice(reviewHtml.indexOf('id="comparison"'), reviewHtml.indexOf('id="section-kinds"'));
   assert.match(comparedSection, /Compared/);
-  assert.match(comparedSection, /Make a change in the opening/);
+  assert.ok(comparedSection.includes(guides[0].lead.slice(0, 24)));
   assert.doesNotMatch(comparedSection, /Start typing in Writer/);
   assert.match(coverageRow(reviewHtml, "media-proof"), /Did not run/);
   assert.match(coverageRow(reviewHtml, "media-proof"), /no image/);
@@ -4129,6 +4130,7 @@ test("A reference article keeps task checks quiet, and a How-to opens its empty 
   page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
   await page.goto(origin);
   await page.locator('[data-action="articles"]:visible').click();
+  await page.locator("[data-more-starters] > summary").click();
   await page.locator("article.entry-card", { has: page.getByRole("heading", { name: "Lay out the details", exact: true }) }).getByRole("button").click();
   await expect(page.locator("[data-writer-title]")).toHaveText("Lay out the details");
   await page.locator('[data-surface="review"]').click();

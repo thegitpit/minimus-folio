@@ -35,17 +35,17 @@ Open a sample guide, draft with reusable sections, and preview the page. Export 
 
 3. Open [Minimus Folio](http://127.0.0.1:4173/) and keep the terminal running. Pass `--port <number>` (for example, `node serve.mjs --port 8080`) if port `4173` is already in use.
 
-The portable demo runs offline with Node.js 24+. The walkthrough is tested in Chromium. You can also [build the demo from source](#build-from-source).
+The portable demo runs offline with Node.js 24+. The four-step path is tested in Chromium, Firefox, and WebKit. You can also [build the demo from source](#build-from-source).
 
 ## Try it with a sample draft
 
-The editor opens **Create and save your first draft**. A new draft asks once who is starting it and saves that as a decision note titled **Started by**. Change the opening paragraph, wait for **Saved in this browser**, and reload to see it persist. Open **Preview** to read the draft. In **Review**, **Revision compare** stays empty until you change the draft or save a checkpoint. The starter guide also shows labeled sample comparison data, with its own origin rather than the time you opened the page. Download a review file after Article Health is clear.
+The editor opens **Create and save your first draft**. A new draft asks once who is starting it and saves that as a decision note titled **Started by**. The steps at the top take about two minutes: correct the first sentence, see what changed, preview the article, and open a finished help center. Close them at any time. Wait for **Saved in this browser** and reload to see your edit persist. In **Review**, **Revision compare** stays empty until you change the draft or save a checkpoint. The starter guide also shows labeled sample comparison data, with its own origin rather than the time you opened the page. Download a review file after Article Health is clear.
 
 ![Revision compare in Edits in place shows the original and edited opening paragraph](docs/revision-compare.png)
 
 **Choose an article** opens **My drafts** first. **New blank draft**, **New support draft**, and **Duplicate current** keep extra copies in this browser. A support draft starts with Issue, Environment, Resolution, and Cause. It can be marked publishable only when its confidence is Validated. **Lay out the details** starts a reference article. Article Health asks for a heading with facts under it, and it does not apply the task-article checks. An OpenAPI file in the inbox becomes reference drafts. The library keeps the 50 newest and names any older draft it removes. The open draft stays. **Import draft (.json, .md)** reads Minimus Folio JSON, Tiptap JSON, Markdown (`.md` or `.markdown`), or Storyblok JSON. Files larger than 2 MB are refused. A Minimus Folio JSON file can replace the starter or My drafts entry it was saved from, after you confirm. Comments and decision notes in that JSON come back with the draft. Markdown, Storyblok JSON, Tiptap JSON, and any other file open as a new draft in My drafts.
 
-**Templates and starters** keeps a separate draft for each of these:
+**Templates and starters** keeps a separate draft for each of these. Some are under **More starting points**:
 
 - The guide you are reading, **Create and save your first draft**
 - **How-to article**, plus five article goals: **Fix a problem**, **Explain an idea**, **Lay out the details**, **Get someone started**, and **Announce a change**
@@ -403,7 +403,7 @@ corepack pnpm verify
 corepack pnpm verify:preview
 ```
 
-The preview check verifies the static package, including publishing and rollback from a symlinked extraction path. The full check also follows guide links, inspects review downloads, checks that the walkthrough makes zero external requests, and exercises editing, publishing, searching, approval, and rollback. Set `DEMO_ROOT` to the extracted demo directory when running `node --test verify.test.mjs` to check that copy.
+The preview check verifies the static package, including publishing and rollback from a symlinked extraction path. The full check also follows guide links, inspects review downloads, checks that the walkthrough makes zero external requests, and exercises editing, publishing, searching, approval, and rollback. Set `DEMO_ROOT` to the extracted demo directory when running `node --test verify.test.mjs demo-path.test.mjs` to check that copy.
 
 From a clean Git commit, run `corepack pnpm package:demo` to create the archive, provenance, and checksums in `.artifacts/demo-package/`. Extract the archive in that directory and verify the checksums (`shasum -a 256 -c SHA256SUMS` on macOS, or `sha256sum -c SHA256SUMS` on Linux).
 
@@ -422,7 +422,7 @@ From a clean Git commit, run `corepack pnpm package:demo` to create the archive,
 - `scripts/publish-center.mjs` — Plans publication, approves article revisions, and installs or rolls back verified public builds.
 - `scripts/folio-local.mjs`, `scripts/watch-local.mjs`, `scripts/verify-staged-site.mjs` — Markdown intake, review queue, local watcher, and Chromium verification.
 - `scripts/generate-release-notes.mjs`, `scripts/app-workflow.mjs`, `scripts/search-gaps.mjs`, `scripts/issue-export.mjs`, `scripts/desk-export.mjs`, `scripts/pattern-reference.mjs` — Generators for release-note drafts, the app workflow check, the search-gap check, a saved issue export, a Zendesk article file, and the section pattern reference.
-- `build.mjs`, `demo/`, `scripts/package-demo.mjs`, `verify.test.mjs` — Offline bundling, local demo server, sample center, allowlist checks, archive packaging, and end-to-end Playwright verification. `build.mjs` bundles `app.js`, so imported modules ship with that file. `publish-center.mjs` is copied beside the demo and is not part of that bundle. Static files copied into `dist-demo/` still have to match `demo/package-allowlist.json`.
+- `build.mjs`, `demo/`, `scripts/package-demo.mjs`, `verify.test.mjs`, `demo-path.test.mjs` — Offline bundling, local demo server, sample center, allowlist checks, archive packaging, and end-to-end Playwright verification. `build.mjs` bundles `app.js`, so imported modules ship with that file. `publish-center.mjs` is copied beside the demo and is not part of that bundle. Static files copied into `dist-demo/` still have to match `demo/package-allowlist.json`.
 
 ## Contributing
 

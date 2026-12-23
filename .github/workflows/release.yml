@@ -37,8 +37,8 @@ jobs:
       - name: Install dependencies
         run: corepack pnpm install --frozen-lockfile
 
-      - name: Install Playwright Chromium
-        run: corepack pnpm exec playwright install --with-deps chromium
+      - name: Install Playwright browsers
+        run: corepack pnpm exec playwright install --with-deps chromium firefox webkit
 
       - name: Package portable demo and verify checksums
         run: |
@@ -61,7 +61,7 @@ jobs:
       - name: Run full verification against the extracted release
         run: |
           archive_root="$(node -p 'require("./.artifacts/demo-package/PROVENANCE.json").archive.replace(/\.tar\.gz$/, "")')"
-          DEMO_ROOT="/tmp/verify-release/$archive_root" node --test verify.test.mjs
+          DEMO_ROOT="/tmp/verify-release/$archive_root" node --test verify.test.mjs demo-path.test.mjs
 
       - name: Extract release notes from CHANGELOG.md
         run: |

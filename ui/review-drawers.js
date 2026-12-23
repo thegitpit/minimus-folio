@@ -646,20 +646,6 @@ export const createReviewDrawers = ({
     status.setAttribute("aria-live", "polite");
     content.push(status);
 
-    if (currentDocumentId === "existing") {
-      const sample = el("section", undefined, "revision-sample");
-      sample.dataset.revisionSample = "";
-      const sampleLead = getWriterEditor()?.state.doc.firstChild?.textContent?.replace(/\s+/gu, " ").trim() || "";
-      sample.append(
-        el("h3", "Sample comparison data"),
-        el("p", "This sample shows how a change is displayed. It is not an edit you made, and it is not stamped with the time you opened this page."),
-        el("p", `Sample origin: ${SAMPLE_COMPARISON_ORIGIN}`, "revision-sample__origin"),
-        el("p", `Earlier sample: ${SAMPLE_COMPARISON_TEXT}`),
-        el("p", sampleLead ? `Current opening: ${sampleLead}` : "Current opening: the draft has no opening paragraph."),
-      );
-      content.push(sample);
-    }
-
     const view = readRevisionCompareView();
     const viewControl = el("label", undefined, "revision-compare__view");
     const viewSelect = document.createElement("select");
@@ -729,6 +715,21 @@ export const createReviewDrawers = ({
         section.append(el("h3", `${category.label} (${category.count})`), list);
         content.push(section);
       });
+    }
+
+    // The sample follows the real changes, so it does not push them out of view.
+    if (currentDocumentId === "existing") {
+      const sample = el("section", undefined, "revision-sample");
+      sample.dataset.revisionSample = "";
+      const sampleLead = getWriterEditor()?.state.doc.firstChild?.textContent?.replace(/\s+/gu, " ").trim() || "";
+      sample.append(
+        el("h3", "Sample comparison data"),
+        el("p", "This sample shows how a change is displayed. It is not an edit you made, and it is not stamped with the time you opened this page."),
+        el("p", `Sample origin: ${SAMPLE_COMPARISON_ORIGIN}`, "revision-sample__origin"),
+        el("p", `Earlier sample: ${SAMPLE_COMPARISON_TEXT}`),
+        el("p", sampleLead ? `Current opening: ${sampleLead}` : "Current opening: the draft has no opening paragraph."),
+      );
+      content.push(sample);
     }
 
     if (getWriterEditor()) {

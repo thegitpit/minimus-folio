@@ -17,6 +17,7 @@ const mimeTypes = Object.freeze({
   ".txt": "text/plain; charset=utf-8",
   ".webp": "image/webp",
   ".woff2": "font/woff2",
+  ".xml": "application/xml; charset=utf-8",
 });
 
 export const safePackagePath = (requestTarget, packageRoot = root) => {
@@ -49,10 +50,11 @@ export const createDemoServer = ({ packageRoot = root } = {}) => createServer(as
     return;
   }
   try {
-    const details = await stat(path);
-    if (!details.isFile()) throw new Error("not_file");
-    const body = await readFile(path);
-    response.writeHead(200, { ...headers, "Content-Type": mimeTypes[extname(path).toLowerCase()] || "application/octet-stream" });
+    // Published help center links name a folder, so serve the page inside it.
+    const file = (await stat(path)).isDirectory() ? resolve(path, "index.html") : path;
+    if (!(await stat(file)).isFile()) throw new Error("not_file");
+    const body = await readFile(file);
+    response.writeHead(200, { ...headers, "Content-Type": mimeTypes[extname(file).toLowerCase()] || "application/octet-stream" });
     response.end(request.method === "HEAD" ? undefined : body);
   } catch {
     response.writeHead(404, headers);

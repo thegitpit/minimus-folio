@@ -15,7 +15,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -44,6 +48,8 @@ jobs:
             await cp("dist-demo", "dist-pages", { recursive: true });
             await rm("dist-pages/serve.mjs", { force: true });
             await rm("dist-pages/routes.mjs", { force: true });
+            // Published again below with the public base path.
+            await rm("dist-pages/help", { recursive: true, force: true });
             await copyFile("docs/social-preview.png", "dist-pages/social-preview.png");
             await writeFile("dist-pages/.nojekyll", "");
             await copyFile("dist-pages/index.html", "dist-pages/404.html");

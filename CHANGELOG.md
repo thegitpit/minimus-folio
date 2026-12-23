@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The demo opens with a four-step path: fix a mistake in the starter guide, see what changed, preview the article, and open a finished help center. The steps can be closed or started over.
+- The starter guide is shorter, and **Choose an article** shows three starters with the rest under **More starting points**.
+- Revision compare lists your changes before the labeled sample.
+- The portable demo includes the published sample help center at `/help/`.
+- The live demo deploys only after the full verification suite passes.
 - The app interface uses local Archivo 500 and 700, with Atkinson Hyperlegible Next as the fallback. The portable demo ships those font files and the Archivo license.
 - `capture-screenshot.mjs` opens every page with the same settings: en-US, UTC, light colors, reduced motion, 1440×960 at scale 1, no caret, and animations stopped. It compares each capture with the slot's current picture. When no pixel moved by more than 32 in any color channel, the slot keeps its old image and the approval stays current. The report says `new`, `changed`, or `unchanged` and counts the changed pixels. The first run after this change can report every slot as changed once.
 - Each capture records a `checked` date on the slot. The date is not part of the approved revision. Review lists an approved article whose picture has not been checked for more than a year. Not relevant hides that row until the picture is captured again.

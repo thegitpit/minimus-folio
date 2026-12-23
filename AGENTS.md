@@ -12,7 +12,7 @@ Brand source of truth: `thegitpit/minimus-brand`. Follow that repository for nam
 - **Copy & disclosure:** Keep user-facing copy plain, factual, and free of hype or unapproved AI-marketing wording.
 
 ## Verification (Definition of Done)
-- Run `npm run verify` (`node build.mjs && node --test verify.test.mjs`) before declaring any change complete.
+- Run `npm run verify` (`node build.mjs && node --test verify.test.mjs demo-path.test.mjs`) before declaring any change complete.
 - For static/preview changes, also run `npm run verify:preview`.
 
 ## Research, audits & evaluation runs

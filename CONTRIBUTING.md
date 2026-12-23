@@ -25,10 +25,10 @@ Open http://127.0.0.1:4173/ (or pass `--port <number>`).
 
 ## Verification
 
-Before opening a pull request, run the verification suite (requires Chromium, `tar`, and a POSIX `unzip` binary):
+Before opening a pull request, run the verification suite (requires Playwright browsers, `tar`, and a POSIX `unzip` binary):
 
 ```sh
-corepack pnpm exec playwright install chromium
+corepack pnpm exec playwright install chromium firefox webkit
 corepack pnpm verify
 ```
 
@@ -43,6 +43,7 @@ corepack pnpm verify:preview
 - MIT license, `NOTICES.txt`, and Archivo and Atkinson Hyperlegible Next OFL license synchronization
 - Zero banned network APIs (`fetch`, `XMLHttpRequest`, `WebSocket`, `sendBeacon`) and strict host allowlist in the built `app.js`
 - End-to-end Chromium walkthrough with zero console/page errors and zero external network requests
+- The four-step demo path in Chromium, Firefox, and WebKit at desktop and phone sizes. A browser that is not installed is skipped locally and required in CI
 - Exported HTML review file, review JSON, checks JSON, and ZIP contents
 
 ## Key conventions

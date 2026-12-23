@@ -12,7 +12,8 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The Ubuntu package mirror is sometimes slow enough that the browser step needs about 30 minutes.
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -32,4 +33,5 @@ jobs:
         run: corepack pnpm exec playwright install --with-deps chromium firefox webkit
 
       - name: Run full verification suite
+        timeout-minutes: 10
         run: corepack pnpm verify

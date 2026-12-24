@@ -1,0 +1,166 @@
+[
+  {
+    "t": "2026-12-24T20:59:59.724Z",
+    "step": "D-1-twotab",
+    "aBeforeHasBaseline": true,
+    "bBeforeHasBaseline": true,
+    "bStillBaselineAfterA": true,
+    "toastB": "Reopened \"Pier 4 lantern two-tab\". The guide is under Choose an article.",
+    "aStillHasAAfterB": true,
+    "aReloadHasB": true,
+    "aReloadHasA": false,
+    "saveA": "Saved in this browser"
+  },
+  {
+    "t": "2026-12-24T21:00:03.286Z",
+    "step": "W-1-blank-article",
+    "titleAfterReload": "Northwind Desk spare key pickup",
+    "bodyKept": true,
+    "listedInChoose": false,
+    "blankCard": "START FROM SCRATCH\nBlank article\nSaved in this browser\nEmpty document\nStart writing",
+    "emptyDocumentStill": true
+  },
+  {
+    "t": "2026-12-24T21:00:05.766Z",
+    "step": "center-open",
+    "listedPublish": true,
+    "snippet": "Choose an article\n×\n\nBrowser-local\nDrafts stay on this device\n\nMy drafts\nNew blank draft\nNew support draft\nDuplicate current\n\nCreate a new draft, duplicate your current article, or import a .json / .md file to keep multiple drafts in this browser.\n\nHelp center\nSave a draft in Minimus FolioPublish a help center from Minimus FolioCheck and approve a help center updateRoll back a help center publishRun the local publishing workflowReview a draft before sharingShare a draft between two people\nTemplates and starters\nUPDATE EXISTING\nCreate and save your first draft\nLocal guide\nUpdate this article\nUSE A TEMPLATE\nHow-to article\n4 sections\nUse template\nARTICLE GOAL\nFix a problem\n4 sections\nUse this goal\nMore starting points\nMore Minimus Folio guides\nGUIDE\nUse reusable sections and Preview\nLocal gui"
+  },
+  {
+    "t": "2026-12-24T21:00:48.306Z",
+    "step": "P-1-center-health",
+    "reviewHasProtected": false,
+    "downloadDisabled": null,
+    "downloadText": "",
+    "publishableVisible": true,
+    "reviewSnippet": "\n      \n        \n          \n            Review status\n          \n          ×\n        \n        Saved in this browserLast saved: Dec 24, 2026, 9:00:05 PM\n        \n          Center folder\n          Publishable articles whose approval is missing or stale, or whose picture has not been checked in a year. Not relevant hides a row until the source changes. Publish keeps the previous page.\n          Save a draft in Minimus FolioNot approvedNot relevantPublish a help center from Minimus FolioNot approvedNot relevantCheck and approve a help center updateNot approvedNot relevantRoll back a help center publishNot approvedNot relevantRun the local publishing workflowNot approvedNot relevant\n        \n        \n          Check this draft\n          Inspect this draft in the Writer; nothing is uploaded.\n          \n            \n              Article healthBlockers, warnings, and suggestions\n              1 blocker · 3 suggestions\n            \n            \n              Revision compareSince your checkpoint\n              ⇄\n            \n          \n        \n        \n          Notes and decisions\n          Comments and decision notes stay on this draft. The review file includes them. Markdown does not.\n          \n            \n              Comments & suggestionsReview open editorial feedback\n              0 open comments\n            \n            \n              Activity & decisionsKeep the why with this draft\n              0 activity entries\n            \n          \n        \n        \n          Take i"
+  },
+  {
+    "t": "2026-12-24T21:00:49.424Z",
+    "step": "demo-start",
+    "banner": "Step 1 of 4 · Fix the mistake. The first sentence says drafts save when you close the page. They save as you type. Correct it.\n\nShow me the mistake\n×"
+  },
+  {
+    "t": "2026-12-24T21:00:50.269Z",
+    "step": "demo-next",
+    "i": 0,
+    "label": "Show me the mistake"
+  },
+  {
+    "t": "2026-12-24T21:00:50.886Z",
+    "step": "demo-next",
+    "i": 1,
+    "label": "Show me the mistake"
+  },
+  {
+    "t": "2026-12-24T21:00:51.504Z",
+    "step": "demo-next",
+    "i": 2,
+    "label": "Show me the mistake"
+  },
+  {
+    "t": "2026-12-24T21:00:52.141Z",
+    "step": "demo-next",
+    "i": 3,
+    "label": "Show me the mistake"
+  },
+  {
+    "t": "2026-12-24T21:00:52.838Z",
+    "step": "PR61-default-loop",
+    "endBanner": "Step 1 of 4 · Fix the mistake. The first sentence says drafts save when you close the page. They save as you type. Correct it.\n\nShow me the mistake\n×",
+    "href": "/minimus-folio/help/save-a-draft/",
+    "visitorPublished": false
+  },
+  {
+    "t": "2026-12-24T21:00:55.217Z",
+    "step": "D-3-html-import",
+    "feedback": "",
+    "toast": "Imported Markdown \"fake review.html\" into My drafts.",
+    "bodyHasDoctype": true,
+    "body": "<!doctype html><html><body><h1>Not a draft</h1><p>FOLIO-HTML-IMPORT</p></body></html>"
+  },
+  {
+    "t": "2026-12-24T21:00:57.080Z",
+    "step": "A-1-phone-preview",
+    "title": {
+      "y": 0,
+      "h": 0
+    },
+    "receipt": {
+      "y": 0,
+      "h": 2250.53125,
+      "text": "\n    \n    \n    \n    \n    \n    \n    \n    \n    \n    \n    \n    \n    \n    \n    Write"
+    },
+    "overlaps": true
+  },
+  {
+    "t": "2026-12-24T21:00:57.578Z",
+    "step": "A-2-phone-menu",
+    "title": {
+      "y": 289,
+      "bottom": 358.875
+    },
+    "panel": {
+      "y": 59,
+      "bottom": 302,
+      "h": 243
+    },
+    "overlaps": true
+  },
+  {
+    "t": "2026-12-24T21:00:58.935Z",
+    "step": "A-3-link-dialog",
+    "dialogVisible": true,
+    "names": [
+      {
+        "tag": "BUTTON",
+        "name": "Cancel",
+        "inDialog": true
+      },
+      {
+        "tag": "BUTTON",
+        "name": "Apply",
+        "inDialog": true
+      },
+      {
+        "tag": "BODY",
+        "name": "\n    \n      Step 1 of 4 · Fix the mistake. The first sentenc",
+        "inDialog": false
+      },
+      {
+        "tag": "BUTTON",
+        "name": "Write",
+        "inDialog": false
+      },
+      {
+        "tag": "BUTTON",
+        "name": "Preview",
+        "inDialog": false
+      },
+      {
+        "tag": "BUTTON",
+        "name": "Review article",
+        "inDialog": false
+      }
+    ],
+    "escaped": true
+  },
+  {
+    "t": "2026-12-24T21:01:00.030Z",
+    "step": "R-2-search",
+    "snippet": "Minimus Folio Help Center\nTry Folio\nminimus.digital\nGet help\nWriting\nPublishing\nSearch\nSearch\n3 articles match.\nCheck and approve a help center update\nPublishing\n\nApprove the saved revision\n\nSave a draft in Minimus Folio\nWriting\n\nWrite in Folio and wait for Saved in this browser. Reopen the same browser profile at the same address to continue editing.\n\nRun the local publishing workflow\nPublishing\n\n…publish.verification in folio-run-report.json to see the staged browser check. A failed check keeps the current site. An edit after approval requires a new…\n\nMinimus Folio Help Center\nWriting\n\nStart a draft, use Writer, and keep a copy you can reopen.\n\nSave a draft in Minimus Folio\nPublishing\n\nPublish, verify, automate, and restore help center updates.\n\nPublish a help center from Minimus Folio\nCheck and approve a help center update\nRoll back a help center publish\nRun the local publishing workflow"
+  },
+  {
+    "t": "2026-12-24T21:01:00.725Z",
+    "step": "R-5-missing-help",
+    "status": 404,
+    "title": "Writer · Minimus Folio",
+    "h1": "Create and save your first draft",
+    "hasSearch": 0
+  },
+  {
+    "t": "2026-12-24T21:01:00.778Z",
+    "step": "done",
+    "browser": "Google Chrome 157 via Playwright Chromium persistent, headless"
+  }
+]

@@ -1,0 +1,61 @@
+Save a draft in Minimus Folio
+folio-save-a-draft
+Not approved yet.
+
+Read all 11 lines: node /agent/repos/minimus-folio/scripts/folio-local.mjs review /tmp/folio-audit-rerepro/workflow/folio-local.json folio-save-a-draft --short
+
+---
+
+Publish a help center from Minimus Folio
+folio-publish-a-help-center
+Not approved yet.
+
+Read all 20 lines: node /agent/repos/minimus-folio/scripts/folio-local.mjs review /tmp/folio-audit-rerepro/workflow/folio-local.json folio-publish-a-help-center --short
+
+---
+
+Check and approve a help center update
+folio-check-a-publish
+Not approved yet.
+
+Read all 15 lines: node /agent/repos/minimus-folio/scripts/folio-local.mjs review /tmp/folio-audit-rerepro/workflow/folio-local.json folio-check-a-publish --short
+
+---
+
+Roll back a help center publish
+folio-rollback-a-publish
+Not approved yet.
+
+Read all 13 lines: node /agent/repos/minimus-folio/scripts/folio-local.mjs review /tmp/folio-audit-rerepro/workflow/folio-local.json folio-rollback-a-publish --short
+
+---
+
+Run the local publishing workflow
+folio-run-the-local-workflow
+Not approved yet.
+
+Read all 31 lines: node /agent/repos/minimus-folio/scripts/folio-local.mjs review /tmp/folio-audit-rerepro/workflow/folio-local.json folio-run-the-local-workflow --short
+
+---
+
+Review a draft before sharing
+folio-review-a-draft
+Draft. Approving it also marks it for the public site.
+
+Read all 9 lines: node /agent/repos/minimus-folio/scripts/folio-local.mjs review /tmp/folio-audit-rerepro/workflow/folio-local.json folio-review-a-draft --short
+
+---
+
+Share a draft between two people
+folio-share-a-draft
+Draft. Approving it also marks it for the public site.
+
+Read all 7 lines: node /agent/repos/minimus-folio/scripts/folio-local.mjs review /tmp/folio-audit-rerepro/workflow/folio-local.json folio-share-a-draft --short
+
+---
+
+Getting started
+inbox-getting-started
+Draft. Approving it also marks it for the public site.
+
+Read all 3 lines: node /agent/repos/minimus-folio/scripts/folio-local.mjs review /tmp/folio-audit-rerepro/workflow/folio-local.json inbox-getting-started --short

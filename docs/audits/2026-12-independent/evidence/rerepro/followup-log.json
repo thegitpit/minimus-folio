@@ -1,0 +1,130 @@
+[
+  {
+    "t": "2026-12-24T21:02:12.178Z",
+    "step": "P-1-followup",
+    "protected": true,
+    "healthSnippet": "un\n\nThis check did not run because the draft has no image.\n\nClean handoff — Met\nProtected content\nBlocker\nProtected source baseline unavailable\n\nThe immutable revision baseline is unavailable, so protected-source integrity cannot be verified.\n\nThis finding has no editable content target.\nGo to content\nPreview\n1 suggest",
+    "buttons": [
+      {
+        "text": "Download review file1 blocker must be fixed before this download.",
+        "disabled": true
+      },
+      {
+        "text": "Download Markdown (.md)",
+        "disabled": false
+      },
+      {
+        "text": "Save center article",
+        "disabled": false
+      },
+      {
+        "text": "Ready for review",
+        "disabled": false
+      }
+    ]
+  },
+  {
+    "t": "2026-12-24T21:02:16.829Z",
+    "step": "PR59-own-draft-download",
+    "protected": false,
+    "buttons": [
+      {
+        "text": "Download review fileFor the reviewer: what changed, 0 images, blockers and unknowns · 14.7 KB (15,051 bytes)",
+        "disabled": false
+      },
+      {
+        "text": "Download Markdown (.md)",
+        "disabled": false
+      },
+      {
+        "text": "Ready for review",
+        "disabled": false
+      }
+    ],
+    "snippet": "Review status\n×\n\nSaved in this browser\nLast saved: Dec 24, 2026, 9:02:14 PM\n\nCheck this draft\n\nInspect this draft in the Writer; nothing is uploaded.\n\nArticle health\nBlockers, warnings, and suggestions\nNo findings\nRevision compare\nSince your checkpoint\n⇄\nNotes and decisions\n\nComments and decision notes stay on this draft. The review file includes them. Markdown does not.\n\nComments & suggestions\nReview open editorial feedback\n0 open comments\nActivity & decisions\nKeep the why with this draft\n1 activity entry\nTake it out of the browser\n\nDownload a file to share yourself; nothing is uploaded.\n\nDownload review file\nFor the reviewer: what changed, 0 images, blockers and unknowns · 14.7 KB (15,051 "
+  },
+  {
+    "t": "2026-12-24T21:02:21.392Z",
+    "step": "PR61-demo-complete",
+    "steps": [
+      {
+        "i": 0,
+        "banner": "Step 2 of 4 · See what changed. Your edit is saved. Compare it with the article you started from.\n\nSee what changed\n×",
+        "nextLabel": "See what changed",
+        "linkVisible": false,
+        "href": null
+      },
+      {
+        "i": 1,
+        "banner": "Step 3 of 4 · Read it as a customer. Preview shows the article the way a reader sees it.\n\nPreview the article\n×",
+        "nextLabel": "Preview the article",
+        "linkVisible": false,
+        "href": null
+      },
+      {
+        "i": 2,
+        "banner": "Step 4 of 4 · See a finished help center. Folio publishes articles like this one as a searchable site. Your own edit stays in this browser.\n\nOpen the help center\n×",
+        "nextLabel": "",
+        "linkVisible": true,
+        "href": "/minimus-folio/help/save-a-draft/"
+      }
+    ],
+    "href": "/minimus-folio/help/save-a-draft/",
+    "helpH1": "Save a draft in Minimus Folio",
+    "end": "Step 4 of 4 · See a finished help center. Folio publishes articles like this one as a searchable site. Your own edit stays in this browser.\n\nOpen the help center\n×"
+  },
+  {
+    "t": "2026-12-24T21:02:43.846Z",
+    "step": "add-visible",
+    "count": 0,
+    "text": ""
+  },
+  {
+    "t": "2026-12-24T21:02:44.591Z",
+    "step": "P-2-add-to-center",
+    "toast": "Created a new blank draft.",
+    "hit": false,
+    "snippet": "Created a new blank draft.\nChoose an article\n×\n\nBrowser-local\nDrafts stay on this device\n\nMy drafts\nNew blank draft\nNew support draft\nDuplicate current\nOPEN DRAFT\nUntitled article\nUpdated Dec 24, 9:02 PM\nContinue\nDuplicate\nAdd to center\nDelete\nTemplates and starters\nUPDATE EXISTING\nCreate and save your first draft\nLocal guide\nUpdate this article\nUSE A TEMPLATE\nHow-to article\n4 sections\nUse template\nARTICLE GOAL\nFix a problem\n4 sections\nUse this goal\nMore starting points\nMore Minimus Folio guides\nGUIDE\nUse reusable sections and Preview\nLocal guide\nOpen guide\nGUIDE\nCheck Article Health and export a review bundle\nLocal guide\nOpen guide\nImport draft (.json, .md)\nReset current draft\nOpen center folder\nOpen center folder read-only\nSave center article"
+  },
+  {
+    "t": "2026-12-24T21:02:46.508Z",
+    "step": "A-1-remeasure",
+    "h1Text": "Create and save your first draft",
+    "h1": {
+      "x": 0,
+      "y": 0,
+      "width": 0,
+      "height": 0,
+      "top": 0,
+      "bottom": 0
+    },
+    "receipt": {
+      "x": 75,
+      "y": 95,
+      "width": 282,
+      "height": 17,
+      "top": 95,
+      "bottom": 112
+    },
+    "receiptText": "Preview updated",
+    "overlap": false
+  },
+  {
+    "t": "2026-12-24T21:02:50.774Z",
+    "step": "D-2-quota",
+    "filled": {
+      "n": 25,
+      "error": "QuotaExceededError: Failed to execute 'setItem' on 'Storage': Setting the value of 'folio-audit-fill-25' exceeded the quota."
+    },
+    "save": "Saved in this browser",
+    "toast": "Saved this draft as started in Writer.",
+    "body": "QUOTA-HUGE overflow sentence for Northwind Desk.",
+    "hasHuge": true,
+    "hasBase": false,
+    "saveAfter": "Saved in this browser"
+  },
+  {
+    "t": "2026-12-24T21:02:50.843Z",
+    "step": "followup-done"
+  }
+]

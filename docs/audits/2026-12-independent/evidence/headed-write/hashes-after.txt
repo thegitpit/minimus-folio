@@ -1,0 +1,2 @@
+ffcbe5babd705690f1141e5b77d47ac51f978381d42f5cad9206c4ccbf4d5186  /tmp/folio-headed-write/my-center/articles/folio-publish-a-help-center.json
+6f91d000c6620eecda55d67b69d1b90b26d71bbd2b81f4d3cfeaa7edbdb8b016  /tmp/folio-headed-write/my-center/catalog.json

@@ -1,0 +1,17 @@
+{
+  "article": "folio-save-a-draft",
+  "field": "screenshot",
+  "alt": "Invented capture of a local file",
+  "hash": "f0b6b70f85463439dc33b2b128d993317ca882af313bcce77812c2b5ebc9a1e5",
+  "file": "images/f0b6b70f85463439dc33b2b128d993317ca882af313bcce77812c2b5ebc9a1e5",
+  "page": "http://127.0.0.1:43593/",
+  "change": "new",
+  "checked": "2026-12-24",
+  "approved": false
+}
+EXIT:0
+total 72
+drwxr-xr-x 2 ubuntu ubuntu  4096 Dec 24 20:59 .
+drwxr-xr-x 4 ubuntu ubuntu  4096 Dec 24 20:59 ..
+-rw-r--r-- 1 ubuntu ubuntu 57444 Dec 24 20:59 f0b6b70f85463439dc33b2b128d993317ca882af313bcce77812c2b5ebc9a1e5
+-rw-r--r-- 1 ubuntu ubuntu   278 Dec 24 20:59 slots.json

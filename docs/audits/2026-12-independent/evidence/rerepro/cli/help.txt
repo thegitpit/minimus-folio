@@ -1,0 +1,6 @@
+=== publish --help ===
+Unknown argument: --help
+exit:1
+=== folio-local --help ===
+Use intake, run, watch, or rollback <config.json>, review <config.json> [article-id] [--short], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, check-workflow <config.json> <workflow.json>, status <config.json> <workflow.json>, draft-workflow <config.json> <workflow.json> --version <version>, check-searches <config.json> <searches.json>, draft-searches <config.json> <searches.json>, draft-issues <config.json> <issues.json> --version <version>, or export-desk <config.json> <folder>.
+exit:1

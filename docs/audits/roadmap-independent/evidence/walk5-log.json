@@ -1,0 +1,36 @@
+{
+  "log": [
+    {
+      "t": "2026-12-24T20:17:04.386Z",
+      "step": "opened-publish-article",
+      "title": "Publish a help center from Minimus Folio",
+      "meta": "Draft",
+      "save": "Saved in this browser"
+    },
+    {
+      "t": "2026-12-24T20:17:05.465Z",
+      "step": "after-edit",
+      "save": "Saved in this browser"
+    },
+    {
+      "t": "2026-12-24T20:17:05.851Z",
+      "step": "center-review",
+      "text": "Review status\n×\n\nSaved in this browser\nLast saved: Dec 24, 2026, 8:17:05 PM\n\nCenter folder\n\nPublishable articles whose approval is missing or stale, or whose picture has not been checked in a year. Not relevant hides a row until the source changes. Publish keeps the previous page.\n\nSave a draft in Minimus Folio\nNot approved\nNot relevant\nPublish a help center from Minimus Folio\nNot approved\nNot relevant\nCheck and approve a help center update\nNot approved\nNot relevant\nRoll back a help center publish\nNot approved\nNot relevant\nRun the local publishing workflow\nNot approved\nNot relevant\nCheck this draft\n\nInspect this draft in the Writer; nothing is uploaded.\n\nArticle health\nBlockers, warnings, and suggestions\n1 blocker · 3 suggestions\nRevision compare\nSince your checkpoint\n⇄\nNotes and decisions\n\nComments and decision notes stay on this draft. The review file includes them. Markdown does not.\n\nComments & suggestions\nReview open editorial feedback\n0 open comments\nActivity & decisions\nKeep the why with this draft\n0 activity entries\nTake it out of the browser\n\nDownload a file to share yourself; nothing is uploaded.\n\nDownload review file\n1 blocker must be fixed before this download.\nCopy Markdown\nDownload Markdown (.md)\nReview data (JSON)\nStoryblok plugin (JSON)\n\nRecords in this browser that you think the draft is ready for review, with 0 open comments and 0 decision notes. It sends, assigns and publishes nothing, and clears on the next edit.\n\nKeep editing\nReady for review"
+    },
+    {
+      "t": "2026-12-24T20:17:06.010Z",
+      "step": "checkboxes",
+      "count": 1,
+      "labels": [
+        " Publishable for the public site"
+      ]
+    },
+    {
+      "t": "2026-12-24T20:17:06.015Z",
+      "step": "save-visible",
+      "visible": false,
+      "disabled": false
+    }
+  ],
+  "dialogs": []
+}

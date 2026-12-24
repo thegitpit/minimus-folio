@@ -1,0 +1,256 @@
+{
+  "log": [
+    {
+      "t": "2026-12-24T20:14:26.546Z",
+      "step": "first-screen",
+      "title": "Create and save your first draft",
+      "banner": "Step 1 of 4 · Fix the mistake. The first sentence says drafts save when you close the page. They save as you type. Correct it.\n\nShow me the mistake\n×",
+      "save": "Not saved",
+      "editorLead": "Folio saves your draft when you close the page. Come back in the same browser to keep writing.\n\nHow do I know it saved?\n\nFolio saves as you type. Type a sentence and pause. When the top of the page says Saved in this browser, reload the page. Your sentence should still be here.\n\nWhere does my draft live?\n\nYour draft stays in this browser on this device. Nothing is uploaded. Clearing browser storage can erase all your drafts, so download a copy from Review if you want to keep one.\n\nHow do I write my own article?\n\nSelect Choose an article. Select New blank draft for an empty page, or Use template for a how-to outline. Import draft opens a JSON or Markdown file you already have.\n\nHow do I start over?\n\nCopy any text you want to keep. Select Choose an article, select Reset current draft and confirm. This discards your changes to the open draft.\n\nRead next in Preview\n\nUse reusable sections and Preview\n\nCheck Article Health and export a review bundle"
+    },
+    {
+      "t": "2026-12-24T20:14:26.665Z",
+      "step": "step1-select",
+      "selected": "",
+      "banner": "Step 1 of 4 · Fix the mistake. The first sentence says drafts save when you close the page. They save as you type. Correct it.\n\nShow me the mistake\n×"
+    },
+    {
+      "t": "2026-12-24T20:14:27.515Z",
+      "step": "step1-corrected",
+      "banner": "Step 2 of 4 · See what changed. Your edit is saved. Compare it with the article you started from.\n\nSee what changed\n×",
+      "lead": "Folio saves your draft as you type. Come back in the same browser to keep writing.",
+      "save": "Saved in this browser"
+    },
+    {
+      "t": "2026-12-24T20:14:27.628Z",
+      "step": "step2-compare",
+      "banner": "Step 3 of 4 · Read it as a customer. Preview shows the article the way a reader sees it.\n\nPreview the article\n×",
+      "drawer": "CHECK\nRevision compare\n×\n\nSince the starting guide\n\n1 change since the starting guide — 0 added, 1 changed, 0 moved, 0 removed.\n\nShow changes\nChange list\nEdits in place\nOnly the new words\nCurrent beside updated\nChanges hidden\n\nStarting guide · captured 12/24/2026, 8:14:26 PM\n\nProse and lists (1)\nChanged\nFolio saves your draft as you type. Come back in the same browser to keep writing.\nText\nFolio saves your draft when you close the page. Come back in the same browser to keep writing. → Folio saves your draft as you type. Come back in the same browser to keep writing.\n\nText edited: Folio saves your draft when you close the page. Come back in the same browser to keep writing. → Folio saves your draft as you type. Come back in the same browser to keep writing.\n\nSample comparison data\n\nThis sample shows how a change is displayed. It is not an edit you made, and it is not stamped with the time you opened this page.\n\nSample origin: 2026-12-05T00:00:00Z\n\nEarlier sample: Start typing in Writer. Minimus Folio saves your changes.\n\nCurrent opening: Folio saves your draft as you type. Come back in the same browser to keep writing.\n\nSave checkpoint"
+    },
+    {
+      "t": "2026-12-24T20:14:27.771Z",
+      "step": "step3-preview",
+      "banner": "Step 4 of 4 · See a finished help center. Folio publishes articles like this one as a searchable site. Your own edit stays in this browser.\n\nOpen the help center\n×",
+      "previewTitle": "Create and save your first draft",
+      "previewLead": "Folio saves your draft as you type. Come back in the same browser to keep writing.\n\nHow do I know it saved?\nEdit this section\n\nFolio saves as you type. Type a sentence and pause. When the top of the page says Saved in this browser, reload the page. Your sentence should still be here.\n\nWhere does my draft live?\nEdit this section\n\nYour draft stays in this browser on this device. Nothing is uploaded.",
+      "surface": "true"
+    },
+    {
+      "t": "2026-12-24T20:14:27.821Z",
+      "step": "step4-ready",
+      "banner": "Step 4 of 4 · See a finished help center. Folio publishes articles like this one as a searchable site. Your own edit stays in this browser.\n\nOpen the help center\n×",
+      "helpVisible": true,
+      "href": "/help/save-a-draft/"
+    },
+    {
+      "t": "2026-12-24T20:14:27.910Z",
+      "step": "step4-help",
+      "url": "http://127.0.0.1:18080/help/save-a-draft/",
+      "h1": "Save a draft in Minimus Folio",
+      "search": 1,
+      "bannerAfter": "That is Folio. You fixed an article, checked the change, and saw where it goes. Back to minimus.digital\n\nWrite my own article\nStart over\n×"
+    },
+    {
+      "t": "2026-12-24T20:14:28.539Z",
+      "step": "write-own",
+      "url": "http://127.0.0.1:18080/?draft=draft-untitled-my202pb6",
+      "title": "",
+      "startedByVisible": true,
+      "startedByText": "Who is starting this draft? The name is saved once as a decision note.\n\nName \nSave name\nSkip",
+      "bannerHidden": true
+    },
+    {
+      "t": "2026-12-24T20:14:28.667Z",
+      "step": "choose-article",
+      "dialog": "Choose an article\n×\n\nBrowser-local\nDrafts stay on this device\n\nMy drafts\nNew blank draft\nNew support draft\nDuplicate current\nOPEN DRAFT\nUntitled article\nUpdated Dec 24, 8:14 PM\nContinue\nDuplicate\nAdd to center\nDelete\nTemplates and starters\nUPDATE EXISTING\nCreate and save your first draft\nSaved in this browser\nLocal guide\nUpdate this article\nUSE A TEMPLATE\nHow-to article\n4 sections\nUse template\nARTICLE GOAL\nFix a problem\n4 sections\nUse this goal\nMore starting points\nMore Minimus Folio guides\nGUIDE\nUse reusable sections and Preview\nLocal guide\nOpen guide\nGUIDE\nCheck Article Health and export a review bundle\nLocal guide\nOpen guide\nImport draft (.json, .md)\nReset current draft\nOpen center folder\nOpen center folder read-only\nSave center article"
+    },
+    {
+      "t": "2026-12-24T20:14:28.931Z",
+      "step": "reopen-starter",
+      "lead": "Folio saves your draft as you type. Come back in the same browser to keep writing.",
+      "banner": "That is Folio. You fixed an article, checked the change, and saw where it goes. Back to minimus.digital\n\nWrite my own article\nStart over\n×"
+    },
+    {
+      "t": "2026-12-24T20:14:28.973Z",
+      "step": "review-starter",
+      "reviewText": "Review status\n×\n\nSaved in this browser\nLast saved: Dec 24, 2026, 8:14:27 PM\n\nCheck this draft\n\nInspect this draft in the Writer; nothing is uploaded.\n\nArticle health\nBlockers, warnings, and suggestions\n2 blockers · 2 suggestions\nRevision compare\nSince the starting guide\n⇄\nNotes and decisions\n\nComments and decision notes stay on this draft. The review file includes them. Markdown does not.\n\nComments & suggestions\nReview open editorial feedback\n0 open comments · Example suggestion\nActivity & decisions\nKeep the why with this draft\n0 activity entries\nTake it out of the browser\n\nDownload a file to share yourself; nothing is uploaded.\n\nDownload review file\nPreparing review file…\nCopy Markdown\nDownload Markdown (.md)\nReview data (JSON)\nStoryblok plugin (JSON)\n\nRecords in this browser that you think the draft is ready for review, with 0 open comments and 0 decision notes. It sends, assigns and publishes nothing, and clears on the next edit.\n\nKeep editing\nReady for review",
+      "downloadState": {
+        "count": 1,
+        "enabled": false,
+        "label": "Download review file\nPreparing review file…",
+        "disabledReason": null
+      }
+    },
+    {
+      "t": "2026-12-24T20:14:29.239Z",
+      "step": "article-health-starter",
+      "health": "← Back to Review\nREVIEW CHECK\nArticle health\n×\n\nBlocked: 1 blocker · 0 warnings · 1 suggestion\n\nFix the blockers before marking this draft ready.\n\n32 of 32 eligible check types completed · 0 check types could not be checked.\n\nAnswer first — Met\nKey takeaways — Suggestion\n\nAdd a short top summary when the article has decisions, risks, or more than one next step.\n\nAdd key takeaways\nQuestion headings — Met\nFewer richer blocks — Met\nMedia earns space — Did not run\n\nThis check did not run because the draft has no image.\n\nClean handoff — Met\nProtected content\nBlocker\nProtected source drift\n\nRevision Compare reports protected source drift.\n\nThis finding has no editable content target.\nGo to content\nEditorial guidance\n1 suggestion\nCould not be checked (4 items)\nCheck again"
+    },
+    {
+      "t": "2026-12-24T20:14:29.378Z",
+      "step": "download-starter-blocked",
+      "reason": "Download review file\nPreparing review file…\nCopy Markdown\nDownload Markdown (.md)",
+      "enabled": false
+    },
+    {
+      "t": "2026-12-24T20:14:29.496Z",
+      "step": "preview-starter",
+      "lead": "Folio saves your draft as you type. Come back in the same browser to keep writing.",
+      "stale": false
+    },
+    {
+      "t": "2026-12-24T20:14:30.098Z",
+      "step": "new-blank",
+      "title": "",
+      "started2": true,
+      "startedText": "Who is starting this draft? The name is saved once as a decision note.\n\nName \nSave name\nSkip",
+      "emptyPrompt": "Start with a sentence answering the reader's question, or add a section."
+    },
+    {
+      "t": "2026-12-24T20:14:31.235Z",
+      "step": "own-draft-saved",
+      "title": "Change a billing email",
+      "body": "Open Settings and choose Billing. Type the new address and save.",
+      "save": "Saved in this browser"
+    },
+    {
+      "t": "2026-12-24T20:14:31.412Z",
+      "step": "reload-reopen",
+      "title": "Change a billing email",
+      "body": "Open Settings and choose Billing. Type the new address and save.",
+      "toast": "",
+      "url": "http://127.0.0.1:18080/?draft=draft-untitled-my202qle"
+    },
+    {
+      "t": "2026-12-24T20:14:31.541Z",
+      "step": "review-own",
+      "ownReview": "Review status\n×\n\nSaved in this browser\nLast saved: Dec 24, 2026, 8:14:30 PM\n\nCheck this draft\n\nInspect this draft in the Writer; nothing is uploaded.\n\nArticle health\nArticle health is checking this draft.\nChecking\nRevision compare\nSince your checkpoint\n⇄\nNotes and decisions\n\nComments and decision notes stay on this draft. The review file includes them. Markdown does not.\n\nComments & suggestions\nReview open editorial feedback\n0 open comments\nActivity & decisions\nKeep the why with this draft\n1 activity entry\nTake it out of the browser\n\nDownload a file to share yourself; nothing is uploaded.\n\nDownload review file\nPreparing review file…\nCopy Markdown\nDownload Markdown (.md)\nReview data (JSON)\nStoryblok plugin (JSON)\n\nRecords in this browser that you think the draft is ready for review, with 0 open comments and 1 decision note. It sends, assigns and publishes nothing, and clears on the next edit.\n\nKeep editing\nReady for review",
+      "ownDownloadInfo": {
+        "count": 1,
+        "enabled": false,
+        "downloadsBlock": "Download review file\nPreparing review file…\nCopy Markdown\nDownload Markdown (.md)",
+        "folderStepsHidden": true,
+        "folderSteps": "Share the draftWhen Article Health is clear, open the center folder, mark the article publishable, and save it. Another person opens that same folder.Open center folderPublishable for the public site, after this article is open from the center folder. Publishable for the public site Saves with the center article and does not mark this draft ready for review.Save center article"
+      }
+    },
+    {
+      "t": "2026-12-24T20:14:31.799Z",
+      "step": "health-own",
+      "health": "← Back to Review\nREVIEW CHECK\nArticle health\n×\n\nAttention: 0 blockers · 0 warnings · 1 suggestion\n\nNo blockers. This draft can be marked ready; warnings and suggestions do not gate review.\n\n14 of 14 eligible check types completed · 0 check types could not be checked.\n\nAnswer first — Met\nKey takeaways — Did not run\n\nThis check did not run.\n\nQuestion headings — Did not run\n\nThis check did not run.\n\nFewer richer blocks — Did not run\n\nThis check did not run.\n\nMedia earns space — Did not run\n\nThis check did not run because the draft has no image.\n\nClean handoff — Did not run\n\nThis check did not run because the draft has no link.\n\nPreview\n1 suggestion\nCould not be checked (4 items)\nCheck again"
+    },
+    {
+      "t": "2026-12-24T20:14:31.948Z",
+      "step": "download-own-blocked",
+      "enabled": false,
+      "downloadsBlock": "Download review file\nPreparing review file…\nCopy Markdown\nDownload Markdown (.md)"
+    },
+    {
+      "t": "2026-12-24T20:14:31.955Z",
+      "step": "publish-controls",
+      "openCenterVisible": true,
+      "folderSteps": "Share the draft\n\nWhen Article Health is clear, open the center folder, mark the article publishable, and save it. Another person opens that same folder.\n\nOpen center folder\nPublishable for the public site, after this article is open from the center folder.\nSave center article",
+      "hasShowDirectoryPicker": true
+    },
+    {
+      "t": "2026-12-24T20:14:34.457Z",
+      "step": "open-center-click",
+      "toast": "",
+      "dialogs": 1,
+      "filechooser": {
+        "error": "TimeoutError: page.waitForEvent: Timeout 2500ms exceeded while waiting for event \"filechooser\"\n=========================== logs ===========================\nwaiting for event \"filechooser\"\n============================================================"
+      }
+    },
+    {
+      "t": "2026-12-24T20:14:34.680Z",
+      "step": "choose-article-center-ui",
+      "hasOpenCenter": true,
+      "snippet": "ay on this device\n\nMy drafts\nNew blank draft\nNew support draft\nDuplicate current\nOPEN DRAFT\nChange a billing email\nUpdated Dec 24, 8:14 PM\nContinue\nDuplicate\nAdd to center\nDelete\nSAVED DRAFT\nUntitled article\nUpdated Dec 24, 8:14 PM\nOpen\nDuplicate\nAdd to center\nDelete\nTemplates and starters\nUPDATE EXISTING\nCreate and save your first draft\nSaved in this browser\nLocal guide\nUpdate this article\nUSE A TEMPLATE\nHow-to article\n4 sections\nUse template\nARTICLE GOAL\nFix a problem\n4 sections\nUse this goal\nMore starting points\nMore Minimus Folio guides\nGUIDE\nUse reusable sections and Preview\nLocal guide\nOpen guide\nGUIDE\nCheck Article Health and export a review bundle\nLocal guide\nOpen guide\nImport draft (.json, .md)\nReset current draft\nOpen center folder\nOpen center folder read-only\nSave center article"
+    },
+    {
+      "t": "2026-12-24T20:14:34.874Z",
+      "step": "file-inputs",
+      "dirInputs": [
+        {
+          "accept": ".json,.md,.markdown,application/json,text/markdown",
+          "webkitdirectory": false,
+          "hidden": true,
+          "id": ""
+        },
+        {
+          "accept": "",
+          "webkitdirectory": true,
+          "hidden": true,
+          "id": ""
+        },
+        {
+          "accept": ".json,application/json",
+          "webkitdirectory": false,
+          "hidden": true,
+          "id": ""
+        },
+        {
+          "accept": ".json,application/json",
+          "webkitdirectory": false,
+          "hidden": true,
+          "id": ""
+        }
+      ]
+    },
+    {
+      "t": "2026-12-24T20:14:35.327Z",
+      "step": "bundled-help-search",
+      "results": "Check and approve a help center update\nPublishing\n\nRun a publish check before installing an update. The report shows the articles and files Folio plans to change, along with broken links and missing images.",
+      "empty": false,
+      "home": "Minimus Folio Help Center\nTry Folio\nminimus.digital\nGet help\nWriting\nPublishing\nSearch\nSearch\n1 article matches.\nCheck and approve a help center update\nPublishing\n\nRun a publish check before installing an update. The report shows the articles and files Folio plans to change, along with broken links and missing images.\n\nMinimus Folio Help Center\nWriting\n\nStart a draft, use Writer, and keep a copy you can reopen.\n\nSave a draft in Minimus Folio\nPublishing\n\nPublish, verify, automate, and restore help center updates.\n\nPublish a help center from Minimus Folio\nCheck and approve a help center update\nRoll back a help center publish\nRun the local publishing workflow"
+    },
+    {
+      "t": "2026-12-24T20:14:35.672Z",
+      "step": "bundled-help-search-miss",
+      "emptyVisible": true,
+      "emptyText": "No articles match that search."
+    },
+    {
+      "t": "2026-12-24T20:14:36.155Z",
+      "step": "published-help-search",
+      "results": "Roll back a help center publish\nPublishing\n\nFolio verifies both builds against their publish manifests and swaps them. The report lists changes to articles and files. Run rollback again to switch back.\n\nPublish a help center from Minimus Folio\nPublishing\n\nTo restore an earlier site, see Roll back a help center publish.",
+      "home": "Minimus Folio Help Center\nTry Folio\nminimus.digital\nGet help\nWriting\nPublishing\nSearch\nSearch\n2 articles match.\nRoll back a help center publish\nPublishing\n\nFolio verifies both builds against their publish manifests and swaps them. The report lists changes to articles and files. Run rollback again to switch back.\n\nPublish a help center from Minimus Folio\nPublishing\n\nTo restore an earlier site, see Roll back a help center publish.\n\nMinimus Folio Help Center\nWriting\n\nStart a draft, use Writer, and keep a copy you can reopen.\n\nSave a draft in Minimus Folio\nPublishing\n\nPublish, verify, automate, and restore help center updates.\n\nPublish a help center from Minimus Folio\nCheck and approve a help center update\nRoll back a help center publish\nRun the local publishing workflow"
+    },
+    {
+      "t": "2026-12-24T20:14:36.210Z",
+      "step": "unpublished-draft-url",
+      "status": 404,
+      "url": "http://127.0.0.1:18081/review-a-draft/"
+    },
+    {
+      "t": "2026-12-24T20:14:36.325Z",
+      "step": "phone-first",
+      "banner": "That is Folio. You fixed an article, checked the change, and saw where it goes. Back to minimus.digital\n      \n        Write my own article\n        Open the help center\n        Start over\n        ×",
+      "title": "Change a billing email",
+      "menu": true,
+      "review": true
+    },
+    {
+      "t": "2026-12-24T20:14:36.415Z",
+      "step": "phone-choose",
+      "chooseVisible": 1
+    },
+    {
+      "t": "2026-12-24T20:14:36.794Z",
+      "step": "empty-draft-reload",
+      "emptyTitle": "",
+      "reopenedTitle": "Create and save your first draft",
+      "toast": ""
+    },
+    {
+      "t": "2026-12-24T20:14:36.857Z",
+      "step": "csp",
+      "csp": "default-src 'self'; base-uri 'none'; connect-src 'none'; form-action 'none'; img-src 'self' data: blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+    }
+  ],
+  "problems": [
+    {
+      "kind": "console",
+      "message": "Failed to load resource: the server responded with a status of 404 (File not found)"
+    }
+  ]
+}

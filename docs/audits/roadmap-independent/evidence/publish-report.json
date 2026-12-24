@@ -1,0 +1,104 @@
+{
+  "base": "/",
+  "published": [
+    {
+      "id": "folio-save-a-draft",
+      "path": "/save-a-draft",
+      "href": "/save-a-draft",
+      "file": "save-a-draft/index.html"
+    },
+    {
+      "id": "folio-publish-a-help-center",
+      "path": "/publish-a-help-center",
+      "href": "/publish-a-help-center",
+      "file": "publish-a-help-center/index.html"
+    },
+    {
+      "id": "folio-check-a-publish",
+      "path": "/check-a-publish",
+      "href": "/check-a-publish",
+      "file": "check-a-publish/index.html"
+    },
+    {
+      "id": "folio-rollback-a-publish",
+      "path": "/rollback-a-publish",
+      "href": "/rollback-a-publish",
+      "file": "rollback-a-publish/index.html"
+    },
+    {
+      "id": "folio-run-the-local-workflow",
+      "path": "/run-the-local-workflow",
+      "href": "/run-the-local-workflow",
+      "file": "run-the-local-workflow/index.html"
+    }
+  ],
+  "skipped": [
+    {
+      "id": "folio-review-a-draft",
+      "path": "/review-a-draft",
+      "reason": "not publishable"
+    },
+    {
+      "id": "folio-share-a-draft",
+      "path": "/share-a-draft",
+      "reason": "not publishable"
+    }
+  ],
+  "omittedImages": [],
+  "linkWarnings": [],
+  "blockers": [],
+  "theme": {
+    "source": "default",
+    "font": "serif",
+    "layout": "stack",
+    "logo": false
+  },
+  "changes": {
+    "baseline": "empty",
+    "articles": {
+      "added": [
+        {
+          "id": "folio-save-a-draft",
+          "path": "/save-a-draft"
+        },
+        {
+          "id": "folio-publish-a-help-center",
+          "path": "/publish-a-help-center"
+        },
+        {
+          "id": "folio-check-a-publish",
+          "path": "/check-a-publish"
+        },
+        {
+          "id": "folio-rollback-a-publish",
+          "path": "/rollback-a-publish"
+        },
+        {
+          "id": "folio-run-the-local-workflow",
+          "path": "/run-the-local-workflow"
+        }
+      ],
+      "updated": [],
+      "removed": []
+    },
+    "files": {
+      "added": [
+        "images/5d3436200e616a5045344d191cd8c362e1b0e98934407655954cbe3a9b1de1fa.png",
+        "save-a-draft/index.html",
+        "publish-a-help-center/index.html",
+        "check-a-publish/index.html",
+        "rollback-a-publish/index.html",
+        "run-the-local-workflow/index.html",
+        "categories/writing/index.html",
+        "categories/publishing/index.html",
+        "index.html",
+        "search-index.js",
+        "sitemap.xml",
+        "robots.txt",
+        "articles.json"
+      ],
+      "updated": [],
+      "removed": []
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "log": [
+    {
+      "t": "2026-12-24T20:15:55.041Z",
+      "step": "immediate-health-after-edit",
+      "health": "← Back to Review\nREVIEW CHECK\nArticle health\n×\n\nAttention: 0 blockers · 0 warnings · 2 suggestions\n\nNo blockers. This draft can be marked ready; warnings and suggestions do not gate review.\n\n31 of 31 eligible check types completed · 0 check types could not be checked.\n\nAnswer first — Met\nKey takeaways — Suggestion\n\nAdd a short top summary when the article has decisions, risks, or more than one next step.\n\nAdd key takeaways\nQuestion headings — Met\nFewer richer blocks — Met\nMedia earns space — Did not run\n\nThis check did not run because the draft has no image.\n\nClean handoff — Met\nPreview\n1 suggestion\nEditorial guidance\n1 suggestion\nCould not be checked (4 items)\nCheck again"
+    },
+    {
+      "t": "2026-12-24T20:15:57.459Z",
+      "step": "health-after-check-again",
+      "health": "← Back to Review\nREVIEW CHECK\nArticle health\n×\n\nAttention: 0 blockers · 0 warnings · 2 suggestions\n\nNo blockers. This draft can be marked ready; warnings and suggestions do not gate review.\n\n31 of 31 eligible check types completed · 0 check types could not be checked.\n\nAnswer first — Met\nKey takeaways — Suggestion\n\nAdd a short top summary when the article has decisions, risks, or more than one next step.\n\nAdd key takeaways\nQuestion headings — Met\nFewer richer blocks — Met\nMedia earns space — Did not run\n\nThis check did not run because the draft has no image.\n\nClean handoff — Met\nPreview\n1 suggestion\nEditorial guidance\n1 suggestion\nCould not be checked (4 items)\nCheck again"
+    },
+    {
+      "t": "2026-12-24T20:15:57.560Z",
+      "step": "unchecked-controls",
+      "count": 2
+    },
+    {
+      "t": "2026-12-24T20:15:57.585Z",
+      "step": "unchecked-expanded",
+      "health": "← Back to Review\nREVIEW CHECK\nArticle health\n×\n\nAttention: 0 blockers · 0 warnings · 2 suggestions\n\nNo blockers. This draft can be marked ready; warnings and suggestions do not gate review.\n\n31 of 31 eligible check types completed · 0 check types could not be checked.\n\nAnswer first — Met\nKey takeaways — Suggestion\n\nAdd a short top summary when the article has decisions, risks, or more than one next step.\n\nAdd key takeaways\nQuestion headings — Met\nFewer richer blocks — Met\nMedia earns space — Did not run\n\nThis check did not run because the draft has no image.\n\nClean handoff — Met\nPreview\n1 suggestion\nEditorial guidance\n1 suggestion\nCould not be checked (4 items)\nCheck type support issue empty: This check runs on a support profile.\nCheck type support resolution empty: This check runs on a support profile.\nCheck type reference heading missing: This check runs on a reference profile.\nCheck type reference facts empty: This check runs on a reference profile.\nCheck again"
+    },
+    {
+      "t": "2026-12-24T20:15:59.167Z",
+      "step": "own-titled",
+      "title": "Reset a shared mailbox password",
+      "renameHidden": true,
+      "renameVisible": false
+    },
+    {
+      "t": "2026-12-24T20:16:14.373Z",
+      "step": "walk3-failed",
+      "message": "locator.click: Timeout 15000ms exceeded.\nCall log:\n  - waiting for locator('[data-articles-dialog]').getByRole('button', { name: 'Add to center' }).first()\n",
+      "stack": "locator.click: Timeout 15000ms exceeded.\nCall log:\n  - waiting for locator('[data-articles-dialog]').getByRole('button', { name: 'Add to center' }).first()\n\n    at /tmp/folio-audit-43c792f/walk3.mjs:114:15"
+    },
+    {
+      "t": "2026-12-24T20:16:16.038Z",
+      "step": "firefox",
+      "picker": false,
+      "hasReadOnly": false,
+      "hasOpen": true,
+      "banner": "Step 1 of 4 · Fix the mistake. The first sentence says drafts save when you close the page. They save as you type. Correct it.\n\nShow me the mistake\n×"
+    }
+  ],
+  "problems": [
+    {
+      "kind": "walk3-failed",
+      "message": "locator.click: Timeout 15000ms exceeded.\nCall log:\n  - waiting for locator('[data-articles-dialog]').getByRole('button', { name: 'Add to center' }).first()\n"
+    }
+  ]
+}

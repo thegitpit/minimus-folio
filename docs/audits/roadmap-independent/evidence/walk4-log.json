@@ -1,0 +1,131 @@
+{
+  "log": [
+    {
+      "t": "2026-12-24T20:16:42.072Z",
+      "step": "own-settled",
+      "healthBadge": "No findings",
+      "downloadEnabled": true,
+      "downloadLabel": "Download review file\nFor the reviewer: what changed, 0 images, blockers and unknowns · 14.7 KB (15,051 bytes)",
+      "folderHidden": false,
+      "reviewText": "Review status\n×\n\nSaved in this browser\nLast saved: Dec 24, 2026, 8:16:41 PM\n\nCheck this draft\n\nInspect this draft in the Writer; nothing is uploaded.\n\nArticle health\nBlockers, warnings, and suggestions\nNo findings\nRevision compare\nSince your checkpoint\n⇄\nNotes and decisions\n\nComments and decision notes stay on this draft. The review file includes them. Markdown does not.\n\nComments & suggestions\nReview open editorial feedback\n0 open comments\nActivity & decisions\nKeep the why with this draft\n1 activity entry\nTake it out of the browser\n\nDownload a file to share yourself; nothing is uploaded.\n\nDownload review file\nFor the reviewer: what changed, 0 images, blockers and unknowns · 14.7 KB (15,051 bytes)\nCopy Markdown\nDownload Markdown (.md)\nReview data (JSON)\nStoryblok plugin (JSON)\nShare the draft\n\nWhen Article Health is clear, open the center folder, mark the article publishable, and save it. Another person opens that same folder.\n\nOpen center folder\nPublishable for the public site, after this article is open from the center folder.\nSave center article\n\nRecords in this browser that you think the draft is ready for review, with 0 open comments and 1 decision note. It sends, assigns and publishes nothing, and clears on the next edit.\n\nKeep editing\nReady for review"
+    },
+    {
+      "t": "2026-12-24T20:16:42.237Z",
+      "step": "own-download",
+      "filename": "minimus-folio-reset-a-shared-mailbox-password-review-bundle-v1.html",
+      "dest": "/tmp/folio-audit-43c792f/downloads/own-minimus-folio-reset-a-shared-mailbox-password-review-bundle-v1.html"
+    },
+    {
+      "t": "2026-12-24T20:16:42.773Z",
+      "step": "export-drawer",
+      "drawer": "← Back to Review\nREVIEW\nExport review files\n×\n✓\nChecks clear\n\nAll article content can be included in the review file. No findings.\n\nReview file\nDownload review file with images (.zip)\nClose\nDownload review data (JSON)\n\nDownload draft data as JSON, or get a ZIP with the JSON, an HTML review report, and available images. Comments and decision notes are included in the JSON and the HTML report.\n\nEvidence"
+    },
+    {
+      "t": "2026-12-24T20:16:42.838Z",
+      "step": "zip-button",
+      "count": 1,
+      "enabled": true,
+      "label": "Download review file with images (.zip)"
+    },
+    {
+      "t": "2026-12-24T20:16:42.870Z",
+      "step": "zip-download",
+      "filename": "minimus-folio-draft-untitled-my205jfr-review-bundle-0b0a965a8dceb941.zip",
+      "dest": "/tmp/folio-audit-43c792f/downloads/minimus-folio-draft-untitled-my205jfr-review-bundle-0b0a965a8dceb941.zip"
+    },
+    {
+      "t": "2026-12-24T20:16:42.939Z",
+      "step": "add-visible",
+      "count": 1
+    },
+    {
+      "t": "2026-12-24T20:16:43.615Z",
+      "step": "add-no-folder",
+      "toast": "Open the center folder before adding a draft to it.",
+      "dialogs": [
+        "Choose an article\n×\n\nBrowser-local\nDrafts stay on this device\n\nMy drafts\nNew blank draft\nNew support draft\nDuplicate current\nOPEN DRAFT\nReset a shared mailbox password\nUpdated Dec 24, 8:16 PM\nContinue\nDuplicate\nAdd to center\nDelete\nTemplates and starters\nUPDATE EXISTING\nCreate and save your first draft\nLocal guide\nUpdate this article\nUSE A TEMPLATE\nHow-to article\n4 sections\nUse template\nARTICLE GOAL\nFix a problem\n4 sections\nUse this goal\nMore starting points\nMore Minimus Folio guides\nGUIDE\nUse reusable sections and Preview\nLocal guide\nOpen guide\nGUIDE\nCheck Article Health and export a review bundle\nLocal guide\nOpen guide\n\nOpen the center folder before adding a draft to it.\n\nImport draft (.json, .md)\nReset current draft\nOpen center folder\nOpen center folder read-only\nSave center article"
+      ]
+    },
+    {
+      "t": "2026-12-24T20:16:43.882Z",
+      "step": "choose-footer",
+      "footer": "Import draft (.json, .md)\nReset current draft\nOpen center folder\nOpen center folder read-only\nSave center article"
+    },
+    {
+      "t": "2026-12-24T20:16:44.896Z",
+      "step": "center-opened",
+      "dialog": "Choose an article\n×\n\nBrowser-local\nDrafts stay on this device\n\nMy drafts\nNew blank draft\nNew support draft\nDuplicate current\nOPEN DRAFT\nReset a shared mailbox password\nUpdated Dec 24, 8:16 PM\nContinue\nDuplicate\nAdd to center\nDelete\nHelp center\nSave a draft in Minimus FolioPublish a help center from Minimus FolioCheck and approve a help center updateRoll back a help center publishRun the local publishing workflowReview a draft before sharingShare a draft between two people\nTemplates and starters\nUPDATE EXISTING\nCreate and save your first draft\nLocal guide\nUpdate this article\nUSE A TEMPLATE\nHow-to article\n4 sections\nUse template\nARTICLE GOAL\nFix a problem\n4 sections\nUse this goal\nMore starting points\nMore Minimus Folio guides\nGUIDE\nUse reusable sections and Preview\nLocal guide\nOpen guide\nGUIDE\nCheck Article Health and export a review bundle\nLocal guide\nOpen guide\n\nOpen the center folder before adding a draft to it.\n\nPublished page\n\nThis folder is read-only. Download theme.json and place it beside catalog.json. Republish to update the public page.\n\nBackground\nText\nLink\nFont\nSerif\nSans\nLayout\nStack\nSidebar\nPreview\nLogo\nDownload theme.json\nImport draft (.json, .md)\nReset current draft\nOpen center folder\nOpen center folder read-only\nSave center article\nCheck review file\nCheck catalog file"
+    },
+    {
+      "t": "2026-12-24T20:16:45.636Z",
+      "step": "add-with-folder",
+      "toast": "Open the center folder before adding a draft to it.",
+      "dialogs": [
+        "Choose an article\n×\n\nBrowser-local\nDrafts stay on this device\n\nMy drafts\nNew blank draft\nNew support draft\nDuplicate current\nOPEN DRAFT\nReset a shared mailbox password\nUpdated Dec 24, 8:16 PM\nContinue\nDuplicate\nAdd to center\nDelete\nHelp center\nSave a draft in Minimus FolioPublish a help center from Minimus FolioCheck and approve a help center updateRoll back a help center publishRun the local publishing workflowReview a draft before sharingShare a draft between two people\nTemplates and starters\nUPDATE EXISTING\nCreate and save your first draft\nLocal guide\nUpdate this article\nUSE A TEMPLATE\nHow-to article\n4 sections\nUse template\nARTICLE GOAL\nFix a problem\n4 sections\nUse this goal\nMore starting points\nMore Minimus Folio guides\nGUIDE\nUse reusable sections and Preview\nLocal guide\nOpen guide\nGUIDE\nCheck Article Health and export a review bundle\nLocal guide\nOpen guide\n\nOpen the center folder before adding a draft to it.\n\nPublished page\n\nThis folder is read-only. Download theme.json and place it beside catalog.json. Republish to update the public page.\n\nBackground\nText\nLink\nFont\nSerif\nSans\nLayout\nStack\nSidebar\nPreview\nLogo\nDownload theme.json\nImport draft (.json, .md)\nReset current draft\nOpen center folder\nOpen center folder read-only\nSave center article\nCheck review file\nCheck catalog file"
+      ]
+    },
+    {
+      "t": "2026-12-24T20:16:45.742Z",
+      "step": "open-center-article-count",
+      "count": 0
+    },
+    {
+      "t": "2026-12-24T20:16:46.074Z",
+      "step": "howto",
+      "title": "Untitled how-to article",
+      "body": "Help readers understand what this task accomplishes, when they should use it, and what they will need before they begin.\n\nBefore you begin\n\nDescribe permissions, prerequisites, or information the reader should gather before starting.\n\nComplete the task\n\nOpen the area where the task begins.\n\nMake the change and explain the decision the reader is making.\n\nSave or confirm the result.\n\nWhat happens next\n\nDescribe what changes, how the reader can verify success, and anything that is difficult to undo.\n\nFor more info\n\nAdd a related Help Center article."
+    },
+    {
+      "t": "2026-12-24T20:16:46.490Z",
+      "step": "howto-review",
+      "healthBadge": "10 suggestions",
+      "downloadEnabled": true,
+      "downloadLabel": "Download review file\nFor the reviewer: what changed, 0 images, blockers and unknowns · 18.3 KB (18,692 bytes)",
+      "folderHidden": false,
+      "reviewText": "Review status\n×\n\nSaved in this browser\nLast saved: Dec 24, 2026, 8:16:46 PM\n\nCheck this draft\n\nInspect this draft in the Writer; nothing is uploaded.\n\nArticle health\nBlockers, warnings, and suggestions\n10 suggestions\nRevision compare\nSince the initial template\n⇄\nNotes and decisions\n\nComments and decision notes stay on this draft. The review file includes them. Markdown does not.\n\nComments & suggestions\nReview open editorial feedback\n0 open comments\nActivity & decisions\nKeep the why with this draft\n1 activity entry\nTake it out of the browser\n\nDownload a file to share yourself; nothing is uploaded.\n\nDownload review file\nFor the reviewer: what changed, 0 images, blockers and unknowns · 18.3 KB (18,692 bytes)\nCopy Markdown\nDownload Markdown (.md)\nReview data (JSON)\nStoryblok plugin (JSON)\nShare the draft\n\nWhen Article Health is clear, open the center folder, mark the article publishable, and save it. Another person opens that same folder.\n\nOpen center folder\nPublishable for the public site, after this article is open from the center folder.\nSave center article\n\nRecords in this browser that you think the draft is ready for review, with 0 open comments and 1 decision note. It sends, assigns and publishes nothing, and clears on the next edit.\n\nKeep editing\nReady for review"
+    },
+    {
+      "t": "2026-12-24T20:16:46.558Z",
+      "step": "howto-health",
+      "health": "← Back to Review\nREVIEW CHECK\nArticle health\n×\n\nAttention: 0 blockers · 0 warnings · 10 suggestions\n\nNo blockers. This draft can be marked ready; warnings and suggestions do not gate review.\n\n26 of 26 eligible check types completed · 0 check types could not be checked.\n\nAnswer first — Met\nKey takeaways — Suggestion\n\nAdd a short top summary when the article has decisions, risks, or more than one next step.\n\nAdd key takeaways\nQuestion headings — Suggestion\n\nPhrase major headings as the questions readers ask. This heading does not read as a question.\n\nPhrase as a question\nFewer richer blocks — Did not run\n\nThis check did not run.\n\nMedia earns space — Did not run\n\nThis check did not run because the draft has no image.\n\nClean handoff — Did not run\n\nThis check did not run because the draft has no link.\n\nContent\n7 suggestions\nPreview\n1 suggestion\nEditorial guidance\n2 suggestions\nCould not be checked (4 items)\nCheck again"
+    },
+    {
+      "t": "2026-12-24T20:16:47.166Z",
+      "step": "reset-native-dialog",
+      "message": "Discard edits and the checkpoint for this draft?"
+    },
+    {
+      "t": "2026-12-24T20:16:47.607Z",
+      "step": "reset",
+      "dialogs": [
+        "Choose an article\n×\n\nBrowser-local\nDrafts stay on this device\n\nMy drafts\nNew blank draft\nNew support draft\nDuplicate current\n\nCreate a new draft, duplicate your current article, or import a .json / .md file to keep multiple drafts in this browser.\n\nTemplates and starters\nUPDATE EXISTING\nCreate and save your first draft\nLocal guide\nUpdate this article\nUSE A TEMPLATE\nHow-to article\n4 sections\nUse template\nARTICLE GOAL\nFix a problem\n4 sections\nUse this goal\nMore starting points\nMore Minimus Folio guides\nGUIDE\nUse reusable sections and Preview\nLocal guide\nOpen guide\nGUIDE\nCheck Article Health and export a review bundle\nLocal guide\nOpen guide\n\nDraft reset\nCurrent save state: Not saved.\n\nImport draft (.json, .md)\nReset current draft\nOpen center folder\nOpen center folder read-only\nSave center art"
+      ],
+      "lead": "Folio saves your draft when you close the page. Come back in the same browser to keep writing.",
+      "confirm": "Draft reset\nCurrent save state: Not saved."
+    },
+    {
+      "t": "2026-12-24T20:16:49.519Z",
+      "step": "firefox-footer",
+      "picker": false,
+      "footer": "Import draft (.json, .md)\nReset current draft\nOpen center folder\nSave center article\nCheck review file\nCheck catalog file",
+      "readOnlyHidden": true
+    },
+    {
+      "t": "2026-12-24T20:16:49.753Z",
+      "step": "firefox-open-center",
+      "chooser": {
+        "_page": {
+          "_type": "Page",
+          "_guid": "page@07899467129e38a9a3f357c0276df4b7"
+        },
+        "_elementHandle": {
+          "_type": "ElementHandle",
+          "_guid": "handle@b0330150cbc240f8685aaea273a44e60"
+        },
+        "_isMultiple": true
+      },
+      "toast": ""
+    }
+  ],
+  "problems": []
+}

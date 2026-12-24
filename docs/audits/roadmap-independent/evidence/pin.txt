@@ -1,0 +1,9 @@
+pwd=/agent/repos/minimus-folio
+remote=https://github.com/thegitpit/minimus-folio
+branch=cursor/roadmap-independent-audit-95ec
+HEAD=43c792f992102bf7e7429fea2ced36a240a0e2d6
+origin/main=43c792f992102bf7e7429fea2ced36a240a0e2d6
+dirty=0
+## cursor/roadmap-independent-audit-95ec
+node=v24.24.0
+date_utc=2026-12-24T20:13:51Z

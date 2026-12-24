@@ -1,0 +1,1 @@
+walk2 crashed after edited-starter-unchecked: locator.click timeout on hidden Rename button. Later walks filled the title by clicking the title field. This file preserves that failure.

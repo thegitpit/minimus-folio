@@ -1,0 +1,140 @@
+{
+  "pin": "8880e9f703948a04236e7fb26e0c0bda9a3eba57",
+  "demo": "http://127.0.0.1:18090/",
+  "browser": "Google Chrome 157.0.8103.50 headed on DISPLAY=:1",
+  "profile": "/tmp/folio-audit-8880e9f/chrome-profile-system",
+  "centerCopy": "/tmp/folio-audit-8880e9f/center/my-center",
+  "storage": "fresh Chrome user-data-dir; no household drafts; no live credentials",
+  "steps": [
+    {
+      "label": "observed",
+      "step": "playwright-headed-open-center",
+      "result": "showDirectoryPicker was a function. Open center folder did not show a native picker or a Help center list.",
+      "screenshot": "screenshots/95-playwright-headed-no-picker.png"
+    },
+    {
+      "label": "observed",
+      "step": "system-chrome-open-center",
+      "result": "Open center folder opened the GTK dialog titled Select where this site can save changes.",
+      "screenshot": "screenshots/96-gtk-folder-picker.png"
+    },
+    {
+      "label": "observed",
+      "step": "wrong-folder",
+      "result": "A mistaken folder pick showed The center folder has no catalog.json.",
+      "screenshot": "screenshots/97-wrong-folder-no-catalog.png"
+    },
+    {
+      "label": "observed",
+      "step": "write-permission",
+      "result": "After selecting my-center, Chrome asked Allow this site to edit files? http://127.0.0.1:18090 will be able to edit files in my-center.",
+      "screenshot": "screenshots/98-write-permission-prompt.png"
+    },
+    {
+      "label": "observed",
+      "step": "help-center-list",
+      "result": "Help center listed seven articles from my-center. The writable theme form was visible, including Save theme.",
+      "screenshot": "screenshots/99-writable-help-center-list.png"
+    },
+    {
+      "label": "observed",
+      "step": "open-publish-article",
+      "result": "Opened Publish a help center from Minimus Folio. The toast also repeated The center folder has no catalog.json from the earlier failed pick.",
+      "screenshot": "screenshots/100-publish-article-opened.png"
+    },
+    {
+      "label": "observed",
+      "step": "edit",
+      "result": "The opening paragraph then included Headed Chromium write check.",
+      "screenshot": "screenshots/101-article-edited.png"
+    },
+    {
+      "label": "observed",
+      "step": "save-center-article-disk",
+      "result": "After Save center article, articles/folio-publish-a-help-center.json and catalog.json hashes changed. The other six articles stayed identical to demo/sample-center. A toast appeared. Toast text is not readable in the kept screenshots.",
+      "screenshot": "screenshots/102-save-center-toast.png",
+      "disk": "evidence/headed-write-saved-article.json",
+      "hashes": "evidence/hashes-headed-write.txt"
+    },
+    {
+      "label": "unverified",
+      "step": "save-toast-text",
+      "result": "The save toast text could not be read from the screenshots."
+    },
+    {
+      "label": "observed",
+      "step": "editor-after-save",
+      "result": "The editor still showed Headed Chromium write check.",
+      "screenshot": "screenshots/103-after-save-sentence.png"
+    },
+    {
+      "label": "observed",
+      "step": "review-after-save",
+      "result": "Review showed 1 blocker · 3 suggestions. Center folder rows stayed Not approved / Not relevant.",
+      "screenshot": "screenshots/111-review-after-save.png"
+    },
+    {
+      "label": "observed",
+      "step": "health-click-miss",
+      "result": "A click intended for Article Health opened Run the local publishing workflow.",
+      "screenshot": "screenshots/112-health-click-opened-other-article.png"
+    },
+    {
+      "label": "observed",
+      "step": "same-session-reopen",
+      "result": "Reopening the same article from Choose an article showed the original paragraph without the saved sentence. Disk still had the sentence.",
+      "screenshot": "screenshots/104-same-session-reopen-old-text.png"
+    },
+    {
+      "label": "observed",
+      "step": "reload",
+      "result": "Reload kept the browser copy without the saved sentence. The Help center list was gone until the folder was opened again.",
+      "screenshot": "screenshots/105-reload-browser-copy-old-text.png"
+    },
+    {
+      "label": "observed",
+      "step": "reopen-folder-after-reload",
+      "result": "Opening my-center again listed Publish a help center from Minimus Folio (folder differs) and Run the local publishing workflow (folder differs).",
+      "screenshot": "screenshots/106-folder-differs-list.png"
+    },
+    {
+      "label": "observed",
+      "step": "folder-differs-confirm",
+      "result": "Confirm text: The folder copy of \"Publish a help center from Minimus Folio\" differs from the copy in this browser. Load the folder copy, or keep the browser copy?",
+      "screenshot": "screenshots/107-folder-differs-confirm.png"
+    },
+    {
+      "label": "observed",
+      "step": "load-folder-copy",
+      "result": "OK loaded the folder copy. The editor showed Headed Chromium write check. again.",
+      "screenshot": "screenshots/108-loaded-folder-copy.png"
+    },
+    {
+      "label": "observed",
+      "step": "review-writable-loaded",
+      "result": "Review on the writable loaded article showed 1 blocker · 3 suggestions.",
+      "screenshot": "screenshots/109-review-writable-blocker.png"
+    },
+    {
+      "label": "observed",
+      "step": "cancel-keeps-browser-copy",
+      "result": "Cancel on the other article's folder-differs prompt showed Kept the browser copy. and opened Run the local publishing workflow.",
+      "screenshot": "screenshots/110-kept-browser-copy.png"
+    },
+    {
+      "label": "unverified",
+      "step": "add-to-center-writable",
+      "result": "Add to center was not clicked on this writable walk."
+    },
+    {
+      "label": "unverified",
+      "step": "article-health-drawer-writable",
+      "result": "Review badge showed 1 blocker. The Article Health drawer contents on the writable path were not captured."
+    },
+    {
+      "label": "inferred",
+      "step": "same-session-stale-open",
+      "result": "The same-session reopen likely loaded an in-memory folder copy from the first open, because disk still had the saved sentence and a later folder re-open restored it."
+    }
+  ]
+}

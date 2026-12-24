@@ -32,7 +32,7 @@ Each claim is labeled **observed**, **inferred**, **assumed**, or **unverified**
 
 **Claim.** Sample center articles can be reviewed like drafts.  
 **Challenge.** Unedited **Publish a help center from Minimus Folio** was blocked by **Protected source baseline unavailable**.  
-**Answer.** Center-article review download failed on the read-only open used here. Write-capable open was **unverified**. **observed** for the read-only path
+**Answer.** Center-article review download failed on the read-only open. On the later writable Chrome open, Review still showed **1 blocker · 3 suggestions**. The writable Article Health drawer contents remain **unverified**. **observed** for the Review badge
 
 ## Publish specialist
 
@@ -46,6 +46,10 @@ Each claim is labeled **observed**, **inferred**, **assumed**, or **unverified**
 **Claim.** Read-only folder open is enough to add a draft.  
 **Challenge.** After the folder listed seven articles, **Add to center** still said to open the center folder.  
 **Answer.** Read-only open is not enough to add. The message does not say that. **observed**
+
+**Claim.** Headed Chromium cannot save a center article.  
+**Challenge.** Headed Google Chrome opened `my-center` with write permission and **Save center article** changed the article file on disk.  
+**Answer.** Write-folder save is **observed** in headed Chrome. Playwright headed Chromium still did not present a native picker. Same-session reopen then showed the pre-save paragraph. **observed**
 
 ## Non-coder specialist
 
@@ -62,12 +66,18 @@ Each claim is labeled **observed**, **inferred**, **assumed**, or **unverified**
 **Challenge.** Firefox **Open center folder** opened a file chooser.  
 **Answer.** Firefox can start a folder pick. Write access through File System Access is absent. Read-only labeling is weaker than Chromium. **observed**
 
+**Claim.** A first-time Chrome user can save to a center folder and then reopen the saved article.  
+**Challenge.** Headed Chrome wrote the edited paragraph to disk. Same-session reopen showed the paragraph from before the save.  
+**Answer.** Folder save worked. Reopening the same article in that session did not show the saved sentence. **observed**
+
 ## Cross-exam result
 
 The high findings survive:
 
 1. Default loop does not publish the visitor's article.
 2. Publish remains a CLI step.
-3. Read-only sample center articles can be blocked from review download.
+3. Sample center articles can be blocked from review download. Writable Review still showed 1 blocker.
+
+Finding 7 is closed: headed Chrome write-folder save was observed. Finding 15 stays open: same-session reopen hid the save.
 
 The first-walk starter blocker does not survive as a standing defect. Timing evidence stays in the folder.

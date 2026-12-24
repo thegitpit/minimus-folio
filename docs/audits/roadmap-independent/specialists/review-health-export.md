@@ -13,17 +13,21 @@ Label key: **observed**, **inferred**, **assumed**, **unverified**.
 - Health can say **0 check types could not be checked** and **Could not be checked (4 items)** on the same drawer. The four items are support and reference checks. `screenshots/52-unchecked-expanded.png`
 - Sample center article opened read-only: **1 blocker**, **Protected source baseline unavailable**, download off. `screenshots/93-center-health-unedited.png`
 - Immediate Review on the first walk showed **Preparing review file…**. That state cleared after waiting. `screenshots/09-review-starter.png`, `screenshots/15-review-own.png`
+- Sample center article opened writable in headed Chrome, after save: Review **1 blocker · 3 suggestions**. Center folder rows stayed **Not approved** / **Not relevant**. `screenshots/111-review-after-save.png`
+- After loading the folder copy, Review again showed **1 blocker · 3 suggestions**. `screenshots/109-review-writable-blocker.png`
 
 ## Inferred
 
 - Suggestions do not stop export, which matches the README. Placeholder template text can leave with the file.
 - A person who opens Review during **Preparing review file…** may think download is broken.
+- The writable Review blocker is likely the same center-article baseline block seen on the read-only open. The drawer text on the writable path was not captured, so that match is inferred.
 
 ## Unverified
 
 - Import of the downloaded JSON back into a second browser profile.
 - 2 MB import refusal on this walk.
+- Article Health drawer contents on the writable center article. A click intended for that row opened **Run the local publishing workflow**. `screenshots/112-health-click-opened-other-article.png`
 
 ## Usefulness note
 
-Health-check and export work for starter and own drafts. They fail for the sample center article on the read-only open used here.
+Health-check and export work for starter and own drafts. They fail for the sample center article on the read-only open used here. Writable Review still showed 1 blocker.

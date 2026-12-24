@@ -1,0 +1,32 @@
+# Disposable copy of demo/sample-center at /tmp/folio-audit-8880e9f/center/my-center
+# Labels: hashes are observed from sha256sum.
+
+## Before headed write save
+# evidence/hashes-headed-write-before.txt
+be9265d71f560031da4ec89fe323d77326eb32123b9cfd63eacde6806c68ab04  articles/folio-publish-a-help-center.json
+4edbd7d8ada04bd8e93aa6442c42e464c57f1b547c8bf6034f3eba88298b2eb4  catalog.json
+
+## After Save center article
+# evidence/hashes-headed-write-after.txt
+d6ef0a2254a9ee26780452fa8dbe7ced98d7dfca6f2d6d36fe1b34870d032702  articles/folio-publish-a-help-center.json
+166d089d8e17ea5d2a57e4d5d32b71c68dcc1e3f20bed79d318f8e8f35236b4d  catalog.json
+
+## Later catalog rewrite, article unchanged
+# catalog.json mtime 2026-12-24T20:34:52Z
+# folio-publish-a-help-center catalog updated field 2026-12-24T20:34:52.945Z
+# article file mtime stayed 2026-12-24T20:34:35Z
+# cause of the later catalog rewrite: unverified
+aa5bd62648f813f0a1c5a3dab986dadf1b3277feb2e63e798eae5e26c5777a2b  catalog.json
+d6ef0a2254a9ee26780452fa8dbe7ced98d7dfca6f2d6d36fe1b34870d032702  articles/folio-publish-a-help-center.json
+
+## Other articles after the walk, compared with demo/sample-center
+SAME folio-check-a-publish.json
+DIFF folio-publish-a-help-center.json
+SAME folio-review-a-draft.json
+SAME folio-rollback-a-publish.json
+SAME folio-run-the-local-workflow.json
+SAME folio-save-a-draft.json
+SAME folio-share-a-draft.json
+
+## Saved sentence on disk after reopen and reload
+Headed Chromium write check. present in articles/folio-publish-a-help-center.json

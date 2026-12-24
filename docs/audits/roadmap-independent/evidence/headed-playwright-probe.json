@@ -1,0 +1,31 @@
+{
+  "log": [
+    {
+      "t": "2026-12-24T20:28:45.902Z",
+      "step": "first-screen",
+      "title": "Writer · Minimus Folio",
+      "picker": "function",
+      "save": "Not saved"
+    },
+    {
+      "t": "2026-12-24T20:28:46.711Z",
+      "step": "choose-article",
+      "hasOpenCenter": true,
+      "hasReadOnly": true,
+      "hasSave": true
+    },
+    {
+      "t": "2026-12-24T20:28:50.738Z",
+      "step": "after-open-center-click",
+      "chooser": {
+        "kind": "no-filechooser",
+        "error": "page.waitForEvent: Timeout 4000ms exceeded while waiting for event \"filechooser\"\n=========================== logs ===========================\nwaiting for event \"filechooser\"\n============================================================"
+      },
+      "toast": "",
+      "dialogStillOpen": true,
+      "dialogHasHelpCenter": false,
+      "dialogHasReadOnlyTheme": false,
+      "snippet": "TEMPLATE\nHow-to article\n4 sections\nUse template\nARTICLE GOAL\nFix a problem\n4 sections\nUse this goal\nMore starting points\nMore Minimus Folio guides\nGUIDE\nUse reusable sections and Preview\nLocal guide\nOpen guide\nGUIDE\nCheck Article Health and export a review bundle\nLocal guide\nOpen guide\nImport draft (.json, .md)\nReset current draft\nOpen center folder\nOpen center folder read-only\nSave center article"
+    }
+  ]
+}

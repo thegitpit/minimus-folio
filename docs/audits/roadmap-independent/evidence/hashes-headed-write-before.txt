@@ -1,0 +1,2 @@
+be9265d71f560031da4ec89fe323d77326eb32123b9cfd63eacde6806c68ab04  /tmp/folio-audit-8880e9f/center/my-center/articles/folio-publish-a-help-center.json
+4edbd7d8ada04bd8e93aa6442c42e464c57f1b547c8bf6034f3eba88298b2eb4  /tmp/folio-audit-8880e9f/center/my-center/catalog.json

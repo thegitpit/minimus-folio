@@ -16,13 +16,14 @@ This audit asks whether a non-coder can draft, review, health-check, export, and
 | --- | --- |
 | pwd | `/agent/repos/minimus-folio` |
 | remote | `https://github.com/thegitpit/minimus-folio` |
-| branch at pin | `main` tracking `origin/main` |
-| HEAD / pin SHA | `8880e9f703948a04236e7fb26e0c0bda9a3eba57` |
+| branch at pin | `cursor/writable-center-research-gaps-f551` tracking `origin/main` |
+| HEAD / pin SHA | `c1a0da0276f3dd323aa63a672ee870d5caf8fe2b` |
 | dirty at pin | clean (`git status --porcelain` empty) |
-| prior audit pin | `43c792f992102bf7e7429fea2ced36a240a0e2d6` |
-| audit branch | `cursor/headed-chromium-write-folder-2ddc` |
+| prior write-walk pin | `ec334b303e660a27ae1012708f49ea7028d22ba1` |
+| prior write-walk merge | `4505b1d314f18f91ee4124ebabe00a0249914b66` |
+| audit branch | `cursor/writable-center-research-gaps-f551` |
 
-The first walks ran at `http://127.0.0.1:18080/` and `http://127.0.0.1:18081/`. The headed Chromium write-folder walk ran at `http://127.0.0.1:18090/` against a disposable copy of `demo/sample-center`. Browser storage was a fresh Playwright context or a fresh Chrome user-data directory. No household drafts. No live credentials. GitHub Pages and other serving hosts were not opened.
+The first walks ran at `http://127.0.0.1:18080/` and `http://127.0.0.1:18081/`. The headed Chromium write-folder walk ran at `http://127.0.0.1:18090/`. The later gap walk that first closed the three unverified items ran at `http://127.0.0.1:18100/` on pin `ec334b3`. The current-pin re-walk ran at `http://127.0.0.1:18110/` against a disposable copy of `demo/sample-center`. Browser storage was a fresh Playwright context or a fresh Chrome user-data directory. No household drafts. No live credentials. GitHub Pages and other serving hosts were not opened.
 
 ## Verdict
 
@@ -30,7 +31,9 @@ The first walks ran at `http://127.0.0.1:18080/` and `http://127.0.0.1:18081/`. 
 
 The four-step demo teaches a correction, a comparison, Preview, and a bundled help center. It does not publish the visitor's article. Publishing still needs a center folder, a terminal, Node, and `publish-center.mjs`. Opening the sample center read-only lets a person inspect articles, but Article Health then blocks the review download with **Protected source baseline unavailable**.
 
-Headed Google Chrome did open a disposable sample center with write access and write one edited article to disk. Reopening that article in the same session then showed the paragraph from before the save. Loading the folder copy after a reload restored the saved sentence. Review on the writable article still showed **1 blocker**.
+Headed Google Chrome did open a disposable sample center with write access and write one edited article to disk. Reopening that article in the same session then showed the paragraph from before the save. Loading the folder copy after a reload restored the saved sentence.
+
+On the current pin, **Save center article** toasted `Saved Publish a help center from Minimus Folio to the my-center folder.` The Article Health drawer on that writable article still showed **Protected source baseline unavailable**, with no editable content target, and Review download stayed off. **Add to center** on the writable folder wrote the new article to disk and opened it. The Help center list stayed at seven articles until the folder was opened again.
 
 Folio becomes more useful when those gaps close, without giving up the browser-local boundary:
 
@@ -38,7 +41,8 @@ Folio becomes more useful when those gaps close, without giving up the browser-l
 2. Let a person who can open a center folder also health-check and export that article.
 3. Make folder, read-only, and Add to center messages match the folder that is actually open.
 4. Keep a center-article save visible when the same article is opened again from that folder.
-5. Keep publish possible without a hosted backend. If the intended user cannot run Node, the product is not yet useful for that person.
+5. After **Add to center**, show the new article in the Help center list without asking the person to open the folder again.
+6. Keep publish possible without a hosted backend. If the intended user cannot run Node, the product is not yet useful for that person.
 
 ## How to read this folder
 
@@ -59,6 +63,7 @@ Claim labels used throughout: **observed**, **inferred**, **assumed**, **unverif
 - The first walks used Chromium and Firefox through Playwright on loopback. They clicked, typed, downloaded, searched, reloaded, and opened a disposable copy of `demo/sample-center`.
 - Native Chromium folder-picker write access stayed **unverified** in the headless run and in a later Playwright headed probe. Read-only folder open through the directory file input was **observed**.
 - The later write-folder walk used system Google Chrome 157 on a headed desktop, a disposable `my-center` copy, and unused loopback port `18090`.
+- The gap walk used system Google Chrome 157, a disposable profile, a disposable `my-center` copy, and unused loopback ports `18100` then `18110`.
 - `npm run verify` is the docs-change check for this pull request. Static preview files were not changed.
 
 ## Failed evidence kept
@@ -71,6 +76,9 @@ Claim labels used throughout: **observed**, **inferred**, **assumed**, **unverif
 - Playwright headed Chromium `Open center folder` also did not present a native picker. `evidence/headed-playwright-probe.json`, `screenshots/95-playwright-headed-no-picker.png`.
 - The first system-Chrome folder pick selected the wrong folder and showed **The center folder has no catalog.json.** `screenshots/97-wrong-folder-no-catalog.png`.
 - After a successful write save, same-session reopen showed the pre-save paragraph. `screenshots/104-same-session-reopen-old-text.png`, `evidence/walk6-failed.txt`.
-- The save toast after **Save center article** is present in the screenshot, but its text is not readable. `screenshots/102-save-toast-unreadable.png`.
+- The save toast after **Save center article** is present in the screenshot, but its text is not readable. `screenshots/102-save-toast-unreadable.png`, `screenshots/117-c1a0da0-save-toast-behind-overlay.png`.
 - A click intended for Article Health on the writable article opened **Run the local publishing workflow**. `screenshots/112-health-click-opened-other-article.png`.
+- The first gap-walk picker path used a trailing slash. Enter closed the dialog and did nothing. `screenshots/126-ec334b3-picker-enter-nothing.png`.
+- On the current pin, a CDP click and missed xdotool clicks did not open the native picker. The hidden toast read **The center folder could not be opened for writing. Try Open center folder read-only.** `screenshots/129-xdotool-picker-miss.png`, `evidence/walk7-failed.txt`.
+- After **Add to center**, the Help center list stayed at seven articles until the folder was opened again. `screenshots/124-c1a0da0-list-stale-after-add.png`.
 - Node 22.24.0 served the already-built demo (`evidence/node22-serve.txt`) even though `package.json` asks for Node 24+. Full `verify` on Node 22 was not run.

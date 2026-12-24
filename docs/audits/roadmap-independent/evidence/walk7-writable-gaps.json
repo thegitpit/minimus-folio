@@ -1,0 +1,62 @@
+{
+  "pin": "c1a0da0276f3dd323aa63a672ee870d5caf8fe2b",
+  "prior_gap_walk_pin": "ec334b303e660a27ae1012708f49ea7028d22ba1",
+  "demo": "http://127.0.0.1:18110/",
+  "center_copy": "/tmp/folio-audit-c1a0da0/center/my-center",
+  "chrome": "Google Chrome 157.0.8103.50",
+  "profile": "/tmp/folio-audit-c1a0da0/chrome-profile",
+  "labels": {
+    "save_toast": "observed",
+    "writable_health_drawer": "observed",
+    "add_to_center_writable": "observed",
+    "help_center_list_stale_until_reopen": "observed",
+    "save_toast_behind_overlay": "observed"
+  },
+  "gaps": {
+    "save_toast": {
+      "text": "Saved Publish a help center from Minimus Folio to the my-center folder.",
+      "source": "CDP read of .toast after a later Save center article on the same writable article; toastHidden false",
+      "screenshot_legibility": "dimmed behind the Choose an article overlay"
+    },
+    "article_health_drawer": {
+      "article": "Publish a help center from Minimus Folio",
+      "header": "Blocked: 1 blocker · 0 warnings · 3 suggestions",
+      "blocker": "Protected source baseline unavailable",
+      "blocker_detail": "The immutable revision baseline is unavailable, so protected-source integrity cannot be verified.",
+      "editable_target": false,
+      "download_review_file": "disabled; 1 blocker must be fixed before this download."
+    },
+    "add_to_center": {
+      "prompts": {
+        "center_id": "writable-add-check",
+        "path": "/writable-add-check",
+        "category": "Writing"
+      },
+      "toast": "Added \"Writable add to center check\" to the center. The earlier draft is still in My drafts.",
+      "disk_article": "articles/writable-add-check.json",
+      "catalog_entry": {
+        "id": "writable-add-check",
+        "path": "/writable-add-check",
+        "category": "Writing"
+      },
+      "editor": "?draft=writable-add-check",
+      "help_center_list_immediately": "still 7 articles",
+      "help_center_list_after_folder_reopen": "8 articles, including Writable add to center check"
+    }
+  },
+  "disk": {
+    "changed": [
+      "articles/folio-publish-a-help-center.json",
+      "catalog.json",
+      "articles/writable-add-check.json"
+    ],
+    "unchanged_sample_articles": [
+      "articles/folio-check-a-publish.json",
+      "articles/folio-review-a-draft.json",
+      "articles/folio-rollback-a-publish.json",
+      "articles/folio-run-the-local-workflow.json",
+      "articles/folio-save-a-draft.json",
+      "articles/folio-share-a-draft.json"
+    ]
+  }
+}

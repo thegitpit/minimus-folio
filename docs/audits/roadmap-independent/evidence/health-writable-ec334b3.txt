@@ -1,0 +1,69 @@
+← Back to Review
+REVIEW CHECK
+Article health
+×
+
+Blocked: 1 blocker · 0 warnings · 3 suggestions
+
+Fix the blockers before marking this draft ready.
+
+33 of 33 eligible check types completed · 0 check types could not be checked.
+
+Answer first — Met
+Key takeaways — Suggestion
+
+Add a short top summary when the article has decisions, risks, or more than one next step.
+
+Add key takeaways
+Question headings — Suggestion
+
+Phrase major headings as the questions readers ask. This heading does not read as a question.
+
+Phrase as a question
+Fewer richer blocks — Met
+Media earns space — Did not run
+
+This check did not run because the draft has no image.
+
+Clean handoff — Met
+Protected content
+Blocker
+Protected source baseline unavailable
+
+The immutable revision baseline is unavailable, so protected-source integrity cannot be verified.
+
+This finding has no editable content target.
+Go to content
+Preview
+1 suggestion
+Suggestion
+Preview never built
+
+Open Preview when you want to inspect the rendering.
+
+This finding has no editable content target.
+Go to content
+Editorial guidance
+2 suggestions
+Suggestion
+Key takeaways
+
+Add a short top summary when the article has decisions, risks, or more than one next step.
+
+Choose what to publish
+
+Go to content
+Suggestion
+Question headings
+
+Phrase major headings as the questions readers ask. This heading does not read as a question.
+
+Choose what to publish
+
+Go to content
+Could not be checked (4 items)
+Check type support issue empty: This check runs on a support profile.
+Check type support resolution empty: This check runs on a support profile.
+Check type reference heading missing: This check runs on a reference profile.
+Check type reference facts empty: This check runs on a reference profile.
+Check again

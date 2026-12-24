@@ -1,0 +1,12 @@
+pwd=/agent/repos/minimus-folio
+remote=https://github.com/thegitpit/minimus-folio
+branch=cursor/writable-center-research-gaps-f551
+HEAD=c1a0da0276f3dd323aa63a672ee870d5caf8fe2b
+origin/main=c1a0da0276f3dd323aa63a672ee870d5caf8fe2b
+dirty=0
+## cursor/writable-center-research-gaps-f551...origin/main
+prior_walk_pin=ec334b303e660a27ae1012708f49ea7028d22ba1
+prior_write_walk_merge=4505b1d314f18f91ee4124ebabe00a0249914b66
+node=v24.24.0
+Google Chrome 157.0.8103.50 
+date_utc=2026-12-24T21:36:48Z

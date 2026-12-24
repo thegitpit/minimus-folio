@@ -1,0 +1,19 @@
+{
+  "helpUrl": "mailto:hello@minimus.digital",
+  "article_ids": [
+    "folio-save-a-draft",
+    "folio-publish-a-help-center",
+    "folio-check-a-publish",
+    "folio-rollback-a-publish",
+    "folio-run-the-local-workflow",
+    "folio-review-a-draft",
+    "folio-share-a-draft",
+    "writable-add-check"
+  ],
+  "added": {
+    "id": "writable-add-check",
+    "path": "/writable-add-check",
+    "category": "Writing",
+    "updated": "2026-12-24T21:40:30.459Z"
+  }
+}

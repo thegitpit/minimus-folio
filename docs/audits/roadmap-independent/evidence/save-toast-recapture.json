@@ -1,0 +1,10 @@
+{
+  "pin": "c1a0da0276f3dd323aa63a672ee870d5caf8fe2b",
+  "href": "http://127.0.0.1:18110/?draft=folio-publish-a-help-center",
+  "action": "Choose an article, then Save center article, on the already edited writable article",
+  "toastHidden": false,
+  "toastText": "Saved Publish a help center from Minimus Folio to the my-center folder.",
+  "dialogOpen": true,
+  "label": "observed",
+  "screenshot_note": "The toast remains dimmed behind the dialog overlay in screenshots/118-c1a0da0-save-toast-recapture.png"
+}

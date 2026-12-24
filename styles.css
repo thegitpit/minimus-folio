@@ -223,6 +223,13 @@ textarea:focus-visible,
   margin: 0;
 }
 
+.demo-path p a {
+  display: inline;
+  padding-block: var(--space-2);
+  color: var(--accent-dark);
+  font-weight: 700;
+}
+
 .concept-boundary.demo-path strong {
   letter-spacing: 0;
   text-transform: none;
@@ -1258,7 +1265,7 @@ textarea:focus-visible,
   background: var(--green-soft);
 }
 
-.writer-document__header h1[aria-readonly="true"] {
+.writer-document__header h1[contenteditable="false"] {
   cursor: default;
 }
 
@@ -5890,6 +5897,11 @@ textarea:focus-visible,
 
 .folio-header__primary > .quiet-button {
   white-space: nowrap;
+}
+
+.folio-header__primary > a.quiet-button {
+  display: inline-flex;
+  align-items: center;
 }
 
 .folio-topbar__group--status {

@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { chromium, expect, firefox, webkit } from "@playwright/test";
 import { PRACTICE_MISTAKE, guides } from "./guides.js";
 
+const SITE = "https://minimus.digital/folio/";
 const root = resolve(process.env.DEMO_ROOT || "dist-demo");
 const shots = resolve(".artifacts/demo-path");
 const { createDemoServer } = await import(pathToFileURL(resolve(root, "serve.mjs")).href);
@@ -79,13 +80,16 @@ describe("Demo path", { concurrency: 3 }, () => {
           await drawer.locator('[data-action="close-drawer"]:visible').first().click();
 
           await expect(path).toContainText("Step 3 of 4");
-          await next.click();
+          await next.focus();
+          await page.keyboard.press("Enter");
           const corrected = page.locator("[data-article-canvas]").getByText("Folio saves your draft as you type.");
           await expect(corrected).toBeInViewport();
           await shot("3-preview");
 
           await expect(path).toContainText("Step 4 of 4");
           await expect(page.locator("[data-mapping-receipt]")).toBeHidden();
+          // The preview button is gone, so the keyboard moves on to the link that replaced it.
+          await expect(path.locator("[data-demo-path-link]")).toBeFocused();
           const [help] = await Promise.all([
             context.waitForEvent("page"),
             path.getByRole("link", { name: "Open the help center" }).click(),
@@ -96,17 +100,13 @@ describe("Demo path", { concurrency: 3 }, () => {
           await help.screenshot({ path: resolve(shots, `${name}-${size}-4-help.png`) });
           await help.close();
           await expect(path).toContainText("That is Folio.");
+          await expect(path.getByRole("link", { name: "Back to minimus.digital" })).toHaveAttribute("href", SITE);
           await shot("5-done");
 
-          // The correction survives a reload, and Start over brings the mistake back.
+          // The correction and the finished steps survive a reload. Start over brings the mistake back.
           await page.reload();
-          await expect(path).toContainText("Step 2 of 4");
+          await expect(path).toContainText("That is Folio.");
           await expect(editor).not.toContainText(PRACTICE_MISTAKE);
-          await next.click();
-          await drawer.locator('[data-action="close-drawer"]:visible').first().click();
-          await next.click();
-          const [again] = await Promise.all([context.waitForEvent("page"), path.getByRole("link").click()]);
-          await again.close();
           page.once("dialog", (dialog) => dialog.accept());
           await path.getByRole("button", { name: "Start over" }).click();
           await expect(path).toContainText("Step 1 of 4");
@@ -116,10 +116,142 @@ describe("Demo path", { concurrency: 3 }, () => {
 
           await path.getByRole("button", { name: "Close the demo steps" }).click();
           await expect(path).toBeHidden();
+          await page.reload();
+          await expect(editor).toContainText(PRACTICE_MISTAKE);
+          await expect(path).toBeHidden();
           assert.deepEqual(problems, []);
           await context.close();
         });
       }
+    });
+  }
+});
+
+// What the last button promises: a visitor's own article can be finished, downloaded, and found again.
+describe("Your own article", { concurrency: 3 }, () => {
+  const server = createDemoServer();
+  const hosted = "https://folio.example";
+  let origin;
+  before(async () => {
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    origin = `http://127.0.0.1:${server.address().port}`;
+  });
+  after(() => server.close());
+
+  for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) {
+    test(name, async (t) => {
+      const browser = await engine.launch().catch((error) => {
+        if (process.env.CI || !error.message.includes("Executable doesn't exist")) throw error;
+        return null;
+      });
+      if (!browser) return t.skip(`run: pnpm exec playwright install ${name}`);
+      t.after(() => browser.close());
+      const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: true });
+      // The hosted demo has its own address. Serve the same files there.
+      await context.route(`${hosted}/**`, async (route) => {
+        const { pathname, search } = new URL(route.request().url());
+        await route.fulfill({ response: await route.fetch({ url: origin + pathname + search }) });
+      });
+      const page = await context.newPage();
+      const problems = [];
+      page.on("pageerror", (error) => problems.push(error.message));
+      page.setDefaultTimeout(8000);
+      const title = page.locator("[data-writer-title]");
+      const editor = page.locator("[data-writer-editor] .ProseMirror");
+      const saved = page.locator("[data-save-state]").first();
+      const review = page.locator("[data-review-dialog]");
+      const drawer = page.locator("[data-drawer]");
+      const open = async (address) => {
+        await page.goto(address);
+        await expect(editor).toBeVisible();
+      };
+      const choose = async (action) => {
+        await page.locator('[data-action="articles"]:visible').click();
+        await page.locator(`[data-action="${action}"]:visible`).click();
+      };
+      const finish = async () => {
+        await expect(saved).toHaveText("Saved in this browser");
+        await page.locator('[data-surface="review"]:visible').click();
+        const file = review.locator("[data-review-bundle-download]");
+        await expect(file).toBeEnabled();
+        const [download] = await Promise.all([page.waitForEvent("download"), file.click()]);
+        assert.match(download.suggestedFilename(), /\.html$/u);
+        await review.locator('[data-action="mark-ready"]').click();
+        await expect(page.locator("[data-review-ready-mark]")).toHaveAttribute("data-state", "ready");
+      };
+
+      await open(hosted);
+      await page.evaluate(() => localStorage.setItem("folio.demo.guides.demo-path.v1",
+        JSON.stringify({ compared: true, previewed: true, published: true })));
+      await page.reload();
+      const next = page.locator("[data-demo-path-next]");
+      await next.click();
+      await expect.poll(() => page.evaluate(() => getSelection().toString())).toBe(PRACTICE_MISTAKE);
+      await page.keyboard.type("as you type");
+      await expect(next).toHaveText("Write my own article");
+      await next.click();
+      await expect(page).toHaveURL(/draft=draft-/u);
+      await expect(page.locator("[data-started-by]")).toBeHidden();
+
+      // An empty draft is not worth reopening.
+      await open(hosted);
+      await expect(title).toHaveText("Create and save your first draft");
+      await choose("new-custom-draft");
+      await title.fill("Change your billing email");
+      await editor.click();
+      await page.keyboard.type("Open Settings and choose Billing. Type the new address and save.");
+      await finish();
+
+      // A plain visit comes back to the article, and the guide is still one click away.
+      await open(hosted);
+      await expect(title).toHaveText("Change your billing email");
+      await expect(editor).toContainText("choose Billing");
+      await expect(page.locator("[data-toast]")).toContainText('Reopened "Change your billing email".');
+      await open(`${hosted}/?draft=existing`);
+      await expect(title).toHaveText("Create and save your first draft");
+
+      await open(hosted);
+      await choose("duplicate-current-draft");
+      await expect(title).toHaveText("Change your billing email (copy)");
+      await finish();
+
+      await choose("new-support-draft");
+      await title.fill("The invoice went to the wrong address");
+      for (const section of ["Issue", "Resolution"]) {
+        await editor.locator(`h2:text-is("${section}") + p`).click();
+        await page.keyboard.type(`${section} text for this article.`);
+      }
+      await finish();
+
+      // Protected content from somewhere else still needs its original.
+      await page.locator('[data-action="articles"]:visible').click();
+      await page.locator("[data-import-draft-input]").setInputFiles({
+        name: "storyblok-story.json",
+        mimeType: "application/json",
+        buffer: Buffer.from(JSON.stringify({ story: { name: "Imported story", content: {
+          _uid: "page-1", component: "kb_article", title: "Imported story",
+          body: [
+            { _uid: "h-1", component: "heading_block", text: "Overview", level: 2 },
+            { _uid: "custom-99", component: "promo_banner", badge: "New" },
+          ],
+        } } })),
+      });
+      await expect(title).toHaveText("Imported story");
+      await expect(saved).toHaveText("Saved in this browser");
+      const blocked = async () => {
+        await page.locator('[data-surface="review"]:visible').click();
+        await expect(review.locator("[data-review-bundle-download]")).toBeDisabled();
+        await review.locator('[data-action="issues"]').click();
+        await expect(drawer).toContainText("Protected integrity unchecked");
+        await drawer.locator('[data-action="close-drawer"]:visible').first().click();
+      };
+      await blocked();
+
+      // A copy on this computer still asks who is starting, for people who share a center.
+      await open(origin);
+      await choose("new-custom-draft");
+      await expect(page.locator("[data-started-by]")).toBeVisible();
+      assert.deepEqual(problems, []);
     });
   }
 });

@@ -12,8 +12,9 @@ The demo runs offline. The four steps are tested in Chromium, Firefox, and WebKi
 
 Follow the four steps at the top: correct the first sentence, see what changed,
 preview the article, and open the finished help center at /help/. Wait for
-"Saved in this browser" and reload to see your edit persist. A new draft asks once who is starting it and saves that name
-as a decision note titled "Started by". Select Preview to read your draft, or Review to compare
+"Saved in this browser" and reload to see your edit persist. If your own draft
+was the last thing you saved, it opens next time. A new draft asks once who is
+starting it and saves that name as a decision note titled "Started by". Select Preview to read your draft, or Review to compare
 revisions, read the six writing standards, and download a review file.
 Revision compare stays empty until you change the draft or save a checkpoint.
 The starter guide includes labeled sample comparison data. Media earns space

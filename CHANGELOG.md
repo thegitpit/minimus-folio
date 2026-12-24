@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Drafts in **My drafts** can be marked ready and downloaded as a review file. Before, Article Health blocked every one of them with "Protected source baseline unavailable", including the draft behind **Write my own article**. A draft with protected content from another system is still blocked, because Folio has no original to check it against.
+- Folio reopens your own draft when it was the last thing you saved. The starter guide stays under **Choose an article**. An empty draft is not reopened.
+- The four steps remember where you left off, and stay closed once you close them. **Start over** or resetting the starter guide brings them back.
+- The hosted demo no longer asks who is starting a draft, unless a center folder is open. A copy on your own computer still asks.
+- Writer links to minimus.digital from the header and from the end of the four steps.
+- An optional `siteLinks` list in `catalog.json` adds links to the header of a published help center. The sample center uses it for the live demo and minimus.digital. A center without it publishes the same pages as before.
+- Pressing **Preview the article** with a keyboard moves on to the next step instead of losing your place, and the article title no longer carries a label that headings do not support.
 - A help center can be published at the base its article paths already start with, such as `--base /help/` with an article at `/help/save`. The page keeps that address, and its file is now `save/index.html` in the public directory, where the link points. Before, the file was `help/save/index.html` and the link did not reach it. Article paths and approvals do not change. The next publish moves those files, and rollback brings the earlier ones back.
 - Publish stops when an article would take the address of the home page or of another article, and names the articles.
 - Search, pictures, and the logo load on every published page, including on hosts that do not add a slash to the end of page addresses. Before, those hosts showed them only on the home page. The first publish after this change lists every page file as updated. No article changes, and approvals stay current.

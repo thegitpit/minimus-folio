@@ -73,7 +73,7 @@ import {
   saveCenterTheme,
   saveScreenshotSlot,
 } from "./center-folder.js";
-import { approveCenterArticle, publicationRevision, publishCenter } from "./scripts/publish-center.mjs";
+import { approveCenterArticle, publicationRevision, publishCenter, readCenterRevisions } from "./scripts/publish-center.mjs";
 import { importMarkdownInbox } from "./scripts/folio-local.mjs";
 import { reviewChanges } from "./scripts/short-review.mjs";
 import { generateReleaseNotes } from "./scripts/generate-release-notes.mjs";
@@ -1086,6 +1086,9 @@ test("Review file badges, section kinds, and article goal summaries", async () =
   assert.equal(isDraftSummary({ ...oldHowTo, document_id: "new" }), true);
   assert.equal(isDraftSummary({ ...oldHowTo, document_id: "fix-a-problem" }), true);
   assert.equal(isDraftSummary({ ...oldHowTo, document_id: "existing" }), false);
+  assert.equal(isDraftSummary({ ...oldHowTo, start_kind: "blank", document_id: "draft-billing-1" }), true);
+  assert.equal(isDraftSummary({ ...oldHowTo, start_kind: "blank", document_id: "scratch" }), true);
+  assert.equal(isDraftSummary({ ...oldHowTo, start_kind: "blank", document_id: "new" }), false);
   const goalSummary = createDraftSummary({
     savedAt, title: "Fix a problem", startKind: "template", documentId: "fix-a-problem",
     previewState: "never_built", reviewState: "draft", document: { type: "doc", content: [] },
@@ -6684,8 +6687,31 @@ test("Publish the public directory prefixes the article href with the base", asy
     assert.equal(report.published[0].href, "/minimus-folio/help/reset-password");
     assert.match(home, /href="\/minimus-folio\/help\/reset-password"/);
     assert.match(home, /href="\/minimus-folio\/help\/reset-password">Get help<\/a>/u);
+    assert.doesNotMatch(home, /aria-label="Site"/u);
     assert.match(home, /Access &amp; recovery &lt;details&gt;/u);
     assert.match(search, /\/minimus-folio\/help\/reset-password/);
+  });
+});
+
+test("A help center can link back to the site it belongs to", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writePublishableResetArticle(center);
+    const catalog = (siteLinks) => writeFile(join(center, "catalog.json"), JSON.stringify({
+      articles: [centerRow("reset-password", "/help/reset-password", "Account")],
+      helpUrl: "/help/reset-password",
+      siteLinks,
+    }));
+    await catalog([{ label: "Try <it>", url: "https://example.com/app" }, { label: "Account", url: "/help/reset-password" }]);
+    runPublishCenter(center, out, ["--base", "/docs/"]);
+    for (const page of ["index.html", "help/reset-password/index.html"]) {
+      assert.ok((await readFile(join(out, page), "utf8")).includes(
+        '<nav aria-label="Site"><a href="https://example.com/app">Try &lt;it&gt;</a><a href="/docs/help/reset-password">Account</a><a href="/docs/help/reset-password">Get help</a></nav>',
+      ), page);
+    }
+    for (const broken of ["https://example.com", [{ label: "", url: "https://example.com" }], [{ label: "Run", url: "javascript:alert(1)" }]]) {
+      await catalog(broken);
+      await assert.rejects(readCenterRevisions(center), /siteLinks must list a label/u);
+    }
   });
 });
 

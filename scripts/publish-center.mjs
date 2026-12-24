@@ -438,11 +438,16 @@ const readCenterCatalog = async (centerRoot) => {
         || Object.values(descriptions).some((value) => typeof value !== "string"))) {
     throw new Error("catalog.json categoryDescriptions must map category names to text.");
   }
+  const headerLink = (url) => typeof url === "string" && /^(?:\/(?!\/)|https?:\/\/|mailto:)/iu.test(url)
+    && !url.includes("\\") && Boolean(publishedLink(url, "/"));
   const helpUrl = catalog.helpUrl;
-  if (helpUrl !== undefined
-      && (typeof helpUrl !== "string" || !/^(?:\/(?!\/)|https?:\/\/|mailto:)/iu.test(helpUrl)
-        || helpUrl.includes("\\") || !publishedLink(helpUrl, "/"))) {
+  if (helpUrl !== undefined && !headerLink(helpUrl)) {
     throw new Error("catalog.json helpUrl must be an HTTP, HTTPS, mailto, or root-relative link.");
+  }
+  const siteLinks = catalog.siteLinks ?? [];
+  if (!Array.isArray(siteLinks)
+      || siteLinks.some((link) => typeof link?.label !== "string" || !link.label.trim() || !headerLink(link.url))) {
+    throw new Error("catalog.json siteLinks must list a label and an HTTP, HTTPS, mailto, or root-relative url for each link.");
   }
   const locale = typeof catalog.locale === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u.test(catalog.locale)
     ? catalog.locale
@@ -457,6 +462,7 @@ const readCenterCatalog = async (centerRoot) => {
       Object.entries(descriptions || {}).map(([name, value]) => [name.replace(/\s+/gu, " ").trim(), value.trim()]),
     ),
     helpUrl,
+    siteLinks: siteLinks.map(({ label, url }) => ({ label: label.trim(), url })),
   };
 };
 
@@ -850,13 +856,19 @@ const themeFont = (font) => (
 );
 
 const renderPage = ({
-  title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, crumbs = [],
+  title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, siteLinks = [], crumbs = [],
   theme = DEFAULT_THEME, logoSrc = "",
   lang = "en", description = "", canonical = "",
 }) => {
   const logo = logoSrc
     ? `<img class="site-logo" src="${escapeHTML(logoSrc)}" alt="">`
     : "";
+  const helpLink = helpHref ? `<a href="${escapeHTML(helpHref)}">Get help</a>` : "";
+  // A center without siteLinks keeps the header it already publishes.
+  const headerLinks = siteLinks.length
+    ? `<nav aria-label="Site">${siteLinks
+      .map(({ label, href }) => `<a href="${escapeHTML(href)}">${escapeHTML(label)}</a>`).join("")}${helpLink}</nav>`
+    : helpLink;
   const layout = themeLayout(theme.layout);
   const descriptionTag = description ? `<meta name="description" content="${escapeHTML(description)}">\n` : "";
   const canonicalTag = canonical ? `<link rel="canonical" href="${escapeHTML(canonical)}">\n` : "";
@@ -918,7 +930,7 @@ ${descriptionTag}${canonicalTag}${openGraph}
 <header>
   <div class="site-heading">
     <a class="site-name" href="${escapeHTML(homeHref)}">${logo}<span>${escapeHTML(siteTitle)}</span></a>
-    ${helpHref ? `<a href="${escapeHTML(helpHref)}">Get help</a>` : ""}
+    ${headerLinks}
   </div>
 </header>
 <div class="site-columns">
@@ -1361,7 +1373,7 @@ const renderPreviewFigure = (article, context) => {
 };
 
 const renderPublicSite = ({
-  published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, locale = "",
+  published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, siteLinks = [], locale = "",
   description = "", theme = DEFAULT_THEME, logoFile = "", addressable = [],
 }) => {
   const files = new Map();
@@ -1432,6 +1444,7 @@ ${body}`;
       homeHref,
       categoryLinks,
       helpHref,
+      siteLinks,
       crumbs: [homeCrumb, ...(article.categoryHref ? [{ title: article.category, href: article.categoryHref }] : []),
         { title: article.title }],
       theme,
@@ -1455,6 +1468,7 @@ ${body}`;
       homeHref,
       categoryLinks,
       helpHref,
+      siteLinks,
       crumbs: [homeCrumb, { title: name }],
       theme,
       logoSrc,
@@ -1483,6 +1497,7 @@ ${body}`;
     homeHref,
     categoryLinks,
     helpHref,
+    siteLinks,
     theme,
     logoSrc,
     lang,
@@ -1538,7 +1553,7 @@ export const publishCenter = async ({
     throw new Error("The public directory and its retained build and recovery paths must be separate from the center folder.");
   }
   const baseline = await readOutput(outRoot);
-  const { articles, title: siteTitle, categoryDescriptions, helpUrl, locale, description } = await readCenterCatalog(centerRoot);
+  const { articles, title: siteTitle, categoryDescriptions, helpUrl, siteLinks, locale, description } = await readCenterCatalog(centerRoot);
   const theme = await readTheme(centerRoot);
   const { skipped, accepted, addressable } = await classifyRows(centerRoot, articles);
   const placed = accepted.map((article) => {
@@ -1565,6 +1580,7 @@ export const publishCenter = async ({
   const { files, articleReferences } = renderPublicSite({
     published, slugFor, imageFiles, base: normalizedBase, siteTitle, categoryDescriptions,
     helpHref: publishedLink(helpUrl, normalizedBase),
+    siteLinks: siteLinks.map(({ label, url }) => ({ label, href: publishedLink(url, normalizedBase) })),
     locale,
     description,
     theme,

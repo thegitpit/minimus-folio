@@ -141,6 +141,7 @@ import {
   } catch {
     demoStorage = null;
   }
+  const DEMO_PATH_KEY = "folio.demo.guides.demo-path.v1";
   const storageKey = (documentId) => demoStorageKey(documentId, "html");
   const workflowStorageKey = (documentId) => demoStorageKey(documentId, "workflow");
   const profileStorageKey = (documentId) => demoStorageKey(documentId, "profile");
@@ -695,7 +696,6 @@ import {
     const protectedTitle = currentDocumentId === "existing";
     const editable = !protectedTitle || titleRenameActive;
     writerTitle.contentEditable = String(editable);
-    writerTitle.setAttribute("aria-readonly", String(!editable));
     writerTitle.dataset.titleMode = protectedTitle ? "protected" : "editable";
     if (!renameTitleButton) return;
     renameTitleButton.hidden = !protectedTitle;
@@ -814,7 +814,10 @@ import {
   };
 
   const templateDocument = (documentId) => TEMPLATE_DOCUMENT_IDS.includes(documentId);
-  const revisionEntryMode = (documentId) => templateDocument(documentId) ? "template" : documentId;
+  // My drafts start here, so they have no original to compare with. Health still blocks
+  // a draft that carries protected content without one.
+  const revisionEntryMode = (documentId) => templateDocument(documentId) ? "template"
+    : isCustomDraftId(documentId) ? "scratch" : documentId;
   const revisionSourceKind = (documentId) => templateDocument(documentId)
     ? "template_initial"
     : "imported_source";
@@ -1478,16 +1481,30 @@ import {
     if (saveState.dataset.state !== "dirty") updateDemoPath();
   };
 
-  // The guided path covers the starter guide only. Progress stays in memory.
+  // The guided path covers the starter guide only. This browser remembers how far it got.
   const demoPath = document.querySelector("[data-demo-path]");
   const demoPathSeen = { compared: false, previewed: false, published: false };
   let demoPathDismissed = false;
+  try {
+    const stored = JSON.parse(draftSummaryStorage?.getItem(DEMO_PATH_KEY) || "{}");
+    for (const milestone of Object.keys(demoPathSeen)) demoPathSeen[milestone] = stored?.[milestone] === true;
+    demoPathDismissed = stored?.dismissed === true;
+  } catch {
+    // The steps start over when their progress cannot be read.
+  }
+  const saveDemoPath = () => {
+    try {
+      draftSummaryStorage?.setItem(DEMO_PATH_KEY, JSON.stringify({ ...demoPathSeen, dismissed: demoPathDismissed }));
+    } catch {
+      // The steps still work for this visit.
+    }
+  };
   const demoPathSteps = {
     fix: ["Step 1 of 4 · Fix the mistake.", "The first sentence says drafts save when you close the page. They save as you type. Correct it.", "Show me the mistake"],
     compare: ["Step 2 of 4 · See what changed.", "Your edit is saved. Compare it with the article you started from.", "See what changed"],
     preview: ["Step 3 of 4 · Read it as a customer.", "Preview shows the article the way a reader sees it.", "Preview the article"],
     publish: ["Step 4 of 4 · See a finished help center.", "Folio publishes articles like this one as a searchable site. Your own edit stays in this browser.", ""],
-    done: ["That is Folio.", "You fixed an article, checked the change, and saw where it goes. Now write your own.", "Write my own article"],
+    done: ["That is Folio.", "You fixed an article, checked the change, and saw where it goes.", "Write my own article"],
   };
   const demoPathStep = () => {
     if (!writerEditor || writerEditor.state.doc.textContent.includes(PRACTICE_MISTAKE)) return "fix";
@@ -1500,6 +1517,7 @@ import {
     demoPath.hidden = demoPathDismissed || currentDocumentId !== "existing";
     const step = demoPathStep();
     if (demoPath.dataset.step === step) return;
+    const focused = demoPath.contains(document.activeElement) ? document.activeElement : null;
     demoPath.dataset.step = step;
     const [title, text, label] = demoPathSteps[step];
     demoPath.querySelector("[data-demo-path-title]").textContent = title;
@@ -1510,11 +1528,15 @@ import {
     const link = demoPath.querySelector("[data-demo-path-link]");
     link.href = appRoute("/help/save-a-draft/");
     link.hidden = step !== "publish";
+    demoPath.querySelector("[data-demo-path-home]").hidden = step !== "done";
     demoPath.querySelector("[data-demo-path-reset]").hidden = step !== "done";
+    // The pressed control may have just been hidden. Keep the keyboard on the next one.
+    if (focused?.hidden) (next.hidden ? link : next).focus({ preventScroll: true });
   };
   const markDemoPath = (milestone) => {
     if (currentDocumentId !== "existing" || demoPathStep() === "fix") return;
     demoPathSeen[milestone] = true;
+    saveDemoPath();
     updateDemoPath();
   };
   const selectPracticeMistake = () => {
@@ -1703,7 +1725,7 @@ import {
         writeDraftSummary(draftSummaryStorage, createDraftSummary({
           savedAt, title: currentTitle,
           startKind: templateDocument(currentDocumentId) ? "template" : isBlankLikeDocument(currentDocumentId) ? "blank" : "existing",
-          ...(templateDocument(currentDocumentId) || guides.some(g => g.id === currentDocumentId) ? { documentId: currentDocumentId } : {}),
+          ...(isCenterArticleId(currentDocumentId) ? {} : { documentId: currentDocumentId }),
           sourceArticleId: config.articleId, sourceArticlePath: config.canonicalPath,
           health, previewState: previewBuildState(snapshot?.fingerprint), reviewState: workflow.reviewStatus,
           document: snapshot ? snapshot.documentJSON : writerDocumentJSON(),
@@ -1770,6 +1792,8 @@ import {
     }
     if (currentDocumentId === "existing") {
       Object.keys(demoPathSeen).forEach((milestone) => { demoPathSeen[milestone] = false; });
+      demoPathDismissed = false;
+      saveDemoPath();
       updateDemoPath();
     }
     showToast("Draft reset");
@@ -4804,9 +4828,12 @@ import {
   const draftAsksWhoStarted = (documentId) => isCustomDraftId(documentId)
     || documentId === "scratch"
     || templateDocument(documentId);
+  // The name helps people who share a center. The hosted demo has one visitor, so it does not ask.
+  const localCopy = ["127.0.0.1", "localhost", "[::1]"].includes(window.location.hostname);
   const offerStartedBy = () => {
     if (!startedByForm) return;
-    const show = draftAsksWhoStarted(currentDocumentId) && !hasStartedByNote(workflow);
+    const show = (localCopy || Boolean(centerFolderContext))
+      && draftAsksWhoStarted(currentDocumentId) && !hasStartedByNote(workflow);
     startedByForm.hidden = !show;
   };
   const writeStartedBy = (name) => {
@@ -5732,6 +5759,7 @@ import {
   window.addEventListener("resize", syncTopbarVisibleHeight, { passive: true });
   document.querySelector('[data-action="dismiss-banner"]')?.addEventListener("click", (event) => {
     demoPathDismissed = true;
+    saveDemoPath();
     event.currentTarget.closest("[data-preservation-banner]")?.setAttribute("hidden", "");
     syncTopbarVisibleHeight();
   });
@@ -5739,12 +5767,26 @@ import {
   updateArticleChrome(currentDocumentId);
   showSurface("write");
   captureDocumentState();
+  // A plain visit continues the visitor's own draft if that was the last thing saved.
+  const lastOwnDraftId = () => {
+    if (location.search || stripAppBase(location.pathname) !== "/") return null;
+    const id = readDraftSummary(draftSummaryStorage)?.document_id;
+    if (!articleConfigs[id] || !(isCustomDraftId(id) || id === "scratch" || templateDocument(id))) return null;
+    const { title, document: content } = readDraftDocumentForDuplicate(id);
+    const written = (node) => Boolean(node?.text?.trim()) || (node?.content || []).some(written);
+    return content && (title.trim() || written(content)) ? id : null;
+  };
   // Restore the requested document before a launch action reads or changes it.
   // Initial local-image hydration must finish before switching document slots.
   void writerHydration.then(async () => {
     const routeGuide = guides.find(g => g.path === stripAppBase(location.pathname));
     if (routeGuide) launchQuery.set("draft", routeGuide.id);
     const hasDraftTarget = launchQuery.has("draft");
+    const lastDraftId = lastOwnDraftId();
+    if (lastDraftId) {
+      await switchDocument(lastDraftId, { hydrateWriter: true });
+      showToast(`Reopened ${currentTitle.trim() ? `"${currentTitle.trim()}"` : "your last draft"}. The guide is under Choose an article.`);
+    }
     if (hasDraftTarget) {
       const requestedDraft = launchQuery.get("draft");
       const documentId = ({

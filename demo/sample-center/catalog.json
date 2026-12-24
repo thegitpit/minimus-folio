@@ -46,6 +46,10 @@
     }
   ],
   "helpUrl": "https://github.com/thegitpit/minimus-folio/issues",
+  "siteLinks": [
+    { "label": "Try Folio", "url": "https://thegitpit.github.io/minimus-folio/" },
+    { "label": "minimus.digital", "url": "https://minimus.digital/folio/" }
+  ],
   "categoryDescriptions": {
     "Writing": "Start a draft, use Writer, and keep a copy you can reopen.",
     "Publishing": "Publish, verify, automate, and restore help center updates."

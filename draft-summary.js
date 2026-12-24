@@ -1,3 +1,4 @@
+import { isCustomDraftId } from "./draft-library.js";
 import { guides } from "./guides.js";
 
 export const DRAFT_SUMMARY_VERSION = "minimus-folio-draft-summary.v1";
@@ -34,6 +35,7 @@ export const isDraftSummary = (value) => exactKeys(value,
   && (!Object.hasOwn(value, "document_id") || (
     (value.start_kind === "existing" && guideDocumentId(value.document_id))
     || (value.start_kind === "template" && templateDocumentId(value.document_id))
+    || (value.start_kind === "blank" && (value.document_id === "scratch" || isCustomDraftId(value.document_id)))
   ))
   && (!Object.hasOwn(value, "source_article_id") || text(value.source_article_id, 160, 1))
   && (!Object.hasOwn(value, "source_article_path") || (text(value.source_article_path, 2048, 1) && value.source_article_path.startsWith("/")))

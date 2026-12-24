@@ -1,0 +1,42 @@
+Headed Chromium write-folder walk: failed evidence kept.
+
+1. Playwright headed Chromium at http://127.0.0.1:18090/
+   Open center folder did not present a native folder picker.
+   page.waitForEvent("filechooser") timed out after 4000ms.
+   The Choose an article dialog stayed open. No Help center list appeared.
+   evidence/headed-playwright-probe.json
+   screenshots/95-playwright-headed-no-picker.png
+   This matches the earlier headless gap: automation Chromium did not finish a write picker.
+
+2. First system Chrome GTK picker selection
+   A folder that was not my-center was opened.
+   Choose an article then said: The center folder has no catalog.json.
+   screenshots/97-wrong-folder-no-catalog.png
+   The later successful open of my-center still showed that sentence on the article-open toast.
+   screenshots/100-publish-article-opened.png
+
+3. Save toast text
+   After Save center article, a toast appeared at the bottom right.
+   The toast text is not readable in the kept screenshots.
+   screenshots/102-save-center-toast.png
+   screenshots/102-save-toast-unreadable.png
+   Disk hashes still show the article write. evidence/hashes-headed-write-after.txt
+
+4. Same-session reopen after a successful save
+   After the disk write, Choose an article -> Publish a help center from Minimus Folio opened the article without the saved sentence.
+   Disk still held Headed Chromium write check.
+   screenshots/104-same-session-reopen-old-text.png
+
+5. Reload after that reopen
+   Reload restored the browser copy without the saved sentence.
+   The Help center list was absent until the folder was opened again.
+   screenshots/105-reload-browser-copy-old-text.png
+
+6. Article Health drawer on the writable open
+   After save, Review showed 1 blocker · 3 suggestions.
+   screenshots/111-review-after-save.png
+   A click intended for Article Health opened Run the local publishing workflow instead.
+   screenshots/112-health-click-opened-other-article.png
+   After loading the folder copy, Review again showed 1 blocker · 3 suggestions.
+   screenshots/109-review-writable-blocker.png
+   The Article Health drawer contents on the writable path remain unverified.

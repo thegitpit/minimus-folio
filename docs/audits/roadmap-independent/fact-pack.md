@@ -1,12 +1,12 @@
 # Fact pack
 
-Pin: `43c792f992102bf7e7429fea2ced36a240a0e2d6`. Labels: **observed**, **inferred**, **assumed**, **unverified**.
+Pin: `8880e9f703948a04236e7fb26e0c0bda9a3eba57`. Labels: **observed**, **inferred**, **assumed**, **unverified**.
 
 ## What Folio is
 
 **Observed.** README and `docs/branding.md` describe Minimus Folio as a browser-local editor for drafting, reviewing, and publishing structured help-center content. Drafts stay in the browser. The Content-Security-Policy includes `connect-src 'none'`. There is no account and no backend.
 
-**Observed.** The source checkout version in `package.json` is `1.1.0`. The portable demo is built with `node build.mjs` into `dist-demo/` and served with `node dist-demo/serve.mjs`. This audit served that build on port `18080`.
+**Observed.** The source checkout version in `package.json` is `1.1.0`. The portable demo is built with `node build.mjs` into `dist-demo/` and served with `node dist-demo/serve.mjs`. The first walks served that build on port `18080`. The headed write-folder walk served it on port `18090`.
 
 **Observed.** Default Writer address opens **Create and save your first draft** with a four-step banner: fix the first sentence, see what changed, preview, open a finished help center. Screenshot: `screenshots/01-first-screen.png`.
 
@@ -27,6 +27,26 @@ Pin: `43c792f992102bf7e7429fea2ced36a240a0e2d6`. Labels: **observed**, **inferre
 | Publish visitor article from the four-step path | Did not happen. Banner said the edit stays in this browser | observed |
 | CLI publish of sample-center copy | Exit 0; five articles published; two skipped as not publishable | observed |
 | Search published help | `How do I roll back a publish?` returned the rollback article | observed |
+
+## Headed Chromium write-folder walk
+
+| Step | Result | Label |
+| --- | --- | --- |
+| Playwright headed **Open center folder** | Native picker did not appear. Dialog stayed open | observed |
+| System Chrome **Open center folder** | GTK dialog **Select where this site can save changes** | observed |
+| Wrong folder | **The center folder has no catalog.json.** | observed |
+| Write permission | Chrome asked to let `127.0.0.1:18090` edit files in `my-center` | observed |
+| Help center list | Seven articles listed. Writable theme form visible | observed |
+| Edit sample publish article | Opening paragraph included **Headed Chromium write check.** | observed |
+| **Save center article** | Article and catalog hashes changed. Other six articles unchanged | observed |
+| Save toast text | Toast appeared. Text not readable in screenshots | unverified |
+| Same-session reopen | Editor showed the paragraph without the saved sentence. Disk still had it | observed |
+| Reload | Browser copy without the saved sentence. Folder session gone | observed |
+| Reopen folder | **(folder differs)** on two articles. Confirm offered folder copy or browser copy | observed |
+| Load folder copy | Saved sentence returned | observed |
+| Review on writable article | **1 blocker · 3 suggestions** | observed |
+| Article Health drawer on writable article | Not captured | unverified |
+| **Add to center** on writable folder | Not clicked | unverified |
 
 ## What a person must already have
 
@@ -55,3 +75,5 @@ Pin: `43c792f992102bf7e7429fea2ced36a240a0e2d6`. Labels: **observed**, **inferre
 **Observed.** Empty new draft plus reload returned the starter guide, matching README.
 
 **Observed.** Reset asked `Discard edits and the checkpoint for this draft?` and restored the practice mistake.
+
+**Observed.** The headed write save changed only `articles/folio-publish-a-help-center.json` among the seven article files. Catalog hash also changed. `evidence/hashes-headed-write.txt`.

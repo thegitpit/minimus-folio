@@ -1,9 +1,16 @@
 pwd=/agent/repos/minimus-folio
 remote=https://github.com/thegitpit/minimus-folio
-branch=cursor/roadmap-independent-audit-95ec
-HEAD=43c792f992102bf7e7429fea2ced36a240a0e2d6
-origin/main=43c792f992102bf7e7429fea2ced36a240a0e2d6
+branch=main
+HEAD=8880e9f703948a04236e7fb26e0c0bda9a3eba57
+origin/main=8880e9f703948a04236e7fb26e0c0bda9a3eba57
 dirty=0
-## cursor/roadmap-independent-audit-95ec
+## main...origin/main
+prior_audit_pin=43c792f992102bf7e7429fea2ced36a240a0e2d6
+audit_landed_via_pr=61
+audit_merge=8880e9f703948a04236e7fb26e0c0bda9a3eba57
+audit_branch=cursor/headed-chromium-write-folder-2ddc
 node=v24.24.0
-date_utc=2026-12-24T20:13:51Z
+chrome=Google Chrome 157.0.8103.50
+demo=http://127.0.0.1:18090/
+center_copy=/tmp/folio-audit-8880e9f/center/my-center
+date_utc=2026-12-24T20:27:00Z

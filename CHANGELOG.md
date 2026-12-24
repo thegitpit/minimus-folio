@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Get help** in the sample help center opens an email to hello@minimus.digital. Before, it led to an empty list on GitHub, where asking a question needs an account.
 - Drafts in **My drafts** can be marked ready and downloaded as a review file. Before, Article Health blocked every one of them with "Protected source baseline unavailable", including the draft behind **Write my own article**. A draft with protected content from another system is still blocked, because Folio has no original to check it against.
 - Folio reopens your own draft when it was the last thing you saved. The starter guide stays under **Choose an article**. An empty draft is not reopened.
 - The four steps remember where you left off, and stay closed once you close them. **Start over** or resetting the starter guide brings them back.

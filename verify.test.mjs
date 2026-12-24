@@ -5652,7 +5652,7 @@ test("The portable Minimus Folio Help Center can be edited, published, browsed, 
     await expect(siteHeading(siteTitle)).toBeVisible();
     const breadcrumb = site.getByRole("navigation", { name: "Breadcrumb" });
     const help = site.getByRole("link", { name: "Get help" });
-    await expect(help).toHaveAttribute("href", "https://github.com/thegitpit/minimus-folio/issues");
+    await expect(help).toHaveAttribute("href", "mailto:hello@minimus.digital");
     const writingDescription = "Start a draft, use Writer, and keep a copy you can reopen.";
     await expect(site.getByText(writingDescription)).toBeVisible();
     await site.locator("main").getByRole("link", { name: "Writing", exact: true }).click();

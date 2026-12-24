@@ -45,7 +45,7 @@
       "updated": "2026-12-11T00:00:00.000Z"
     }
   ],
-  "helpUrl": "https://github.com/thegitpit/minimus-folio/issues",
+  "helpUrl": "mailto:hello@minimus.digital",
   "siteLinks": [
     { "label": "Try Folio", "url": "https://thegitpit.github.io/minimus-folio/" },
     { "label": "minimus.digital", "url": "https://minimus.digital/folio/" }

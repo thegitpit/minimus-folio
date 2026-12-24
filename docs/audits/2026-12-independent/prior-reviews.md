@@ -75,7 +75,7 @@ PR 61 did not open the live GitHub Pages demo. This audit did. Live assets match
 | High: default loop does not publish the visitor's article | confirmed on the pin | F-02. Live four-step path. Sample help article opened. Visitor edit stayed in the browser. |
 | High: publish remains a CLI step | confirmed on the pin | F-03. Coordinator ran `publish-center.mjs` on a disposable sample copy. Browser walk never wrote a public directory. |
 | High: read-only sample center articles can be blocked from review download | confirmed on the pin | F-04. **Protected source baseline unavailable**. Download disabled. |
-| Medium: Add to center says open the folder even after a read-only open | confirmed on the pin | F-12 re-walked the no-folder case. First-pass publisher also saw the read-only case. |
+| Medium: Add to center says open the folder even after a read-only open | still open | Coordinator re-walked only the no-folder case. First-pass publisher saw the read-only case. F-12 is narrowed to the missing writable-folder prerequisite. It does not claim the hosted demo cannot open a folder. |
 | Medium: Choose an article is taller than the first viewport | still open | First-pass publisher: Share the draft sits below the fold. Coordinator did not remeasure fold height. |
 | Medium: Firefox has no `showDirectoryPicker` | unverified | Firefox was not run in this audit. |
 | Medium: headed write-capable folder save unverified | repaired since that review | PR 62 recorded a headed Chrome write save. This audit re-walked it on pin `8880e9f`: disk hashes changed, invented sentence landed in the article JSON. See PR 62 below. |

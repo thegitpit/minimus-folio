@@ -28,11 +28,11 @@ Each claim is labeled **observed**, **inferred**, **assumed**, or **unverified**
 
 **Claim.** Health copy is clear.  
 **Challenge.** **0 check types could not be checked** sits above **Could not be checked (4 items)**.  
-**Answer.** The four items are inapplicable profile checks. The two sentences still disagree. **observed**
+**Answer.** The four items are inapplicable profile checks. The two sentences still disagree. The writable current-pin drawer repeated both sentences. **observed**
 
 **Claim.** Sample center articles can be reviewed like drafts.  
 **Challenge.** Unedited **Publish a help center from Minimus Folio** was blocked by **Protected source baseline unavailable**.  
-**Answer.** Center-article review download failed on the read-only open. On the later writable Chrome open, Review still showed **1 blocker · 3 suggestions**. The writable Article Health drawer contents remain **unverified**. **observed** for the Review badge
+**Answer.** Center-article review download failed on the read-only open. On the writable current-pin open, the Article Health drawer showed the same blocker, no editable content target, and Review download stayed off. **observed**
 
 ## Publish specialist
 
@@ -50,6 +50,14 @@ Each claim is labeled **observed**, **inferred**, **assumed**, or **unverified**
 **Claim.** Headed Chromium cannot save a center article.  
 **Challenge.** Headed Google Chrome opened `my-center` with write permission and **Save center article** changed the article file on disk.  
 **Answer.** Write-folder save is **observed** in headed Chrome. Playwright headed Chromium still did not present a native picker. Same-session reopen then showed the pre-save paragraph. **observed**
+
+**Claim.** Save toast wording after a writable save is unknown.  
+**Challenge.** Earlier screenshots left the toast unreadable behind the dialog overlay.  
+**Answer.** The current-pin live toast read `Saved Publish a help center from Minimus Folio to the my-center folder.` The overlay still dimmed the screenshot. **observed**
+
+**Claim.** **Add to center** on a writable folder is unknown.  
+**Challenge.** Earlier walks did not click it.  
+**Answer.** On the writable current-pin folder, **Add to center** wrote the article, opened it, and left the earlier draft in My drafts. The Help center list stayed at seven articles until the folder was opened again. **observed**
 
 ## Non-coder specialist
 
@@ -76,8 +84,8 @@ The high findings survive:
 
 1. Default loop does not publish the visitor's article.
 2. Publish remains a CLI step.
-3. Sample center articles can be blocked from review download. Writable Review still showed 1 blocker.
+3. Sample center articles stay blocked from review download. The writable drawer showed **Protected source baseline unavailable**.
 
-Finding 7 is closed: headed Chrome write-folder save was observed. Finding 15 stays open: same-session reopen hid the save.
+Finding 7 is closed: headed Chrome write-folder save was observed, and the save toast wording is now observed. Finding 4 stays open for the read-only and no-folder message. Finding 15 stays open: same-session reopen hid the save. Finding 16 is open: after **Add to center**, the Help center list stayed stale until the folder was opened again.
 
 The first-walk starter blocker does not survive as a standing defect. Timing evidence stays in the folder.

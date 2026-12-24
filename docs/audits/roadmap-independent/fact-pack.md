@@ -1,12 +1,12 @@
 # Fact pack
 
-Pin: `8880e9f703948a04236e7fb26e0c0bda9a3eba57`. Labels: **observed**, **inferred**, **assumed**, **unverified**.
+Pin: `c1a0da0276f3dd323aa63a672ee870d5caf8fe2b`. Labels: **observed**, **inferred**, **assumed**, **unverified**.
 
 ## What Folio is
 
 **Observed.** README and `docs/branding.md` describe Minimus Folio as a browser-local editor for drafting, reviewing, and publishing structured help-center content. Drafts stay in the browser. The Content-Security-Policy includes `connect-src 'none'`. There is no account and no backend.
 
-**Observed.** The source checkout version in `package.json` is `1.1.0`. The portable demo is built with `node build.mjs` into `dist-demo/` and served with `node dist-demo/serve.mjs`. The first walks served that build on port `18080`. The headed write-folder walk served it on port `18090`.
+**Observed.** The source checkout version in `package.json` is `1.1.0`. The portable demo is built with `node build.mjs` into `dist-demo/` and served with `node dist-demo/serve.mjs`. The first walks served that build on port `18080`. The headed write-folder walk served it on port `18090`. The current-pin gap walk served it on port `18110`.
 
 **Observed.** Default Writer address opens **Create and save your first draft** with a four-step banner: fix the first sentence, see what changed, preview, open a finished help center. Screenshot: `screenshots/01-first-screen.png`.
 
@@ -39,14 +39,28 @@ Pin: `8880e9f703948a04236e7fb26e0c0bda9a3eba57`. Labels: **observed**, **inferre
 | Help center list | Seven articles listed. Writable theme form visible | observed |
 | Edit sample publish article | Opening paragraph included **Headed Chromium write check.** | observed |
 | **Save center article** | Article and catalog hashes changed. Other six articles unchanged | observed |
-| Save toast text | Toast appeared. Text not readable in screenshots | unverified |
+| Save toast text | Later current-pin walk read `Saved Publish a help center from Minimus Folio to the my-center folder.` Earlier screenshots left the words unreadable | observed |
 | Same-session reopen | Editor showed the paragraph without the saved sentence. Disk still had it | observed |
 | Reload | Browser copy without the saved sentence. Folder session gone | observed |
 | Reopen folder | **(folder differs)** on two articles. Confirm offered folder copy or browser copy | observed |
 | Load folder copy | Saved sentence returned | observed |
 | Review on writable article | **1 blocker · 3 suggestions** | observed |
-| Article Health drawer on writable article | Not captured | unverified |
-| **Add to center** on writable folder | Not clicked | unverified |
+| Article Health drawer on writable article | Current-pin drawer: **Protected source baseline unavailable**. No editable content target | observed |
+| **Add to center** on writable folder | Wrote the new article. Toast named the title. Help center list stayed at seven until the folder was opened again | observed |
+
+## Current-pin writable gap walk
+
+| Step | Result | Label |
+| --- | --- | --- |
+| Pin and demo | `c1a0da0` at `http://127.0.0.1:18110/`. Disposable copy `/tmp/folio-audit-c1a0da0/center/my-center` | observed |
+| Native picker | **Select where this site can save changes**. Chrome asked **Allow this site to edit files?** for `127.0.0.1:18110` | observed |
+| Edit and save | First paragraph ended **Writable gap walk c1a0da0.** Disk hash of `articles/folio-publish-a-help-center.json` changed. Other six sample articles unchanged | observed |
+| Save toast | `Saved Publish a help center from Minimus Folio to the my-center folder.` Toast sat behind the dialog overlay | observed |
+| Article Health drawer | **Blocked: 1 blocker · 0 warnings · 3 suggestions**. Blocker **Protected source baseline unavailable**. **This finding has no editable content target.** | observed |
+| Review download | Disabled. **1 blocker must be fixed before this download.** | observed |
+| **Add to center** | Prompts for Center id `writable-add-check`, Path `/writable-add-check`, Category `Writing`. Disk wrote the article and catalog entry. Editor opened `?draft=writable-add-check` | observed |
+| Add toast | `Added "Writable add to center check" to the center. The earlier draft is still in My drafts.` | observed |
+| Help center list after add | Still seven articles. After folder reopen, eight articles, including **Writable add to center check** | observed |
 
 ## What a person must already have
 
@@ -64,9 +78,9 @@ Pin: `8880e9f703948a04236e7fb26e0c0bda9a3eba57`. Labels: **observed**, **inferre
 
 **Observed.** Review holds Article health, Revision compare, comments, activity, Download review file, Markdown, JSON, Storyblok, and, when health is clear, Share the draft.
 
-**Observed.** The sample center catalog lists seven articles. Five are publishable. `folio-review-a-draft` and `folio-share-a-draft` are not. Publish skipped those two (`evidence/publish-report.json`). README says the sample has five guides plus an unpublished draft.
+**Observed.** The sample center catalog lists seven articles. Five are publishable. `folio-review-a-draft` and `folio-share-a-draft` are not. Publish skipped those two (`evidence/publish-report.json`). README says the sample has five guides plus an unpublished draft. Current-pin `helpUrl` is `mailto:hello@minimus.digital`.
 
-**Observed.** Sample center `helpUrl` and `siteLinks` point at GitHub issues, the GitHub Pages demo, and minimus.digital. Those are links on the published page, not Writer fetches.
+**Observed.** Sample center `siteLinks` point at the GitHub Pages demo and minimus.digital. Those are links on the published page, not Writer fetches.
 
 ## Boundary checks on the walked path
 
@@ -77,3 +91,5 @@ Pin: `8880e9f703948a04236e7fb26e0c0bda9a3eba57`. Labels: **observed**, **inferre
 **Observed.** Reset asked `Discard edits and the checkpoint for this draft?` and restored the practice mistake.
 
 **Observed.** The headed write save changed only `articles/folio-publish-a-help-center.json` among the seven article files. Catalog hash also changed. `evidence/hashes-headed-write.txt`.
+
+**Observed.** The current-pin gap walk changed `articles/folio-publish-a-help-center.json` and `catalog.json`, and added `articles/writable-add-check.json`. The other six sample articles stayed identical to the before hashes. `evidence/hashes-c1a0da0-before.txt`, `evidence/hashes-c1a0da0-after.txt`.

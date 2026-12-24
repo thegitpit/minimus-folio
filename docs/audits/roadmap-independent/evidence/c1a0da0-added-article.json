@@ -1,0 +1,71 @@
+{
+  "schema_version": "minimus-folio-local-review.v1",
+  "article": {
+    "local_document_id": "writable-add-check",
+    "entry_mode": "writable-add-check",
+    "title": "Writable add to center check",
+    "breadcrumb": "Minimus Folio \u203a Help Center",
+    "kicker": "Help Center",
+    "meta": "Draft"
+  },
+  "document": {
+    "format": "tiptap-json",
+    "editor_version": "3.35.1",
+    "value": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "sourceUid": null,
+            "templateGuidance": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "This draft is for the writable Add to center check."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "review": {
+    "status": "ready_for_review",
+    "blockers": [],
+    "warnings": []
+  },
+  "notes": {
+    "comments": [],
+    "activity": [
+      {
+        "id": "activity-1",
+        "kind": "decision",
+        "title": "Started by",
+        "body": "Audit walker \u00b7 Writer",
+        "createdAt": "2026-12-24T21:40:00.229Z"
+      }
+    ]
+  },
+  "checks": {
+    "schema_version": "minimus-folio-local-review-checks.v1",
+    "article": {
+      "local_document_id": "writable-add-check",
+      "title": "Writable add to center check"
+    },
+    "validation": {
+      "status": "valid",
+      "reason": null,
+      "valid_instance_count": 0,
+      "instance_count": 0
+    },
+    "pattern_instances": [],
+    "stale_pattern_warnings": [],
+    "blocks_added": [],
+    "source_blocks_preserved": []
+  },
+  "content_fingerprint": {
+    "algorithm": "fnv1a32-non-security",
+    "value": "fnv1a32-a9d8f1c4"
+  }
+}

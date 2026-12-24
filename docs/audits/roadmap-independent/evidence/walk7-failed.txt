@@ -1,0 +1,43 @@
+Writable center gap walk: failed evidence kept.
+
+1. Prior gap walk pin ec334b303e660a27ae1012708f49ea7028d22ba1, port 18100
+   First GTK picker path used a trailing slash from autocomplete.
+   Enter closed the dialog. No Chrome permission prompt. No Help center list.
+   screenshots/126-ec334b3-picker-enter-nothing.png
+   The later successful pick used /tmp/folio-audit-ec334b3/center/my-center with no trailing slash.
+
+2. Current pin c1a0da0276f3dd323aa63a672ee870d5caf8fe2b, port 18110
+   A CDP click on Open center folder is not a user gesture.
+   The page later held the hidden toast:
+   The center folder could not be opened for writing. Try Open center folder read-only.
+   xdotool clicks missed the button or did not open the picker.
+   screenshots/129-xdotool-picker-miss.png
+   screenshots/130-xdotool-click-miss.png
+   A later real desktop click opened Select where this site can save changes.
+   screenshots/113-c1a0da0-picker.png
+
+3. Save toast behind the dialog overlay
+   After Save center article, the toast sits at the bottom right, behind the Choose an article overlay.
+   Full-window screenshots leave the words dimmed.
+   screenshots/117-c1a0da0-save-toast-behind-overlay.png
+   screenshots/118-c1a0da0-save-toast-recapture.png
+   screenshots/102-save-toast-unreadable.png
+   The wording was still read from the live .toast node:
+   Saved Publish a help center from Minimus Folio to the my-center folder.
+
+4. Toast watcher on the current-pin walk used the wrong first status node.
+   evidence/toast-watch-c1a0da0-wrong-selector.jsonl
+   It recorded Draft reset / Current save state: Not saved. and one health summary.
+   It did not record the save or add toasts. Those words come from CDP and screenshots.
+
+5. Help center list after Add to center
+   Immediately after the add toast, Choose an article still listed the original seven Help center articles.
+   screenshots/124-c1a0da0-list-stale-after-add.png
+   Disk already held articles/writable-add-check.json and the catalog entry.
+   After the folder was opened again, the list showed eight articles.
+   screenshots/125-c1a0da0-list-after-reopen.png
+
+6. Earlier writable Article Health click
+   A click intended for Article Health opened Run the local publishing workflow.
+   screenshots/112-health-click-opened-other-article.png
+   The later walks opened the correct drawer.

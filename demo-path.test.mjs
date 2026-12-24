@@ -223,6 +223,14 @@ describe("Your own article", { concurrency: 3 }, () => {
       }
       await finish();
 
+      // On a phone, the line about being ready keeps clear of the save time.
+      const wide = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: 780 });
+      const time = await page.locator(".save-clock__last").boundingBox();
+      const ready = await page.locator("[data-review-ready-mark]").boundingBox();
+      assert.ok(ready.y >= time.y + time.height, "The ready line overlaps the save time");
+      await page.setViewportSize(wide);
+
       // Protected content from somewhere else still needs its original.
       await page.locator('[data-action="articles"]:visible').click();
       await page.locator("[data-import-draft-input]").setInputFiles({

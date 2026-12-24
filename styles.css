@@ -6299,6 +6299,19 @@ textarea:focus-visible,
   }
 }
 
+/* A finished draft adds a line about being ready. On a phone it takes its own row, clear of the save time. */
+@media (max-width: 480px) {
+  .folio-topbar[data-writer-topbar] .folio-topbar__group--centre:has(> .review-ready-mark:not([hidden])) {
+    flex-wrap: wrap;
+  }
+
+  .folio-topbar__group--centre > .review-ready-mark {
+    flex: 1 0 100%;
+    max-width: none;
+    text-align: center;
+  }
+}
+
 @media (max-width: 350px) {
   .folio-topbar[data-writer-topbar] {
     gap: 2px;

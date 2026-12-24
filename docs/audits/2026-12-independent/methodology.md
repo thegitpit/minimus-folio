@@ -10,6 +10,7 @@ The hard boundary is tested, not relaxed: no backend, no accounts, no telemetry,
 - Pin SHA: `8880e9f703948a04236e7fb26e0c0bda9a3eba57` (`origin/main` at audit start, after pull request 61 merged)
 - Product-code parent of that merge: `43c792f992102bf7e7429fea2ced36a240a0e2d6`
 - Later `origin/main` SHA, recorded after first pass: `4505b1d314f18f91ee4124ebabe00a0249914b66` (pull request 62, merged 1:02 PM PT on 24 Dec 2026)
+- Newest `origin/main` SHA at pull-request open: `ec334b303e660a27ae1012708f49ea7028d22ba1` (pull request 63, merged 1:10 PM PT). Docs only. Not first-pass evidence.
 - Live demo: https://thegitpit.github.io/minimus-folio/
 - Live help center: https://thegitpit.github.io/minimus-folio/help/
 
@@ -93,9 +94,9 @@ Written before specialists started. Withheld from first-pass specialists until e
 | PR 60 | merged 24 Dec 2026 | Ready line kept clear of the save time on phones | merge on `main` | forbidden as a review; product behavior may be observed |
 | PR 61 | merged 24 Dec 2026 at 20:26:24Z; merge commit `8880e9f703948a04236e7fb26e0c0bda9a3eba57`; earlier product pin `43c792f` | Four-specialist usefulness audit | https://github.com/thegitpit/minimus-folio/pull/61 and `docs/audits/roadmap-independent/` | forbidden |
 | PR 62 | merged 24 Dec 2026 at 21:02:07Z (1:02 PM PT); merge commit `4505b1d314f18f91ee4124ebabe00a0249914b66` | Headed Chromium write-folder walk added to the earlier audit | https://github.com/thegitpit/minimus-folio/pull/62 and `docs/audits/roadmap-independent/` | second pass only; first pass already filed |
-| PR 63 | open at packet finish | Cross-product claims note | https://github.com/thegitpit/minimus-folio/pull/63 | not first-pass evidence; not merged |
+| PR 63 | merged 24 Dec 2026 at 1:10 PM PT; merge commit `ec334b303e660a27ae1012708f49ea7028d22ba1` | Cross-product claims note | https://github.com/thegitpit/minimus-folio/pull/63 | not first-pass evidence; this audit did not merge it |
 
-PR 61 is a recent review, not this audit. This audit does not merge it and does not overwrite its folder. PR 62 is later second-pass evidence only. PR 63 is a separate open note and is not this audit's evidence.
+PR 61 is a recent review, not this audit. This audit does not merge it and does not overwrite its folder. PR 62 is later second-pass evidence only. PR 63 is a separate claims note and is not this audit's first-pass evidence.
 
 Named high findings from the task brief, to re-walk on this pin after first pass:
 

@@ -107,9 +107,9 @@ This is second-pass evidence only. First pass was not restarted. Product code at
 
 ## PR 63 — cross-product claims note
 
-Open at packet finish. URL: https://github.com/thegitpit/minimus-folio/pull/63
+Merged 24 Dec 2026 at 1:10 PM PT. Merge commit `ec334b303e660a27ae1012708f49ea7028d22ba1`. URL: https://github.com/thegitpit/minimus-folio/pull/63
 
-Not first-pass evidence. Not used as a finding source. Not merged by this audit. Status: unverified as a review of this product pin.
+Not first-pass evidence. Not used as a finding source. This audit did not merge it. Status: unverified as a review of this product pin. Product code did not change.
 
 ## CHANGELOG Unreleased claims checked on the pin
 

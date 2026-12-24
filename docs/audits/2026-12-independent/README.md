@@ -24,6 +24,7 @@ The hard boundary under test is no backend, no accounts, no telemetry, and `conn
 | Pin SHA | `8880e9f703948a04236e7fb26e0c0bda9a3eba57` |
 | Why this SHA | `origin/main` had moved. Pull request 61 merged at 2026-12-24T20:26:24Z. The earlier product pin was `43c792f992102bf7e7429fea2ced36a240a0e2d6`. |
 | Later main SHA | `4505b1d314f18f91ee4124ebabe00a0249914b66`. Pull request 62 merged at 1:02 PM PT on 24 Dec 2026. That commit records a headed write-folder walk in the earlier audit folder. Product code did not change. This audit keeps judging pin `8880e9f`. |
+| Newest main SHA at pull-request open | `ec334b303e660a27ae1012708f49ea7028d22ba1`. Pull request 63 merged at 1:10 PM PT. That commit added `docs/research/2026-12-cross-product-claims.md` only. This audit did not merge it and did not use it as first-pass evidence. |
 | Product code versus `43c792f` | Unchanged. The merge added only `docs/audits/roadmap-independent/`. |
 | Live demo | https://thegitpit.github.io/minimus-folio/ |
 | Live help | https://thegitpit.github.io/minimus-folio/help/ |
@@ -61,4 +62,4 @@ Claim labels: **observed**, **inferred**, **assumed**, **unverified**.
 - It did not contact anyone, post, or sign up. Walks used invented data only.
 - First-pass specialists did not read prior reviews, `CHANGELOG.md` completion claims, pull request 61, or `reports/research-debt/README.md`. Second pass treated those as claims to disprove.
 - First pass was not restarted after pull request 62 landed. `docs/audits/roadmap-independent/` stayed second-pass evidence only.
-- Pull request 63, a cross-product claims note, was not used as first-pass evidence and was not merged.
+- Pull request 63, a cross-product claims note, was not used as first-pass evidence. This audit did not merge it. It later landed on `main` as `ec334b3`.

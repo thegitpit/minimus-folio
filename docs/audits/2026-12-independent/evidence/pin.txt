@@ -6,7 +6,9 @@ reason=origin/main moved; PR 61 merged 2026-12-24T20:26:24Z
 product_code_vs_43c792f=unchanged; merge added docs/audits/roadmap-independent/ only
 later_main_sha=4505b1d314f18f91ee4124ebabe00a0249914b66
 later_main_reason=PR 62 merged 2026-12-24T21:02:07Z (1:02 PM PT); docs-only update to docs/audits/roadmap-independent/
-product_code_vs_8880e9f=unchanged at 4505b1d; PR 62 touched only the earlier audit folder
+newest_main_sha_at_pr_open=ec334b303e660a27ae1012708f49ea7028d22ba1
+newest_main_reason=PR 63 merged 2026-12-24T21:10:07Z (1:10 PM PT); docs-only docs/research/2026-12-cross-product-claims.md
+product_code_vs_8880e9f=unchanged at 4505b1d and at ec334b3
 keep_judging_product_pin=8880e9f703948a04236e7fb26e0c0bda9a3eba57
 live_demo=https://thegitpit.github.io/minimus-folio/
 live_help=https://thegitpit.github.io/minimus-folio/help/
@@ -14,4 +16,4 @@ live_last_modified=Thu, 24 Dec 2026 08:05:50 GMT
 audit_branch=cursor/2026-12-independent-audit-8c3f
 host_node_at_start=v22.24.0
 package_engines=node>=24
-pr63=open cross-product claims note; not first-pass evidence; not merged by this audit
+pr63=merged after this audit started; not first-pass evidence; this audit did not merge it

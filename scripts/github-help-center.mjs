@@ -87,7 +87,7 @@ export const syncWaitingIssue = async ({ github, articles, problems, runPage }) 
     .find((issue) => !issue.pull_request && MARKER.test(issue.body || ""));
   const known = latest ? MARKER.exec(latest.body)[1].split(" ").filter(Boolean) : [];
   const open = latest?.state === "open" ? latest : null;
-  const link = `[Read them and approve in the run summary](${runPage})`;
+  const link = `[Read and approve in the run summary](${runPage})`;
   if (!items.length) {
     if (open) {
       await github(`/issues/${open.number}`, {

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A help center can be published from a GitHub repository with GitHub Actions. Push Markdown, read what changed in the run summary, and approve it by pasting a line into **Run workflow**. The last site stays up when a run fails. The site is kept on a `folio-site` branch.
+- `init` writes the config, an empty center, a first article, and the workflow file, and keeps files that are already there.
+- The workflow commands run without installing any packages, except for the browser check and screenshots.
 - An article that needs a person holds back only its own page. Readers keep the last approved copy, and the other approved articles are published. Before, one stale approval, inbox conflict, or broken link stopped the whole site. The report lists these articles in `held`, and `run` reports `needs-attention` with exit status 0. `blockers` is now only for problems that stop the whole publish. A script that looked there for `approval is stale` should read `held`.
 - `reconcile` shows both copies of an article that was edited in the inbox and in the center, and keeps the one you name. A conflict also clears itself when both copies say the same thing.
 - The watcher notices every file that intake and publish read. Before, it missed Markdown in subfolders, every other inbox format, `theme.json`, and `images/slots.json`.

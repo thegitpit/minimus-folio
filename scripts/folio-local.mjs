@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { articlePlainText } from "../article-package.js";
-import { intakeIdentity, profileFields } from "../article-profile.js";
+import { intakeIdentity, profileAllowsPublish, profileFields } from "../article-profile.js";
 import { compileCenterReview } from "../center-folder.js";
 import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
 import { parseImportedMarkdown } from "../draft-portability.js";
@@ -15,10 +15,11 @@ import { checkSearchGaps, draftSearchGaps } from "./search-gaps.mjs";
 import { draftIssueExport } from "./issue-export.mjs";
 import { exportDeskArticles } from "./desk-export.mjs";
 import { listInboxFiles } from "./inbox-files.mjs";
+import { initHelpCenter } from "./init-center.mjs";
 import { generateReleaseNotes, releaseNoteSkipsIntake, releaseNoteVersion } from "./generate-release-notes.mjs";
 import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
 import { canonicalJSONString } from "./canonical-json.js";
-import { publicationContent } from "./publication-revision.js";
+import { documentPlainText, publicationContent, SEARCH_DRAFT_STUB } from "./publication-revision.js";
 import { reviewChanges, reviewText, SHORT_REVISION_LENGTH, visible } from "./short-review.mjs";
 import { watchLocalWorkflow } from "./watch-local.mjs";
 import {
@@ -552,7 +553,7 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
 
 const targetPath = async (path) => join(await resolveExistingParents(dirname(path)), basename(path));
 
-const readConfig = async (path) => {
+export const readConfig = async (path) => {
   const config = JSON.parse(await readFile(path, "utf8"));
   const folder = dirname(resolve(path));
   for (const key of ["center", "inbox", "out"]) {
@@ -663,8 +664,10 @@ const runConfiguredWorkflow = async (config, { intakeOnly = false, allowRemovals
   return report;
 };
 
-export const runLocalWorkflow = async (configPath, options) => {
+// `base` is where the host serves the site. A base in the config wins.
+export const runLocalWorkflow = async (configPath, { base, ...options } = {}) => {
   const config = await readConfig(configPath);
+  config.base ??= base;
   return withLocalCenterLock(config.center, () => runConfiguredWorkflow(config, options));
 };
 
@@ -788,10 +791,33 @@ const commandLine = (...args) => {
   return `node ${[script.startsWith("..") ? process.argv[1] : script, ...args].map(shellWord).join(" ")}`;
 };
 
-const describeReferences = ({ linkWarnings = [], omittedImages = [] }) => [
+export const describeReferences = ({ linkWarnings = [], omittedImages = [] }) => [
   ...linkWarnings.map(({ source, linkText, destination, reason }) => `${source.id}: "${linkText}" goes to ${destination}. ${sentence(reason)}`),
   ...omittedImages.map(({ id, reason }) => `${id}: a picture is left out. ${sentence(reason)}`),
 ];
+
+// What a person reads before approving one article: the changes since the last approval, or all of a new article.
+const describeWaiting = async (config, article) => {
+  const item = reviewQueueItem(article);
+  const { snapshot, reason } = await readBaseline(config.center, article, item);
+  return {
+    id: article.id,
+    title: article.title,
+    status: item.status,
+    summary: [REVIEW_STATUS[item.status], reason].filter(Boolean).join(" "),
+    revision: item.revision.slice(0, SHORT_REVISION_LENGTH),
+    isNew: !snapshot,
+    lines: snapshot ? reviewChanges(snapshot, article).flatMap((lines) => ["", ...lines]).slice(1) : reviewText(article),
+  };
+};
+
+// The articles a person can approve now. An empty search page and an unchecked support article cannot be published yet.
+export const readWaitingArticles = async (config) => {
+  const { accepted } = await readCenterRevisions(config.center);
+  const waiting = accepted.filter((article) => reviewQueueItem(article).status !== "approved"
+    && profileAllowsPublish(article.profile, article.confidence) && documentPlainText(article.document) !== SEARCH_DRAFT_STUB);
+  return Promise.all(waiting.map((article) => describeWaiting(config, article)));
+};
 
 // The review as plain text. Without an article ID it shows what changed in each approved article and names the new ones.
 export const shortLocalReview = async (configPath, id) => {
@@ -805,19 +831,17 @@ export const shortLocalReview = async (configPath, id) => {
   }
   const sections = [];
   for (const article of center.accepted) {
-    const item = reviewQueueItem(article);
-    if (id === undefined ? item.status === "approved" : article.id !== id) continue;
-    const { snapshot, reason } = await readBaseline(config.center, article, item);
-    const text = snapshot ? [] : reviewText(article);
-    const whole = snapshot || id !== undefined;
+    if (id === undefined ? reviewQueueItem(article).status === "approved" : article.id !== id) continue;
+    const { title, status, summary, revision, isNew, lines } = await describeWaiting(config, article);
+    const whole = !isNew || id !== undefined;
     sections.push([
-      article.title,
+      title,
       article.id,
-      [REVIEW_STATUS[item.status], reason].filter(Boolean).join(" "),
-      ...(snapshot ? reviewChanges(snapshot, article).flatMap((lines) => ["", ...lines]) : whole ? ["", ...text] : []),
-      ...(item.status === "approved" ? [] : ["", whole
-        ? `Approve: ${commandLine("approve", configPath, article.id, "--revision", item.revision.slice(0, SHORT_REVISION_LENGTH))}`
-        : `Read all ${text.length} lines: ${commandLine("review", configPath, article.id, "--short")}`]),
+      summary,
+      ...(whole && lines.length ? ["", ...lines] : []),
+      ...(status === "approved" ? [] : ["", whole
+        ? `Approve: ${commandLine("approve", configPath, article.id, "--revision", revision)}`
+        : `Read all ${lines.length} lines: ${commandLine("review", configPath, article.id, "--short")}`]),
     ]);
   }
   // A blocker with an ID is an article shown above or a catalog row listed here already.
@@ -890,6 +914,17 @@ if (isMain) {
       const settled = await reconcileInboxArticle(config, argument, expectedRevision);
       if (typeof settled === "string") process.stdout.write(settled);
       else report = settled;
+    } else if (config && command === "init" && (argument === undefined
+        || (argument === "--title" && revisionFlag && expectedRevision === undefined))) {
+      const { folder, created, kept, next } = await initHelpCenter({ folder: resolve(config), title: revisionFlag, workflow: true });
+      process.stdout.write([
+        `Help center in ${folder}`,
+        ...created.map((file) => `Created ${file}`),
+        ...kept.map((file) => `Kept ${file}`),
+        "",
+        ...next,
+        "",
+      ].join("\n"));
     } else if (config && command === "watch" && argument === undefined) {
       await watchConfiguredWorkflow(config);
     } else if (config && command === "rollback" && argument === undefined) {
@@ -952,7 +987,7 @@ if (isMain) {
       const { center } = await readConfig(config);
       report = await approveCenterArticle({ center, id: argument, expectedRevision });
     } else {
-      throw new Error("Use intake, run, watch, or rollback <config.json>, run <config.json> --allow-removals, review <config.json> [article-id] [--short], reconcile <config.json> <article-id> [--use inbox|center], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, check-workflow <config.json> <workflow.json>, status <config.json> <workflow.json>, draft-workflow <config.json> <workflow.json> --version <version>, check-searches <config.json> <searches.json>, draft-searches <config.json> <searches.json>, draft-issues <config.json> <issues.json> --version <version>, or export-desk <config.json> <folder>.");
+      throw new Error("Use init <folder> [--title <title>], intake, run, watch, or rollback <config.json>, run <config.json> --allow-removals, review <config.json> [article-id] [--short], reconcile <config.json> <article-id> [--use inbox|center], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, check-workflow <config.json> <workflow.json>, status <config.json> <workflow.json>, draft-workflow <config.json> <workflow.json> --version <version>, check-searches <config.json> <searches.json>, draft-searches <config.json> <searches.json>, draft-issues <config.json> <issues.json> --version <version>, or export-desk <config.json> <folder>.");
     }
     if (report) {
       process.stdout.write(json(report));

@@ -1,12 +1,6 @@
 import { sectionExamples } from "../guides.js";
-import {
-  findPatternInstance,
-  insertWriterPattern,
-  selectWriterNode,
-  SHARED_SECTION_REPLACEMENT_MESSAGE,
-  sharedSectionSource,
-  updateSelectedWriterNode,
-} from "../writer-engine.js";
+import { insertWriterPattern, selectWriterNode, updateSelectedWriterNode } from "../writer-engine.js";
+import { findPatternInstance, SHARED_SECTION_REPLACEMENT_MESSAGE, sharedSectionSource } from "../shared-sections.js";
 import {
   acceptSharedSectionReplacement,
   inspectSharedSection,

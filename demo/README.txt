@@ -127,6 +127,10 @@ After replacing a published site, Folio keeps one prior build in the sibling
 Folio checks both builds against their manifests and swaps them. Run the
 command again to switch back. Center articles and approvals stay as they were.
 
+A help center can also be published from a GitHub repository, without a
+terminal. See "Publish from GitHub" at
+https://github.com/thegitpit/minimus-folio/blob/main/README.md#publish-from-github
+
 The source checkout includes the local inbox, JSON review queue, watcher,
 Chromium verification, release-note drafts, and section pattern reference.
 A screenshot recipe can write PNGs of pages on this machine into center

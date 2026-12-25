@@ -75,6 +75,7 @@ import {
 } from "./center-folder.js";
 import { approveCenterArticle, publicationRevision, publishCenter, readCenterRevisions, withLocalCenterLock } from "./scripts/publish-center.mjs";
 import { importMarkdownInbox } from "./scripts/folio-local.mjs";
+import { helpCenterWorkflow } from "./scripts/init-center.mjs";
 import { reviewChanges } from "./scripts/short-review.mjs";
 import { generateReleaseNotes } from "./scripts/generate-release-notes.mjs";
 import {
@@ -6325,6 +6326,225 @@ test("Reconcile compares an article edited in both places and keeps the copy tha
   });
 });
 
+// A GitHub repository in miniature: a bare remote, a person's clone, and a fresh shallow checkout for each run.
+const withHelpCenterRepository = async (run) => {
+  const temporary = await realpath(await mkdtemp(join(tmpdir(), "folio-action-")));
+  try {
+    const origin = join(temporary, "origin.git");
+    const mine = join(temporary, "mine");
+    // The Action installs nothing, so the scripts run from a copy that has no packages.
+    const folio = join(temporary, "folio");
+    await mkdir(folio);
+    const sources = (await readdir(".")).filter((name) => (name.endsWith(".js") && name !== "app.js") || name === "package.json");
+    await Promise.all([
+      ...sources.map((file) => cp(file, join(folio, file))),
+      ...["scripts", "section-editor"].map((name) => cp(name, join(folio, name), { recursive: true })),
+    ]);
+    const git = (folder, ...args) => {
+      const result = spawnSync("git", ["-C", folder, "-c", "user.name=Writer", "-c", "user.email=writer@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
+      assert.equal(result.status, 0, `git ${args.join(" ")}\n${result.stderr}`);
+      return result.stdout.trim();
+    };
+    spawnSync("git", ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+    spawnSync("git", ["init", "--quiet", "--initial-branch=main", mine]);
+    git(mine, "remote", "add", "origin", origin);
+    const init = (folder = mine, ...args) => {
+      const result = spawnSync(process.execPath, [join(folio, "scripts/folio-local.mjs"), "init", folder, ...args], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    const push = (message) => {
+      git(mine, "add", "--all");
+      git(mine, "commit", "--quiet", "--message", message);
+      git(mine, "push", "--quiet", "origin", "main");
+    };
+    let count = 0;
+    const checkout = () => {
+      const folder = join(temporary, `runner-${count += 1}`);
+      const result = spawnSync("git", ["clone", "--quiet", "--depth", "1", "--branch", "main", pathToFileURL(origin).href, folder], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      return folder;
+    };
+    const act = async ({ folder = checkout(), ...inputs } = {}) => {
+      const [summary, output] = [`${folder}-summary.md`, `${folder}-output.txt`];
+      const result = spawnSync(process.execPath, [join(folio, "scripts/folio-action.mjs")], {
+        cwd: folder,
+        encoding: "utf8",
+        env: {
+          ...process.env, FOLIO_BASE: "/help", FOLIO_CONFIG: "folio-local.json", FOLIO_APPROVE: "", FOLIO_ALLOW_REMOVALS: "", FOLIO_SITE_BRANCH: "folio-site",
+          GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "acme/help", GITHUB_SERVER_URL: "https://github.com",
+          GITHUB_WORKFLOW_REF: "acme/help/.github/workflows/help-center.yml@refs/heads/main", GITHUB_ACTOR: "sam", GITHUB_ACTOR_ID: "42",
+          ...inputs,
+        },
+      });
+      const outputs = Object.fromEntries((await readFile(output, "utf8")).trim().split("\n").map((line) => line.split("=")));
+      return { ...result, summary: await readFile(summary, "utf8"), outputs, folder };
+    };
+    const line = ({ summary }, id) => summary.match(new RegExp(`^${id}@[a-f0-9]{12}$`, "mu"))?.[0];
+    const site = (path) => git(origin, "show", `folio-site:${path}`);
+    await run({ temporary, origin, mine, init, push, checkout, act, line, site, git: (...args) => git(mine, ...args), remote: (...args) => git(origin, ...args) });
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+};
+
+test("Init writes a help center that GitHub Actions can publish and keeps files that are there", async () => {
+  await withHelpCenterRepository(async ({ mine, init }) => {
+    const created = ["folio-local.json", "center/catalog.json", "inbox/getting-started.md", ".gitignore", ".github/workflows/help-center.yml"];
+    const first = init(mine, "--title", "  Acme   Help ");
+    for (const file of created) assert.ok(first.includes(`Created ${file}\n`), file);
+    assert.equal(JSON.parse(await readFile(join(mine, "center/catalog.json"), "utf8")).title, "Acme Help");
+    await writeFile(join(mine, "folio-local.json"), "mine");
+    await writeFile(join(mine, ".gitignore"), "dist");
+    await rm(join(mine, "inbox"), { recursive: true });
+    await mkdir(join(mine, "inbox"));
+    assert.match(init(), /Kept folio-local\.json/);
+    assert.equal(await readFile(join(mine, "folio-local.json"), "utf8"), "mine");
+    assert.deepEqual(await readdir(join(mine, "inbox")), []);
+    assert.match(await readFile(join(mine, ".gitignore"), "utf8"), /^dist\n\/site\/\n/);
+    const ignored = await readFile(join(mine, ".gitignore"), "utf8");
+    init();
+    assert.equal(await readFile(join(mine, ".gitignore"), "utf8"), ignored);
+
+    // Inside an app's repository, the workflow goes to the top and points down to the help center.
+    await rm(join(mine, ".github"), { recursive: true });
+    init(join(mine, "docs", "help"));
+    const nested = await readFile(join(mine, ".github/workflows/help-center.yml"), "utf8");
+    assert.match(nested, /- "docs\/help\/inbox\/\*\*"/);
+    assert.match(nested, /config: "docs\/help\/folio-local\.json"/);
+    // The README shows the same workflow for people who start without a copy of Folio.
+    assert.ok((await readFile("README.md", "utf8")).includes(helpCenterWorkflow({ ref: "main" })));
+    const action = await readFile("action.yml", "utf8");
+    for (const input of ["config", "base", "approve", "allow-removals", "site-branch"]) {
+      assert.ok(action.includes(`\${{ inputs.${input} }}`), input);
+    }
+    // Inputs reach the script as environment variables. A value placed in a command could run as one.
+    assert.doesNotMatch(action, /run:.*\$\{\{/u);
+  });
+});
+
+test("The GitHub Action saves drafts, publishes what is approved, and keeps readers on the approved page", async () => {
+  await withHelpCenterRepository(async ({ mine, init, push, checkout, act, line, site, git, remote }) => {
+    init();
+    push("Start");
+    const first = await act();
+    assert.equal(first.status, 0, first.stdout);
+    assert.equal(first.outputs.status, "complete");
+    assert.match(first.summary, /### Waiting for approval: 1/);
+    assert.match(first.summary, /This is the first article in your help center\./);
+    assert.match(first.summary, /https:\/\/github\.com\/acme\/help\/actions\/workflows\/help-center\.yml/);
+    assert.match(first.stdout, /^::notice title=Help center::1 article waiting/mu);
+    assert.equal(remote("log", "--format=%an: %s", "-1", "main"), "github-actions[bot]: Update help center drafts");
+    assert.equal(remote("ls-tree", "--name-only", "-r", "folio-site").includes("getting-started"), false);
+
+    // The approval names the person who ran the workflow. A line that does not fit is refused on its own.
+    const approval = line(first, "inbox-getting-started");
+    const second = await act({ FOLIO_APPROVE: `${approval} inbox-getting-started@000000000000,$(touch${"\t"}oops)` });
+    assert.equal(second.status, 0, second.stdout);
+    assert.match(second.summary, /Approved: `inbox-getting-started`/);
+    assert.match(second.summary, /The review revision changed for inbox-getting-started/);
+    assert.match(second.summary, /This is not an approval line/);
+    assert.match(second.stdout, /^::warning title=Help center::3 approvals not accepted/mu);
+    assert.equal(remote("log", "--format=%an <%ae>: %s", "-1", "main"), "sam <42+sam@users.noreply.github.com>: Approve inbox-getting-started");
+    const page = site("guides/getting-started/index.html");
+    assert.match(page, /href="\/help\/categories\/guides"/);
+    assert.ok(await readFile(join(second.outputs.site, "index.html"), "utf8"));
+
+    // A run with nothing new adds no commits.
+    const before = remote("rev-parse", "main", "folio-site");
+    assert.equal((await act()).outputs.status, "complete");
+    assert.equal(remote("rev-parse", "main", "folio-site"), before);
+
+    // An edit waits while a second article is added by someone else during the run.
+    git("pull", "--quiet", "--rebase", "origin", "main");
+    const article = join(mine, "inbox/getting-started.md");
+    await writeFile(article, (await readFile(article, "utf8")).replace("Edit it, or replace it with your own.", "Changed text."));
+    push("Edit");
+    const folder = checkout();
+    await writeFile(join(mine, "inbox/export.md"), "# Export <b>a</b> file\n\nChoose Export.\n\n```\n</details>\n```\n");
+    push("Add an article");
+    const third = await act({ folder });
+    assert.equal(third.status, 0, third.stdout);
+    assert.equal(third.outputs.status, "needs-attention");
+    assert.match(third.summary, /```diff\n(?:.*\n)*\+ .*Changed text\./);
+    assert.equal(site("guides/getting-started/index.html"), page);
+    assert.match(remote("show", "main:inbox/export.md"), /Choose Export/);
+    assert.match(remote("show", "main:center/articles/inbox-getting-started.json"), /Changed text/);
+
+    // Article text cannot close the block it is shown in.
+    const fourth = await act();
+    assert.match(fourth.summary, /<summary>Export &lt;b&gt;a&lt;\/b&gt; file<\/summary>/);
+    assert.match(fourth.summary, /To approve all 2:/);
+    const approvals = fourth.summary.slice(fourth.summary.indexOf("To approve all 2:")).match(/^inbox-.*$/gmu).join(" ");
+    assert.equal((await act({ FOLIO_APPROVE: approvals })).outputs.status, "complete");
+    assert.match(site("guides/getting-started/index.html"), /Changed text/);
+    assert.match(remote("log", "--format=%B", "-1", "main"), /^Approve 2 help center articles\n\ninbox-/);
+  });
+});
+
+test("The GitHub Action leaves the last site up when it cannot finish", async () => {
+  await withHelpCenterRepository(async ({ origin, mine, init, push, checkout, act, site, git, remote }) => {
+    // The workflow file and some Markdown are enough to start.
+    await mkdir(join(mine, "inbox"));
+    for (const id of ["one", "two", "three"]) await writeFile(join(mine, `inbox/${id}.md`), `# Article ${id}\n\nAbout ${id}.\n`);
+    push("Start");
+    const started = await act();
+    assert.equal(started.outputs.status, "complete", started.stdout);
+    assert.match(remote("show", "main:folio-local.json"), /"requireApproval": true/);
+    const approvals = started.summary.match(/^inbox-.*@.*$/gmu).join("\n");
+    await act({ FOLIO_APPROVE: approvals });
+    const live = remote("rev-parse", "folio-site");
+    assert.match(site("guides/one/index.html"), /About one/);
+
+    // Someone else saves the same article while a run is working on it.
+    git("pull", "--quiet", "--rebase", "origin", "main");
+    await writeFile(join(mine, "inbox/one.md"), "# Article one\n\nAbout one, edited.\n");
+    push("Edit one");
+    const folder = checkout();
+    const review = join(mine, "center/articles/inbox-one.json");
+    await writeFile(review, (await readFile(review, "utf8")).replaceAll("About one.", "About one, in the center."));
+    push("Edit one in the center");
+    const raced = await act({ folder });
+    assert.equal(raced.status, 1);
+    assert.deepEqual([raced.outputs.status, raced.outputs.site], ["failed", ""]);
+    assert.match(raced.summary, /main changed the same articles while Folio was working\. Nothing was published\. Run the workflow again\./);
+    assert.match(raced.stdout, /^::error title=Help center::The run stopped/mu);
+    assert.equal(remote("rev-parse", "folio-site"), live);
+
+    // Most of the site going away at once needs a person.
+    const catalog = join(mine, "center/catalog.json");
+    await rm(join(mine, "inbox"), { recursive: true });
+    await writeFile(catalog, JSON.stringify({ version: 1, articles: [] }));
+    push("Lose the articles");
+    const emptied = await act();
+    assert.deepEqual([emptied.status, emptied.outputs.status, emptied.outputs.site], [1, "blocked", ""]);
+    assert.match(emptied.summary, /this would remove 3 of the 3 public articles/);
+    assert.equal(remote("rev-parse", "folio-site"), live);
+    assert.equal((await act({ FOLIO_ALLOW_REMOVALS: "true" })).outputs.status, "complete");
+    assert.notEqual(remote("rev-parse", "folio-site"), live);
+
+    // Setup mistakes say what to change.
+    const missing = await act({ FOLIO_CONFIG: "help/folio.json" });
+    assert.match(missing.summary, /There is no Folio config at help\/folio\.json/);
+    const detached = checkout();
+    git("-C", detached, "checkout", "--quiet", "--detach");
+    assert.match((await act({ folder: detached })).summary, /Set ref on actions\/checkout to github\.ref_name/);
+    assert.match((await act({ FOLIO_SITE_BRANCH: "main" })).summary, /needs a different name/);
+    const occupied = checkout();
+    await mkdir(join(occupied, "site"));
+    await writeFile(join(occupied, "site", "mine.txt"), "Mine");
+    assert.match((await act({ folder: occupied })).summary, /site already has files\. Set "out" in the config to a folder this repository does not use/);
+    assert.equal(await readFile(join(occupied, "site", "mine.txt"), "utf8"), "Mine");
+    await writeFile(join(origin, "hooks", "update"), "#!/bin/sh\n[ \"$1\" = refs/heads/main ] && echo 'GH006: Protected branch update failed' && exit 1\nexit 0\n", { mode: 0o755 });
+    const protectedRun = checkout();
+    await mkdir(join(protectedRun, "inbox"));
+    await writeFile(join(protectedRun, "inbox/new.md"), "# New\n\nA new article.\n");
+    const refused = await act({ folder: protectedRun });
+    assert.equal(refused.status, 1);
+    assert.match(refused.summary, /could not save drafts and approvals to main\. Allow GitHub Actions to push to it/);
+  });
+});
+
 test("Local workflow imports Markdown and images, publishes approved revisions, and protects edited articles", async () => {
   await withCenterFixture(async (root) => {
     const center = join(root, "center");
@@ -9289,7 +9509,7 @@ test("A short review can be approved with the short revision ID it prints", asyn
     await rm(center.path("limits"));
     assert.match(review(), /Other problems\nlimits: review file is missing\n$/u);
     assert.match(run("review", config, "missing", "--short").stderr, /No consistent center article with id missing/u);
-    assert.match(run("review", config, "share", "--shrt").stderr, /^Use intake/u);
+    assert.match(run("review", config, "share", "--shrt").stderr, /^Use init/u);
   } finally {
     await rm(center.temporary, { recursive: true, force: true });
   }

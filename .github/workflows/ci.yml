@@ -35,3 +35,51 @@ jobs:
       - name: Run full verification suite
         timeout-minutes: 10
         run: corepack pnpm verify
+
+  # Runs the action as a help center would. Its remote is a folder on the runner, so nothing is pushed to GitHub.
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: help-center-action-${{ github.ref }}
+      queue: max
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Create a help center
+        run: |
+          git config --global user.name "Folio CI"
+          git config --global user.email "ci@example.invalid"
+          git init --quiet --bare --initial-branch=main "$RUNNER_TEMP/origin.git"
+          git init --quiet --initial-branch=main "$RUNNER_TEMP/help"
+          git -C "$RUNNER_TEMP/help" remote add origin "$RUNNER_TEMP/origin.git"
+          node scripts/folio-local.mjs init "$RUNNER_TEMP/help" --title "Folio CI"
+          sed -i 's/"requireApproval"/"verifySite": true,\n  "requireApproval"/' "$RUNNER_TEMP/help/folio-local.json"
+          git -C "$RUNNER_TEMP/help" add --all
+          git -C "$RUNNER_TEMP/help" commit --quiet --message "Start"
+          git -C "$RUNNER_TEMP/help" push --quiet origin main
+
+      - name: Publish it with the action
+        id: folio
+        uses: ./
+        with:
+          config: ${{ runner.temp }}/help/folio-local.json
+          base: /help
+
+      - name: Check the result
+        env:
+          SITE: ${{ steps.folio.outputs.site }}
+          STATUS: ${{ steps.folio.outputs.status }}
+        run: |
+          test "$STATUS" = complete
+          grep -q "Folio CI" "$SITE/index.html"
+          grep -q '"status": "passed"' "$RUNNER_TEMP/help/folio-run-report.json"
+          git -C "$RUNNER_TEMP/origin.git" show main:center/articles/inbox-getting-started.json > /dev/null
+          git -C "$RUNNER_TEMP/origin.git" show folio-site:index.html > /dev/null

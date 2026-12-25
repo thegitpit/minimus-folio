@@ -6,16 +6,15 @@ import { appendFile, lstat, mkdir, readFile, readdir, realpath } from "node:fs/p
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { describeReferences, readConfig, readWaitingArticles, runLocalWorkflow } from "./folio-local.mjs";
+import { annotation, describeProblems, describeRun, OUTCOME, plural } from "./action-summary.mjs";
+import { readConfig, readWaitingArticles, runLocalWorkflow } from "./folio-local.mjs";
+import { createGitHub, readPagesBase, syncWaitingIssue } from "./github-help-center.mjs";
 import { CONFIG_FILE, initHelpCenter } from "./init-center.mjs";
 import { approveCenterArticle, readCenterRevisions } from "./publish-center.mjs";
-import { visible } from "./short-review.mjs";
 
 const run = promisify(execFile);
 const BOT = "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>";
 const APPROVAL = /^([a-z0-9-]+)@([a-f0-9]{12,64})$/u;
-// GitHub drops a run summary over 1 MiB, so long articles are left to the file they came from.
-const SUMMARY_LIMIT = 700_000;
 
 const exists = (path) => lstat(path).then(() => true, (error) => {
   if (error?.code !== "ENOENT") throw error;
@@ -89,74 +88,6 @@ const saveSite = async ({ git, out, siteBranch, message }) => {
   await git(["push", "--quiet", "origin", `refs/heads/${siteBranch}`]);
 };
 
-const escapeHTML = (text) => visible(text).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-
-// A fence longer than any run of backticks inside it, so article text cannot end the block.
-const fenced = (lines, language = "text") => {
-  const text = lines.map(visible).join("\n");
-  const fence = "`".repeat(Math.max(3, ...(text.match(/`+/gu) || []).map((run) => run.length + 1)));
-  return `${fence}${language}\n${text}\n${fence}`;
-};
-
-const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-
-const OUTCOME = {
-  complete: "The site is up to date.",
-  "needs-attention": "The site is published. Some pages need a person.",
-  blocked: "Nothing was published. Readers still have the last site.",
-  failed: "The run stopped. Readers still have the last site.",
-};
-
-const describeRun = ({ report, waiting, skipped, approved, refused, runPage }) => {
-  const parts = ["## Help center", OUTCOME[report.status] || report.status];
-  if (report.publish && report.status !== "blocked") parts.push(`${plural(report.publish.published.length, "public article")}.`);
-  if (approved.length) parts.push(`Approved: ${approved.map((id) => `\`${id}\``).join(", ")}`);
-  if (refused.length) {
-    parts.push("### Not approved", ...refused.map(({ line, reason }) => fenced([`${line}: ${reason}`])));
-  }
-  const problems = [...new Set([
-    ...(report.error ? [report.error] : []),
-    ...(report.publish?.blockers || []).map(({ id, reason }) => (id ? `${id}: ${reason}` : reason)),
-    ...(report.publish?.blockers.length ? describeReferences(report.publish) : []),
-    ...(report.intake?.issues || []).map(({ file, reason }) => `${file}: ${reason}`),
-    ...(report.publish?.held || []).flatMap(describeReferences),
-    ...skipped.map(({ id, path, reason }) => `${id || path || "catalog.json"}: ${reason}`),
-    ...(report.publish?.verification?.failures || []).map(({ page, message }) => `${page || "/"}: ${message}`),
-  ])];
-  if (problems.length) parts.push("### Needs a person", fenced(problems));
-  if (waiting.length) {
-    parts.push(
-      `### Waiting for approval: ${waiting.length}`,
-      `Read each change, then open [the workflow page](${runPage}), choose **Run workflow**, and paste the lines you approve. If an article changes after you read it, its line stops working.`,
-    );
-    let room = SUMMARY_LIMIT;
-    for (const { id, title, summary, revision, isNew, lines } of waiting) {
-      const text = fenced(lines, isNew ? "text" : "diff");
-      const size = Buffer.byteLength(text);
-      const shown = size <= room;
-      if (shown) room -= size;
-      parts.push([
-        `<details><summary>${escapeHTML(title)}</summary>`,
-        "",
-        summary,
-        "",
-        shown ? text : "This article is too long to show here. Read it in the inbox before you approve it.",
-        "",
-        fenced([`${id}@${revision}`]),
-        "",
-        "</details>",
-      ].join("\n"));
-    }
-    if (waiting.length > 1) {
-      parts.push(`To approve all ${waiting.length}:`, fenced(waiting.map(({ id, revision }) => `${id}@${revision}`)));
-    }
-  }
-  return `${parts.join("\n\n")}\n`;
-};
-
-// Annotations are one line. GitHub reads these characters as part of the command.
-const annotation = (level, text) => `::${level} title=Help center::${text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A")}\n`;
-
 // Git does not keep an empty folder, so an inbox with no articles is missing from the checkout.
 const readCheckedOutConfig = async (path) => {
   const { inbox } = JSON.parse(await readFile(path, "utf8"));
@@ -174,16 +105,21 @@ const openConfig = async (configInput) => {
 };
 
 export const publishFromRepository = async ({
-  config: configInput = "", base = "", approve = "", allowRemovals = false, siteBranch = "folio-site", env = process.env,
-  write = (text) => process.stdout.write(text),
+  config: configInput = "", base = "", approve = "", allowRemovals = false, siteBranch = "folio-site",
+  pages = false, openIssue = false, token = "", env = process.env, write = (text) => process.stdout.write(text),
 } = {}) => {
+  const github = createGitHub({ env, token });
   const approved = [];
   const refused = [];
   let report = { status: "failed" };
   let waiting = [];
   let skipped = [];
   let site = "";
+  let setting;
+  let reviewed = false;
   try {
+    // Checked first. With Pages off there is nowhere to publish, and one setting puts it right.
+    const servedFrom = pages ? await readPagesBase({ github, env }) : base;
     const configPath = await openConfig(configInput);
     const folder = await realpath(dirname(configPath));
     const config = await readCheckedOutConfig(configPath);
@@ -207,7 +143,7 @@ export const publishFromRepository = async ({
         refused.push({ line, reason: error.message });
       }
     }
-    report = await runLocalWorkflow(configPath, { base: base || undefined, allowRemovals });
+    report = await runLocalWorkflow(configPath, { base: servedFrom || undefined, allowRemovals });
     const actor = env.GITHUB_ACTOR && env.GITHUB_ACTOR_ID
       ? `${env.GITHUB_ACTOR} <${env.GITHUB_ACTOR_ID}+${env.GITHUB_ACTOR}@users.noreply.github.com>` : BOT;
     await saveCenter({
@@ -226,19 +162,39 @@ export const publishFromRepository = async ({
     }
     waiting = await readWaitingArticles(config);
     ({ skipped } = await readCenterRevisions(config.center));
+    reviewed = true;
   } catch (error) {
     site = "";
+    if (error.link) setting = { link: error.link, text: error.linkText };
     report = { ...report, status: "failed", error: error.message };
   }
 
+  const repository = `${env.GITHUB_SERVER_URL || "https://github.com"}/${env.GITHUB_REPOSITORY || ""}`;
   const page = (env.GITHUB_WORKFLOW_REF || "").split("@")[0].split("/").at(-1);
-  const runPage = `${env.GITHUB_SERVER_URL || "https://github.com"}/${env.GITHUB_REPOSITORY || ""}/actions/workflows/${page}`;
-  const summary = describeRun({ report, waiting, skipped, approved, refused, runPage });
+  const summary = describeRun({
+    report, waiting, skipped, approved, refused, setting, workflowPage: `${repository}/actions/workflows/${page}`,
+  });
   if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, summary);
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `site=${site}\nstatus=${report.status}\n`);
   write(`${JSON.stringify(report, null, 2)}\n`);
   if (refused.length) write(annotation("warning", `${plural(refused.length, "approval")} not accepted. The run summary says why.`));
   if (waiting.length) write(annotation("notice", `${plural(waiting.length, "article")} waiting for approval. Open the run summary to read and approve.`));
+  // A run that stopped early does not know what is waiting, so it leaves the issue as it is.
+  if (openIssue && reviewed) {
+    try {
+      await syncWaitingIssue({
+        github,
+        articles: waiting,
+        // A browser check describes its failures in new words each time. The summary has them.
+        problems: describeProblems({ report: { ...report, publish: report.publish && { ...report.publish, verification: undefined } }, skipped }),
+        runPage: `${repository}/actions/runs/${env.GITHUB_RUN_ID || ""}`,
+      });
+    } catch (error) {
+      const reason = [403, 404, 410].includes(error.status)
+        ? "Give this workflow the issues: write permission, and turn on Issues in the repository settings." : error.message;
+      write(annotation("notice", `Folio could not open an issue to say what is waiting. ${reason}`));
+    }
+  }
   if (!site) write(annotation("error", `${OUTCOME[report.status]} ${report.error || report.publish?.blockers[0]?.reason || ""}`.trim()));
   return { report, summary, approved, refused, waiting, site };
 };
@@ -262,6 +218,9 @@ if (isMain) {
       approve: env.FOLIO_APPROVE,
       allowRemovals: env.FOLIO_ALLOW_REMOVALS === "true",
       siteBranch: env.FOLIO_SITE_BRANCH || undefined,
+      pages: env.FOLIO_PAGES === "true",
+      openIssue: env.FOLIO_OPEN_ISSUE === "true",
+      token: env.FOLIO_TOKEN,
     });
     if (!site) process.exitCode = 1;
   }

@@ -33,9 +33,11 @@ Steps 1 and 2 are built. They change the results of U-01 to U-08 and U-11. The t
 
 Step 3 is built. The action in `action.yml` is the package this note asked for, so nothing has to be installed. `init` writes the files, and the workflow file alone is enough to start.
 
-- It removes the laptop, the lock, the restart, and the hosting problems for people who use it. A failed run can send an email. An article waiting for approval does not, so step 5 still matters.
+- It removes the laptop, the lock, the restart, and the hosting problems for people who use it. A failed run can send an email.
 - Approval no longer needs a terminal: a person pastes a line from the run summary. Every change still needs its own approval. That is step 4.
 - An article edited in both the inbox and the center still needs `reconcile` on a computer with Folio.
+- A test help center in a separate repository was published to GitHub Pages this way. Setup, approval in the browser, holding an unapproved edit, and publishing it after approval all worked. Approving one of two waiting edits was not tried there.
+- That test found two gaps. Nobody was told when an article was waiting, and the error with Pages off did not say what to do. The action now keeps an issue open while a person is needed, and names the setting to change. This is the part of step 5 that tells someone. The rest of step 5 is open.
 
 ## What was tested
 

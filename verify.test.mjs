@@ -6365,9 +6365,9 @@ const withHelpCenterRepository = async (run) => {
       assert.equal(result.status, 0, result.stderr);
       return folder;
     };
-    const act = async ({ folder = checkout(), ...inputs } = {}) => {
+    const act = async ({ folder = checkout(), command, ...inputs } = {}) => {
       const [summary, output] = [`${folder}-summary.md`, `${folder}-output.txt`];
-      const result = spawnSync(process.execPath, [join(folio, "scripts/folio-action.mjs")], {
+      const result = spawnSync(process.execPath, [join(folio, "scripts/folio-action.mjs"), ...(command ? [command] : [])], {
         cwd: folder,
         encoding: "utf8",
         env: {
@@ -6378,7 +6378,7 @@ const withHelpCenterRepository = async (run) => {
         },
       });
       const outputs = Object.fromEntries((await readFile(output, "utf8")).trim().split("\n").map((line) => line.split("=")));
-      return { ...result, summary: await readFile(summary, "utf8"), outputs, folder };
+      return { ...result, summary: command ? "" : await readFile(summary, "utf8"), outputs, folder };
     };
     const line = ({ summary }, id) => summary.match(new RegExp(`^${id}@[a-f0-9]{12}$`, "mu"))?.[0];
     const site = (path) => git(origin, "show", `folio-site:${path}`);
@@ -6522,6 +6522,15 @@ test("The GitHub Action leaves the last site up when it cannot finish", async ()
     assert.equal(remote("rev-parse", "folio-site"), live);
     assert.equal((await act({ FOLIO_ALLOW_REMOVALS: "true" })).outputs.status, "complete");
     assert.notEqual(remote("rev-parse", "folio-site"), live);
+
+    // Git leaves an empty inbox out of the checkout. The check for Chromium has to work before the inbox is put back.
+    for (const [verifySite, needed] of [[true, "true"], [false, "false"]]) {
+      const probe = checkout();
+      const settings = join(probe, "folio-local.json");
+      await writeFile(settings, JSON.stringify({ ...JSON.parse(await readFile(settings, "utf8")), verifySite }));
+      assert.equal(await stat(join(probe, "inbox")).catch((error) => error.code), "ENOENT");
+      assert.equal((await act({ folder: probe, command: "needs-browser" })).outputs.needed, needed);
+    }
 
     // Setup mistakes say what to change.
     const missing = await act({ FOLIO_CONFIG: "help/folio.json" });

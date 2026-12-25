@@ -157,6 +157,13 @@ const describeRun = ({ report, waiting, skipped, approved, refused, runPage }) =
 // Annotations are one line. GitHub reads these characters as part of the command.
 const annotation = (level, text) => `::${level} title=Help center::${text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A")}\n`;
 
+// Git does not keep an empty folder, so an inbox with no articles is missing from the checkout.
+const readCheckedOutConfig = async (path) => {
+  const { inbox } = JSON.parse(await readFile(path, "utf8"));
+  if (typeof inbox === "string" && inbox.trim()) await mkdir(resolve(dirname(path), inbox), { recursive: true });
+  return readConfig(path);
+};
+
 const openConfig = async (configInput) => {
   const path = resolve(configInput || CONFIG_FILE);
   if (await exists(path)) return path;
@@ -179,10 +186,7 @@ export const publishFromRepository = async ({
   try {
     const configPath = await openConfig(configInput);
     const folder = await realpath(dirname(configPath));
-    // Git does not keep an empty folder, so an inbox with no articles is missing from the checkout.
-    const { inbox } = JSON.parse(await readFile(configPath, "utf8"));
-    if (typeof inbox === "string" && inbox.trim()) await mkdir(resolve(folder, inbox), { recursive: true });
-    const config = await readConfig(configPath);
+    const config = await readCheckedOutConfig(configPath);
     const root = await realpath((await createGit(folder)(["rev-parse", "--show-toplevel"])).text);
     const git = createGit(root);
     const branch = (await git(["symbolic-ref", "--short", "--quiet", "HEAD"], { allow: [1] })).text;
@@ -239,10 +243,10 @@ export const publishFromRepository = async ({
   return { report, summary, approved, refused, waiting, site };
 };
 
-// Only a config that asks for browser checks needs Chromium.
+// Only a config that asks for browser checks needs Chromium. The publish step reports a config that cannot be read.
 const needsBrowser = async (configInput) => {
   const path = resolve(configInput || CONFIG_FILE);
-  return await exists(path) && (await readConfig(path).catch(() => null))?.verifySite === true;
+  return await exists(path) && (await readCheckedOutConfig(path).catch(() => null))?.verifySite === true;
 };
 
 const isMain = import.meta.main ?? (process.argv[1]

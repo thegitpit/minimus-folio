@@ -99,13 +99,13 @@ describe("Demo path", { concurrency: 3 }, () => {
           await expect(help.locator('input[type="search"]')).toBeVisible();
           await help.screenshot({ path: resolve(shots, `${name}-${size}-4-help.png`) });
           await help.close();
-          await expect(path).toContainText("That is Folio.");
+          await expect(path).toContainText("That is Folio, made by Chris Iacofano.");
           await expect(path.getByRole("link", { name: "Back to minimus.digital" })).toHaveAttribute("href", SITE);
           await shot("5-done");
 
           // The correction and the finished steps survive a reload. Start over brings the mistake back.
           await page.reload();
-          await expect(path).toContainText("That is Folio.");
+          await expect(path).toContainText("That is Folio, made by Chris Iacofano.");
           await expect(editor).not.toContainText(PRACTICE_MISTAKE);
           page.once("dialog", (dialog) => dialog.accept());
           await path.getByRole("button", { name: "Start over" }).click();

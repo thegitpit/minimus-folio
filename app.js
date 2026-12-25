@@ -1504,7 +1504,7 @@ import {
     compare: ["Step 2 of 4 · See what changed.", "Your edit is saved. Compare it with the article you started from.", "See what changed"],
     preview: ["Step 3 of 4 · Read it as a customer.", "Preview shows the article the way a reader sees it.", "Preview the article"],
     publish: ["Step 4 of 4 · See a finished help center.", "Folio publishes articles like this one as a searchable site. Your own edit stays in this browser.", ""],
-    done: ["That is Folio.", "You fixed an article, checked the change, and saw where it goes.", "Write my own article"],
+    done: ["That is Folio, made by Chris Iacofano.", "You fixed an article, checked the change, and saw where it goes.", "Write my own article"],
   };
   const demoPathStep = () => {
     if (!writerEditor || writerEditor.state.doc.textContent.includes(PRACTICE_MISTAKE)) return "fix";

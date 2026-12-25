@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Folio reopens your own draft when it was the last thing you saved. The starter guide stays under **Choose an article**. An empty draft is not reopened.
 - The four steps remember where you left off, and stay closed once you close them. **Start over** or resetting the starter guide brings them back.
 - The hosted demo no longer asks who is starting a draft, unless a center folder is open. A copy on your own computer still asks.
-- Writer links to minimus.digital from the header and from the end of the four steps.
+- Writer links to minimus.digital from the header and from the end of the four steps, and says who made Folio in both places. The sample help center says so in its header.
 - An optional `siteLinks` list in `catalog.json` adds links to the header of a published help center. The sample center uses it for the live demo and minimus.digital. A center without it publishes the same pages as before.
 - Pressing **Preview the article** with a keyboard moves on to the next step instead of losing your place, and the article title no longer carries a label that headings do not support.
 - On a phone, the line that says a draft is marked ready no longer covers the time it was saved. The spoken name of the numbered list button now starts with the words on it.

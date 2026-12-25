@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { articlePlainText } from "../article-package.js";
@@ -14,8 +14,11 @@ import { appWorkflowStatus, checkAppWorkflow, draftAppWorkflow } from "./app-wor
 import { checkSearchGaps, draftSearchGaps } from "./search-gaps.mjs";
 import { draftIssueExport } from "./issue-export.mjs";
 import { exportDeskArticles } from "./desk-export.mjs";
+import { listInboxFiles } from "./inbox-files.mjs";
 import { generateReleaseNotes, releaseNoteSkipsIntake, releaseNoteVersion } from "./generate-release-notes.mjs";
 import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
+import { canonicalJSONString } from "./canonical-json.js";
+import { publicationContent } from "./publication-revision.js";
 import { reviewChanges, reviewText, SHORT_REVISION_LENGTH, visible } from "./short-review.mjs";
 import { watchLocalWorkflow } from "./watch-local.mjs";
 import {
@@ -24,6 +27,7 @@ import {
 } from "./publish-center.mjs";
 
 const REPORT_FORMAT = "minimus-folio-local-run.v1";
+const EDITED_AFTER_IMPORT = "The center article was edited after import. Use reconcile to compare the two copies and keep one.";
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "");
 const contains = (parent, child) => parent === child || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
@@ -50,29 +54,6 @@ const setHeadingAnchors = (document) => {
     anchors.add(anchor);
     block.attrs.stableAnchor = anchor;
   }
-};
-
-const SKIP_INBOX_DIRS = new Set(["node_modules", ".git"]);
-
-const listMarkdownInbox = async (inbox) => {
-  const files = [];
-  const walk = async (directory, relative) => {
-    const entries = await readdir(directory, { withFileTypes: true });
-    entries.sort((left, right) => left.name.localeCompare(right.name));
-    for (const entry of entries) {
-      if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
-      const rel = relative ? `${relative}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        if (SKIP_INBOX_DIRS.has(entry.name)) continue;
-        await walk(join(directory, entry.name), rel);
-      } else if (entry.isFile() && (/\.(?:md|markdown|html|docx|txt|zip)$/iu.test(entry.name)
-        || /^(?:openapi\.(?:json|ya?ml)|articles\.json|zendesk-articles\.json)$/iu.test(entry.name))) {
-        files.push(rel);
-      }
-    }
-  };
-  await walk(inbox, "");
-  return files;
 };
 
 const categoryFromFrontMatter = (value) => {
@@ -392,12 +373,26 @@ const prepareTicket = (source, raw) => {
   };
 };
 
-export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix, check = false, onInputWrite }) => {
+// Empty settings make no difference to a reader, and the editor and intake do not always write the same ones.
+const withoutEmptySettings = (value) => {
+  if (Array.isArray(value)) return value.map(withoutEmptySettings);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutEmptySettings(item)])
+    .filter(([, item]) => !["", null, undefined, false].includes(item)
+      && !(typeof item === "object" && !Object.keys(item).length)));
+};
+const sameArticle = (left, right) => (
+  canonicalJSONString(withoutEmptySettings(publicationContent(left)))
+    === canonicalJSONString(withoutEmptySettings(publicationContent(right)))
+);
+
+// `keep` settles a conflict on one article: { id, copy: "inbox" | "center" }.
+export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix, check = false, keep, onConflict, onInputWrite }) => {
   const catalogPath = join(center, "catalog.json");
   const catalogText = await readText(catalogPath);
   const catalog = JSON.parse(catalogText);
   if (!Array.isArray(catalog?.articles)) throw new Error("The center must contain a catalog.json with an articles array.");
-  const names = await listMarkdownInbox(inbox);
+  const names = (await listInboxFiles(inbox)).filter(({ kind }) => kind === "source").map((file) => file.path);
   const sourcePaths = new Map(names.map((file) => [file, articlePathFor(file, pathPrefix)]));
   const planned = [];
   const articles = [];
@@ -469,12 +464,6 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
         planned.push({ row: recovered ? placedRow(receipt.updated) : row, images });
         continue;
       }
-      if (previous && receipt.revision !== publicationRevision({
-        id, path, category: storedCategory, title: previous.article.title, document: previous.document?.value,
-        related: previous.related,
-      })) {
-        throw new Error("The center article was edited after import. Reconcile the inbox file and the center article first.");
-      }
       const profile = profileFields(prepared.profile, prepared.confidence);
       const support = profile.profile === "support";
       const metadata = { ...previous, ...profile };
@@ -490,10 +479,27 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
         metadata,
       });
       const updated = new Date().toISOString();
-      const revision = publicationRevision({
+      const incoming = {
         id, path, category: nextCategory, title: review.article.title, document: review.document.value, related,
-      });
-      review.inbox_source = { file, input, revision, updated };
+      };
+      const saved = previous && {
+        id, path, category: storedCategory, title: previous.article.title, document: previous.document?.value,
+        related: previous.related,
+      };
+      if (saved && receipt.revision !== publicationRevision(saved) && !(keep?.id === id && keep.copy === "inbox")) {
+        const same = sameArticle(saved, incoming);
+        if (!same && !(keep?.id === id && keep.copy === "center")) {
+          issues.push({ file, id, reason: EDITED_AFTER_IMPORT });
+          onConflict?.({ file, id, center: saved, inbox: incoming });
+          continue;
+        }
+        // The center copy stays, with its approval. Unless both copies agree, the next inbox edit is a conflict again.
+        const kept = { ...previous, inbox_source: { ...receipt, input, ...(same ? { revision: publicationRevision(saved) } : {}) } };
+        planned.push({ row: row || placedRow(receipt.updated), reviewPath, reviewText, review: kept, images: new Map() });
+        articles.push({ file, id, status: "kept" });
+        continue;
+      }
+      review.inbox_source = { file, input, revision: publicationRevision(incoming), updated };
       planned.push({
         row: placedRow(updated),
         reviewPath, reviewText, review, images,
@@ -508,6 +514,8 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
   }
 
   if (check) return { applied: false, articles, issues };
+  // Settling one article leaves the rest of the inbox for the next run.
+  if (keep) planned.splice(0, planned.length, ...planned.filter((item) => item.row.id === keep.id));
   if (!planned.length) return { applied: issues.length === 0, articles, issues };
   for (const name of ["articles", "images"]) {
     const folder = join(center, name);
@@ -607,7 +615,7 @@ const decidePatternReference = async (config, reference) => {
   return { ...base, revision, decision };
 };
 
-const runConfiguredWorkflow = async (config, { intakeOnly = false, onInputWrite } = {}) => {
+const runConfiguredWorkflow = async (config, { intakeOnly = false, allowRemovals = false, onInputWrite } = {}) => {
   const previousReport = await readText(config.report);
   if (previousReport !== null && JSON.parse(previousReport)?.format !== REPORT_FORMAT) {
     throw new Error(`The report path already contains an unrelated file: ${config.report}`);
@@ -628,7 +636,7 @@ const runConfiguredWorkflow = async (config, { intakeOnly = false, onInputWrite 
       const assessment = await decidePatternReference(config, reference);
       report.patternReference = assessment;
       if (assessment.decision === "would-approve" && config.patternReference === "approve"
-          && report.intake.applied && !report.intake.issues.length && !intakeOnly) {
+          && !report.intake.issues.some(({ file }) => file === patternReferenceFile) && !intakeOnly) {
         await approveLockedCenterArticle({
           root: config.center, id: assessment.id, expectedRevision: assessment.revision, onInputWrite,
           policy: { rule: assessment.rule, sourceFingerprint: assessment.sourceFingerprint },
@@ -636,12 +644,13 @@ const runConfiguredWorkflow = async (config, { intakeOnly = false, onInputWrite 
         assessment.decision = "approved";
       }
     }
-    const intakeBlocked = !report.intake.applied || report.intake.issues.length > 0;
+    // A file that cannot be read in leaves its article as it was, so the other articles still go out.
     if (!intakeOnly) {
       const verifyStaged = config.verifySite ? (await import("./verify-staged-site.mjs")).verifyStagedSite : undefined;
-      report.publish = await publishCenter({ ...config, check: intakeBlocked, verifyStaged });
+      report.publish = await publishCenter({ ...config, allowRemovals, verifyStaged });
     }
-    if (intakeBlocked || report.publish?.blockers.length) report.status = "blocked";
+    if (intakeOnly ? report.intake.issues.length : report.publish.blockers.length) report.status = "blocked";
+    else if (report.intake.issues.length || report.publish?.held.length) report.status = "needs-attention";
   } catch (error) {
     report.status = "failed";
     report.error = error.message;
@@ -679,6 +688,7 @@ const watchConfiguredWorkflow = async (configPath) => {
       signal: shutdown.signal,
       run: (onInputWrite) => runConfiguredWorkflow(config, { onInputWrite }),
       onReport: (report) => process.stdout.write(JSON.stringify(report) + "\n"),
+      onNotice: (text) => process.stderr.write(`${text}\n`),
     });
   } finally {
     process.off("SIGINT", stop);
@@ -746,6 +756,7 @@ export const reviewLocalWorkflow = async (configPath, id) => {
     items: center.accepted.map(reviewQueueItem).filter(({ status }) => status !== "approved"),
     inboxChanges: intake.articles.filter(({ status }) => status !== "unchanged"),
     inboxIssues: intake.issues,
+    held: publish.held || [],
     catalogIssues: center.skipped,
     publishBlockers: publish.blockers,
     linkWarnings: publish.linkWarnings || [],
@@ -769,20 +780,29 @@ const REVIEW_STATUS = {
   "stale-approval": "Changed since it was approved.",
   approved: "Approved. Nothing is waiting.",
 };
+const sentence = (text) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 const shellWord = (value) => (/^[\w./:@-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
+
+const commandLine = (...args) => {
+  const script = relative(process.cwd(), process.argv[1]);
+  return `node ${[script.startsWith("..") ? process.argv[1] : script, ...args].map(shellWord).join(" ")}`;
+};
+
+const describeReferences = ({ linkWarnings = [], omittedImages = [] }) => [
+  ...linkWarnings.map(({ source, linkText, destination, reason }) => `${source.id}: "${linkText}" goes to ${destination}. ${sentence(reason)}`),
+  ...omittedImages.map(({ id, reason }) => `${id}: a picture is left out. ${sentence(reason)}`),
+];
 
 // The review as plain text. Without an article ID it shows what changed in each approved article and names the new ones.
 export const shortLocalReview = async (configPath, id) => {
   const config = await readConfig(configPath);
-  const [center, { inboxIssues, publishBlockers }] = await Promise.all([
+  const [center, { inboxIssues, held, publishBlockers, linkWarnings, omittedImages }] = await Promise.all([
     readCenterRevisions(config.center),
     reviewLocalWorkflow(configPath),
   ]);
   if (id !== undefined && !center.accepted.some((article) => article.id === id)) {
     throw new Error(`No consistent center article with id ${id}.`);
   }
-  const script = relative(process.cwd(), process.argv[1]);
-  const command = (...args) => `node ${[script.startsWith("..") ? process.argv[1] : script, ...args].map(shellWord).join(" ")}`;
   const sections = [];
   for (const article of center.accepted) {
     const item = reviewQueueItem(article);
@@ -796,18 +816,48 @@ export const shortLocalReview = async (configPath, id) => {
       [REVIEW_STATUS[item.status], reason].filter(Boolean).join(" "),
       ...(snapshot ? reviewChanges(snapshot, article).flatMap((lines) => ["", ...lines]) : whole ? ["", ...text] : []),
       ...(item.status === "approved" ? [] : ["", whole
-        ? `Approve: ${command("approve", configPath, article.id, "--revision", item.revision.slice(0, SHORT_REVISION_LENGTH))}`
-        : `Read all ${text.length} lines: ${command("review", configPath, article.id, "--short")}`]),
+        ? `Approve: ${commandLine("approve", configPath, article.id, "--revision", item.revision.slice(0, SHORT_REVISION_LENGTH))}`
+        : `Read all ${text.length} lines: ${commandLine("review", configPath, article.id, "--short")}`]),
     ]);
   }
   // A blocker with an ID is an article shown above or a catalog row listed here already.
   const problems = [
-    ...inboxIssues.map(({ file, reason }) => `${file}: ${reason}`),
+    ...inboxIssues.map(({ file, id: conflict, reason }) => (
+      `${file}: ${reason}${conflict ? ` ${commandLine("reconcile", configPath, conflict)}` : ""}`
+    )),
+    ...held.flatMap(describeReferences),
     ...center.skipped.map((row) => `${row.id || row.path || "catalog.json"}: ${row.reason}`),
     ...publishBlockers.filter(({ id: blocked }) => blocked === undefined).map(({ reason }) => reason),
+    ...(publishBlockers.length ? describeReferences({ linkWarnings, omittedImages }) : []),
   ];
   if (id === undefined && problems.length) sections.push(["Other problems", ...problems]);
   return `${sections.length ? sections.map((lines) => lines.map(visible).join("\n")).join("\n\n---\n\n") : "Nothing is waiting for approval."}\n`;
+};
+
+// Shows both copies of an article that was edited in the inbox and in the center, or keeps the one that is named.
+export const reconcileInboxArticle = async (configPath, id, copy) => {
+  const config = await readConfig(configPath);
+  return withLocalCenterLock(config.center, async () => {
+    let conflict;
+    await importMarkdownInbox({ ...config, check: true, onConflict: (found) => { if (found.id === id) conflict = found; } });
+    if (!conflict) throw new Error(`${id} was not edited in both the inbox and the center.`);
+    if (!copy) {
+      return `${[
+        conflict.center.title,
+        id,
+        `Edited in both places. A line that starts with - is in the center and one that starts with + is in ${conflict.file}.`,
+        ...reviewChanges(conflict.center, conflict.inbox).flatMap((lines) => ["", ...lines]),
+        "",
+        `Keep the inbox copy: ${commandLine("reconcile", configPath, id, "--use", "inbox")}`,
+        `Keep the center copy: ${commandLine("reconcile", configPath, id, "--use", "center")}`,
+      ].map(visible).join("\n")}\n`;
+    }
+    const { articles } = await importMarkdownInbox({ ...config, keep: { id, copy } });
+    if (!articles.some((article) => article.id === id && ["kept", "updated"].includes(article.status))) {
+      throw new Error(`${id} changed while Folio was reading it. Compare the two copies again.`);
+    }
+    return { format: "minimus-folio-reconcile.v1", status: "complete", id, file: conflict.file, kept: copy };
+  });
 };
 
 export const localWorkflowStatus = async (configPath, source) => {
@@ -822,7 +872,7 @@ export const localWorkflowStatus = async (configPath, source) => {
   const needsApproval = new Set(center.accepted.map(reviewQueueItem)
     .filter(({ status }) => waiting.includes(status)).map(({ id }) => id));
   const report = await appWorkflowStatus({ center: config.center, source, pages, needsApproval, plan });
-  return { ...report, publishBlockers: plan.blockers, inboxIssues: intake.issues };
+  return { ...report, publishBlockers: plan.blockers, held: plan.held, inboxIssues: intake.issues };
 };
 
 const isMain = import.meta.main ?? (process.argv[1]
@@ -833,6 +883,13 @@ if (isMain) {
     let report;
     if (config && ["intake", "run"].includes(command) && argument === undefined) {
       report = await runLocalWorkflow(config, { intakeOnly: command === "intake" });
+    } else if (config && command === "run" && argument === "--allow-removals" && revisionFlag === undefined) {
+      report = await runLocalWorkflow(config, { allowRemovals: true });
+    } else if (config && command === "reconcile" && argument && (revisionFlag === undefined
+        || (revisionFlag === "--use" && ["inbox", "center"].includes(expectedRevision) && !extra.length))) {
+      const settled = await reconcileInboxArticle(config, argument, expectedRevision);
+      if (typeof settled === "string") process.stdout.write(settled);
+      else report = settled;
     } else if (config && command === "watch" && argument === undefined) {
       await watchConfiguredWorkflow(config);
     } else if (config && command === "rollback" && argument === undefined) {
@@ -895,11 +952,11 @@ if (isMain) {
       const { center } = await readConfig(config);
       report = await approveCenterArticle({ center, id: argument, expectedRevision });
     } else {
-      throw new Error("Use intake, run, watch, or rollback <config.json>, review <config.json> [article-id] [--short], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, check-workflow <config.json> <workflow.json>, status <config.json> <workflow.json>, draft-workflow <config.json> <workflow.json> --version <version>, check-searches <config.json> <searches.json>, draft-searches <config.json> <searches.json>, draft-issues <config.json> <issues.json> --version <version>, or export-desk <config.json> <folder>.");
+      throw new Error("Use intake, run, watch, or rollback <config.json>, run <config.json> --allow-removals, review <config.json> [article-id] [--short], reconcile <config.json> <article-id> [--use inbox|center], approve <config.json> <article-id> --revision <revision-id>, generate-release <config.json> <source.json>, check-workflow <config.json> <workflow.json>, status <config.json> <workflow.json>, draft-workflow <config.json> <workflow.json> --version <version>, check-searches <config.json> <searches.json>, draft-searches <config.json> <searches.json>, draft-issues <config.json> <issues.json> --version <version>, or export-desk <config.json> <folder>.");
     }
     if (report) {
       process.stdout.write(json(report));
-      if (report.status && !["complete", "current"].includes(report.status)) process.exitCode = 1;
+      if (report.status && !["complete", "current", "needs-attention"].includes(report.status)) process.exitCode = 1;
     }
   } catch (error) {
     process.stderr.write(`${error.message}\n`);

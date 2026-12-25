@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
 import { cp, mkdtemp, mkdir, readFile, readdir, rename, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -73,7 +73,7 @@ import {
   saveCenterTheme,
   saveScreenshotSlot,
 } from "./center-folder.js";
-import { approveCenterArticle, publicationRevision, publishCenter, readCenterRevisions } from "./scripts/publish-center.mjs";
+import { approveCenterArticle, publicationRevision, publishCenter, readCenterRevisions, withLocalCenterLock } from "./scripts/publish-center.mjs";
 import { importMarkdownInbox } from "./scripts/folio-local.mjs";
 import { reviewChanges } from "./scripts/short-review.mjs";
 import { generateReleaseNotes } from "./scripts/generate-release-notes.mjs";
@@ -4560,12 +4560,13 @@ test("A screenshot slot keeps its article, step or field, and alt text, and new 
     assert.equal(replaced.slot.field, "screenshot");
     assert.equal(JSON.parse(await articleText()).approved_revision, approvedRevision);
     assert.equal(JSON.parse(await articleText()).publishable, true);
-    const blocked = spawnPublishCenter(center, out);
-    assert.equal(blocked.status, 1, blocked.stderr);
-    assert.deepEqual(JSON.parse(blocked.stdout).blockers, [{
+    const waiting = runPublishCenter(center, out);
+    assert.deepEqual(waiting.blockers, []);
+    assert.deepEqual(waiting.held, [{
       id,
       path: "/help/reset-password",
       reason: "approval is stale",
+      page: "kept",
     }]);
     assert.equal(await readFile(join(out, "help/reset-password/index.html"), "utf8"), imagePage);
   });
@@ -5189,12 +5190,13 @@ test("A local screenshot command fills one slot and does not approve the revisio
     assert.equal(again.status, 0, again.stderr);
     assert.equal(JSON.parse(again.stdout).hash, report.hash);
     assert.deepEqual(await readFile(reviewPath), approved);
-    const blocked = spawnPublishCenter(center, out);
-    assert.equal(blocked.status, 1, blocked.stderr);
-    assert.deepEqual(JSON.parse(blocked.stdout).blockers, [{
+    const waiting = runPublishCenter(center, out);
+    assert.deepEqual(waiting.blockers, []);
+    assert.deepEqual(waiting.held, [{
       id,
       path: "/help/reset-password",
       reason: "approval is stale",
+      page: "kept",
     }]);
     assert.equal(await readFile(join(out, "help/reset-password/index.html"), "utf8"), before);
   });
@@ -5293,9 +5295,8 @@ test("A screenshot list refreshes every slot and a password writes nothing", asy
     assert.deepEqual(rows.map((row) => row.id), ["reset-password", "billing-help"]);
     assert.deepEqual(rows.map((row) => row.status), ["stale", "stale"]);
     assert.deepEqual(rows.map((row) => row.reason), ["Picture", "Picture"]);
-    const blocked = spawnPublishCenter(center, out);
-    assert.equal(blocked.status, 1);
-    assert.match(blocked.stdout, /approval is stale/);
+    const waiting = runPublishCenter(center, out);
+    assert.deepEqual(waiting.held.map(({ id, page }) => [id, page]), [["reset-password", "kept"], ["billing-help", "kept"]]);
     assert.equal(await readFile(join(out, "help/reset-password/index.html"), "utf8"), beforeReset);
 
     const partial = await capture({
@@ -5839,10 +5840,441 @@ test("Publish check is read-only and an approval binds the public revision", asy
     });
     assert.ok(changed.wrote);
     assert.equal(changed.review.approved_revision, review.approved_revision);
-    const blocked = spawnPublishCenter(center, out);
-    assert.equal(blocked.status, 1, blocked.stderr);
-    assert.deepEqual(JSON.parse(blocked.stdout).blockers, [{ id, path: "/help/reset", reason: "approval is stale" }]);
+    const waiting = runPublishCenter(center, out);
+    assert.deepEqual(waiting.blockers, []);
+    assert.deepEqual(waiting.held, [{ id, path: "/help/reset", reason: "approval is stale", page: "kept" }]);
     assert.equal(await publicText(out), lastPublished);
+  });
+});
+
+const linkParagraph = (text, href) => ({
+  type: "paragraph", content: [{ type: "text", text, marks: [{ type: "link", attrs: { href } }] }],
+});
+
+const writeCenterArticles = async (center, articles) => {
+  for (const { id, title, body, document, related, publishable = true } of articles) {
+    const path = join(center, "articles", `${id}.json`);
+    const saved = await readFile(path, "utf8").then(JSON.parse, () => ({}));
+    const next = JSON.parse(publishReviewJSON({ id, title, body, document, related, publishable }));
+    await writeFile(path, `${JSON.stringify({ ...next, ...(saved.approved_revision ? { approved_revision: saved.approved_revision } : {}) }, null, 2)}\n`);
+  }
+  await writeFile(join(center, "catalog.json"), centerCatalogJSON(
+    articles.map(({ id, path, category, updated }) => centerRow(id, path, category, updated)),
+  ));
+};
+
+test("An article waiting for approval keeps its approved page while the others are published", async () => {
+  await withPublishDirs(async (center, out) => {
+    const share = { id: "share", path: "/help/share", title: "Share a file", body: "A link lasts 6 hours." };
+    const reset = { id: "reset", path: "/help/reset", title: "Reset a password", body: "The email takes five minutes.", related: ["share"] };
+    await writeCenterArticles(center, [share, reset]);
+    for (const id of ["share", "reset"]) await approveCenterArticle({ center, id });
+    const policy = { center, out, requireApproval: true, blockOnWarnings: true };
+    assert.deepEqual((await publishCenter(policy)).held, []);
+    const sharePage = await readFile(join(out, "help/share/index.html"), "utf8");
+
+    // The waiting edit changes everything an approval covers, and the save date.
+    const edited = {
+      ...share, path: "/help/share-files", title: "Unapproved title", body: "A link lasts 4 hours.", category: "Files",
+      updated: "2026-12-09T00:00:00.000Z",
+    };
+    await writeCenterArticles(center, [edited, { ...reset, body: "The email takes two minutes." }]);
+    await approveCenterArticle({ center, id: "reset" });
+    const report = await publishCenter(policy);
+    assert.deepEqual(report.blockers, []);
+    assert.deepEqual(report.held, [{ id: "share", path: "/help/share", reason: "approval is stale", page: "kept" }]);
+    assert.deepEqual(report.changes.articles, { added: [], updated: [{ id: "reset", path: "/help/reset" }], removed: [] });
+    assert.equal(await readFile(join(out, "help/share/index.html"), "utf8"), sharePage);
+    const resetPage = await readFile(join(out, "help/reset/index.html"), "utf8");
+    assert.match(resetPage, /two minutes/);
+    assert.match(resetPage, /<a href="\/help\/share">Share a file<\/a>/);
+    assert.doesNotMatch(await publicText(out), /Unapproved title|4 hours|share-files|Files<|2026-12-09/);
+
+    // The approved copy is enough on a computer that has never published the site.
+    const fresh = `${out}-fresh`;
+    assert.deepEqual((await publishCenter({ ...policy, out: fresh })).blockers, []);
+    assert.equal(await publicText(fresh), await publicText(out));
+
+    // A new article waits without holding back the site. It is not removed from a site it was never on.
+    const added = { id: "export", path: "/help/export", title: "Export a file", body: "Choose Export." };
+    await writeCenterArticles(center, [edited, { ...reset, body: "The email takes two minutes." }, added]);
+    const withNew = await publishCenter(policy);
+    assert.deepEqual(withNew.blockers, []);
+    assert.deepEqual(withNew.held.map(({ id, reason, page }) => [id, reason, page]), [
+      ["share", "approval is stale", "kept"], ["export", "revision has no approval", "left out"],
+    ]);
+    // Without a record of the public site, Folio cannot tell a new article from one that would disappear.
+    assert.deepEqual((await publishCenter({ ...policy, out: `${out}-other`, check: true })).blockers, [
+      { id: "export", path: "/help/export", reason: "revision has no approval" },
+    ]);
+
+    // A review file that cannot be read does not take its page down.
+    await writeFile(join(center, "articles", "reset.json"), "{");
+    const damaged = await publishCenter(policy);
+    assert.deepEqual(damaged.blockers, []);
+    assert.deepEqual(damaged.held.find(({ id }) => id === "reset"), {
+      id: "reset", path: "/help/reset", reason: "review file is not readable", page: "kept",
+    });
+    assert.equal(await readFile(join(out, "help/reset/index.html"), "utf8"), resetPage);
+  });
+});
+
+test("A stale approval without its approved copy still blocks the site", async () => {
+  await withPublishDirs(async (center, out) => {
+    const article = { id: "share", path: "/help/share", title: "Share a file", body: "A link lasts 6 hours." };
+    await writeCenterArticles(center, [article]);
+    const { approvedRevision } = await approveCenterArticle({ center, id: "share" });
+    await publishCenter({ center, out });
+    const before = await publicText(out);
+    const copy = join(center, ".folio-approved", `${approvedRevision}.json`);
+    const saved = await readFile(copy, "utf8");
+    await writeCenterArticles(center, [{ ...article, body: "A link lasts 4 hours." }]);
+
+    await writeFile(copy, saved.replace("6 hours", "9 hours"));
+    assert.match((await publishCenter({ center, out })).blockers[0].reason, /^approval is stale: The approved snapshot failed verification/);
+    await rm(copy);
+    assert.deepEqual((await publishCenter({ center, out })).blockers, [{ id: "share", path: "/help/share", reason: "approval is stale" }]);
+    assert.equal(await publicText(out), before);
+
+    // An approval saved by an earlier version of Folio has no date, so the page keeps the one readers see.
+    const { updated, ...earlier } = JSON.parse(saved);
+    assert.equal(updated, "2026-12-01T00:00:00.000Z");
+    await writeFile(copy, JSON.stringify(earlier));
+    assert.deepEqual((await publishCenter({ center, out })).blockers, []);
+    assert.equal(await publicText(out), before);
+  });
+});
+
+test("An approved article with a broken link keeps the page readers have", async () => {
+  await withPublishDirs(async (center, out) => {
+    const share = { id: "share", path: "/help/share", title: "Share a file", body: "A link lasts 6 hours." };
+    const reset = { id: "reset", path: "/help/reset", title: "Reset a password", body: "The email takes five minutes." };
+    await writeCenterArticles(center, [share, reset]);
+    for (const id of ["share", "reset"]) await approveCenterArticle({ center, id });
+    const policy = { center, out, requireApproval: true, blockOnWarnings: true };
+    await publishCenter(policy);
+    const sharePage = await readFile(join(out, "help/share/index.html"), "utf8");
+
+    const broken = { ...share, document: { type: "doc", content: [linkParagraph("Billing", "/help/billing")] } };
+    const added = { id: "export", path: "/help/export", title: "Export", document: { type: "doc", content: [linkParagraph("Plans", "/help/plans")] } };
+    await writeCenterArticles(center, [broken, { ...reset, body: "The email takes two minutes." }, added]);
+    for (const id of ["share", "reset", "export"]) await approveCenterArticle({ center, id });
+    const report = await publishCenter(policy);
+    assert.deepEqual(report.blockers, []);
+    assert.deepEqual(report.linkWarnings, []);
+    assert.deepEqual(report.held.map(({ id, reason, page, linkWarnings }) => [id, reason, page, linkWarnings[0].destination]), [
+      ["share", "a link or picture does not work", "kept", "/help/billing"],
+      ["export", "a link or picture does not work", "left out", "/help/plans"],
+    ]);
+    assert.equal(await readFile(join(out, "help/share/index.html"), "utf8"), sharePage);
+    assert.match(await readFile(join(out, "help/reset/index.html"), "utf8"), /two minutes/);
+
+    // A page that did not change cannot be put back, so a link broken by another article still stops the site.
+    const pointing = { ...share, document: { type: "doc", content: [linkParagraph("Reset", "/help/reset")] } };
+    await writeCenterArticles(center, [pointing, { ...reset, body: "The email takes two minutes." }]);
+    await approveCenterArticle({ center, id: "share" });
+    assert.deepEqual((await publishCenter(policy)).blockers, []);
+    await writeCenterArticles(center, [pointing, { ...reset, body: "The email takes two minutes.", publishable: false }]);
+    const stopped = await publishCenter(policy);
+    assert.deepEqual(stopped.blockers, [{ reason: "publish policy blocks link or image warnings" }]);
+    assert.equal(stopped.linkWarnings[0].source.id, "share");
+  });
+});
+
+test("Publish does not remove most of the site unless it is told to", async () => {
+  await withPublishDirs(async (center, out) => {
+    const articles = ["a", "b", "c", "d"].map((id) => ({ id, path: `/help/${id}`, title: `Article ${id}`, body: `About ${id}.` }));
+    await writeCenterArticles(center, articles);
+    runPublishCenter(center, out);
+    const before = await publicText(out);
+    await writeCenterArticles(center, articles.slice(0, 1));
+    const refused = spawnPublishCenter(center, out);
+    assert.equal(refused.status, 1);
+    assert.match(JSON.parse(refused.stdout).blockers[0].reason, /^this would remove 3 of the 4 public articles\..*--allow-removals/);
+    assert.equal(await publicText(out), before);
+    // Taking down half of the site is an ordinary edit.
+    await writeCenterArticles(center, articles.slice(0, 2));
+    runPublishCenter(center, out);
+    await writeCenterArticles(center, articles);
+    runPublishCenter(center, out);
+    await writeCenterArticles(center, articles.slice(0, 1));
+    assert.equal(runPublishCenter(center, out, ["--allow-removals"]).changes.articles.removed.length, 3);
+    assert.equal((await publicFiles(out)).includes("help/b/index.html"), false);
+  });
+});
+
+test("Publish keeps a web host's files in the output and names a file it did not write", async () => {
+  await withPublishDirs(async (center, out) => {
+    const article = { id: "share", path: "/help/share", title: "Share a file", body: "A link lasts 6 hours." };
+    await writeCenterArticles(center, [article]);
+    // A new Pages checkout has these files before the first publish.
+    await mkdir(join(out, ".git"));
+    await writeFile(join(out, ".git", "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(join(out, "CNAME"), "help.example.com\n");
+    await writeFile(join(out, ".DS_Store"), "Finder");
+    runPublishCenter(center, out);
+    await writeFile(join(out, ".nojekyll"), "");
+    await writeFile(join(out, "help", ".DS_Store"), "Finder");
+    const hosted = async () => [
+      await readFile(join(out, "CNAME"), "utf8"), await readFile(join(out, ".git", "HEAD"), "utf8"), await readFile(join(out, ".nojekyll"), "utf8"),
+    ];
+    const expected = ["help.example.com\n", "ref: refs/heads/main\n", ""];
+
+    await writeCenterArticles(center, [{ ...article, body: "A link lasts 4 hours." }]);
+    runPublishCenter(center, out);
+    assert.deepEqual(await hosted(), expected);
+    assert.match(await publicText(out), /4 hours/);
+    assert.deepEqual((await readdir(join(dirname(out), ".output.folio-previous"))).filter((name) => [".git", "CNAME", ".nojekyll"].includes(name)), []);
+    assert.equal(spawnRollback(out).status, 0);
+    assert.deepEqual(await hosted(), expected);
+    assert.match(await publicText(out), /6 hours/);
+
+    await writeFile(join(out, "help", "notes.txt"), "Mine");
+    assert.match(spawnPublishCenter(center, out).stderr, /cannot replace safely: Folio did not write help\/notes\.txt\./);
+    await rm(join(out, "help", "notes.txt"));
+    const page = join(out, "help", "share", "index.html");
+    const original = await readFile(page, "utf8");
+    await writeFile(page, "Mine");
+    assert.match(spawnPublishCenter(center, out).stderr, /help\/share\/index\.html was changed after Folio wrote it/);
+    await rm(page);
+    assert.match(spawnPublishCenter(center, out).stderr, /help\/share\/index\.html is missing/);
+    await writeFile(page, original);
+    // A link is not a file the host keeps.
+    await rm(join(out, "CNAME"));
+    await symlink("/etc/hosts", join(out, "CNAME"));
+    assert.match(spawnPublishCenter(center, out).stderr, /Folio did not write CNAME/);
+  });
+});
+
+test("A center lock is cleared only when the process that made it is gone", async () => {
+  await withCenterFixture(async (center) => {
+    const lock = join(center, ".folio-local-lock");
+    const owner = { pid: process.pid, host: hostname(), started: new Date().toISOString(), token: "someone-else" };
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    const attempt = async () => {
+      const cleared = [];
+      try {
+        return [await withLocalCenterLock(center, async () => "ran", { onCleared: ({ pid }) => cleared.push(pid) }), cleared];
+      } catch (error) {
+        assert.equal(error.code, "FOLIO_CENTER_BUSY");
+        return [error.message, cleared];
+      }
+    };
+    assert.deepEqual(await attempt(), ["ran", []]);
+    await writeFile(lock, JSON.stringify({ ...owner, pid: gone }));
+    assert.deepEqual(await attempt(), ["ran", [gone]]);
+    // After a restart, another program or a new container can have the same process ID.
+    await writeFile(lock, JSON.stringify({ ...owner, pid: process.ppid, started: "2020-01-01T00:00:00.000Z" }));
+    assert.deepEqual(await attempt(), ["ran", [process.ppid]]);
+    await writeFile(lock, JSON.stringify(owner));
+    assert.deepEqual(await attempt(), ["ran", [process.pid]]);
+
+    const kept = [
+      [{ ...owner, pid: process.ppid }, new RegExp(`Process ${process.ppid} is using it`)],
+      [{ ...owner, pid: gone, host: "another-computer" }, /made on another-computer/],
+    ];
+    for (const [other, message] of kept) {
+      await writeFile(lock, JSON.stringify(other));
+      assert.match((await attempt())[0], message);
+      assert.deepEqual(JSON.parse(await readFile(lock, "utf8")), other);
+      await rm(lock);
+    }
+    await mkdir(lock);
+    assert.match((await attempt())[0], /does not say which process made it/);
+    await rm(lock, { recursive: true });
+
+    // Two operations in one process take turns, and nothing is left behind.
+    await withLocalCenterLock(center, async () => assert.match((await attempt())[0], /is using it/));
+    assert.deepEqual((await readdir(center)).filter((name) => name.startsWith(".folio")), []);
+  });
+});
+
+test("Local watcher notices every file that intake and publish read", async () => {
+  await withCenterFixture(async (root) => {
+    const center = join(root, "center");
+    const inbox = join(root, "inbox");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(join(center, "images"));
+    await mkdir(join(inbox, "setup", ".pictures"), { recursive: true });
+    await mkdir(join(inbox, "node_modules"));
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    const hash = "a".repeat(64);
+    const inputs = [
+      "inbox/setup/install.md", "inbox/setup/page.html", "inbox/guide.docx", "inbox/ticket.txt", "inbox/space.zip",
+      "inbox/openapi.yaml", "inbox/articles.json", "inbox/setup/.pictures/toolbar.png",
+      "center/theme.json", "center/images/slots.json", `center/images/${hash}`, "center/articles/share.json", `center/.folio-approved/${hash}.json`,
+    ];
+    const ignored = ["inbox/notes.json", "inbox/node_modules/readme.md", "inbox/.draft.md", "center/.folio-write-1", "center/images/readme.txt"];
+    await mkdir(join(center, ".folio-approved"));
+    const shutdown = new AbortController();
+    let runs = 0;
+    const watching = watchLocalWorkflow({
+      config: { center, inbox }, state: join(root, "state.json"), signal: shutdown.signal, intervalMs: 5, settleMs: 10,
+      run: async () => ({ status: "complete" }),
+      onReport: () => { runs += 1; },
+    });
+    const settle = async (count) => expect.poll(() => runs, { timeout: 3000, intervals: [5] }).toBe(count);
+    try {
+      await settle(1);
+      for (const [index, file] of inputs.entries()) {
+        await writeFile(join(root, file), "changed");
+        await settle(index + 2).catch(() => assert.fail(`The watcher did not notice ${file}.`));
+      }
+      for (const file of ignored) await writeFile(join(root, file), "changed");
+      await delay(100);
+      assert.equal(runs, inputs.length + 1);
+    } finally {
+      shutdown.abort();
+      await watching;
+    }
+  });
+});
+
+test("Local watcher tries an unfinished run again, and says when it is waiting", async () => {
+  await withCenterFixture(async (root) => {
+    const center = join(root, "center");
+    const inbox = join(root, "inbox");
+    const state = join(root, "state.json");
+    await mkdir(center);
+    await mkdir(inbox);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    const watching = (options) => {
+      const shutdown = new AbortController();
+      const seen = { reports: [], notices: [], runs: 0 };
+      const done = watchLocalWorkflow({
+        config: { center, inbox }, state, signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(15000)]),
+        intervalMs: 5, settleMs: 10, retryMs: 20, busyNoticeMs: 20, errorDelayMs: 10,
+        onReport: (report) => seen.reports.push(report.status),
+        onNotice: (text) => seen.notices.push(text),
+        ...options,
+        run: async (...args) => { seen.runs += 1; return options.run(seen.runs, ...args); },
+      });
+      return { seen, stop: async () => { shutdown.abort(); await done; } };
+    };
+    // A report comes after the lock is released, so the center is free to change once it arrives.
+    const until = (read, value) => expect.poll(read, { timeout: 3000, intervals: [5] }).toBe(value);
+
+    // The same failure is reported once. The retry that works is reported too.
+    let watcher = watching({ run: async (count) => ({ status: count < 4 ? "failed" : "complete" }) });
+    await until(() => watcher.seen.reports.at(-1), "complete");
+    assert.deepEqual(watcher.seen.reports, ["failed", "complete"]);
+    await delay(80);
+    assert.equal(watcher.seen.runs, 4);
+    await watcher.stop();
+
+    // A finished run stays quiet after a restart. An unfinished one is tried again.
+    watcher = watching({ run: async () => ({ status: "complete" }) });
+    await delay(60);
+    assert.equal(watcher.seen.runs, 0);
+    await writeFile(join(inbox, "one.md"), "# One\n");
+    await until(() => watcher.seen.reports.length, 1);
+    await watcher.stop();
+    watcher = watching({ run: async () => ({ status: "blocked" }), retryMs: 60_000 });
+    await writeFile(join(inbox, "two.md"), "# Two\n");
+    await until(() => watcher.seen.reports.length, 1);
+    await watcher.stop();
+    watcher = watching({ run: async () => ({ status: "needs-attention" }) });
+    await until(() => watcher.seen.reports.length, 1);
+    await delay(60);
+    assert.equal(watcher.seen.runs, 1);
+
+    // A lock from a process that is gone is cleared with a message. Another lock is waited for with a message.
+    const lock = join(center, ".folio-local-lock");
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(lock, JSON.stringify({ pid: gone, host: hostname(), started: new Date().toISOString(), token: "gone" }));
+    await writeFile(join(inbox, "three.md"), "# Three\n");
+    await until(() => watcher.seen.reports.length, 2);
+    assert.deepEqual(watcher.seen.notices, [`Cleared a lock left by process ${gone}, which is no longer running.`]);
+    await writeFile(lock, JSON.stringify({ pid: process.ppid, host: hostname(), started: new Date().toISOString(), token: "busy" }));
+    await writeFile(join(inbox, "four.md"), "# Four\n");
+    await until(() => watcher.seen.notices.length, 2);
+    await delay(60);
+    assert.match(watcher.seen.notices[1], new RegExp(`^Waiting\\..*Process ${process.ppid} is using it`));
+    assert.equal(watcher.seen.notices.length, 2);
+    await rm(lock);
+    await until(() => watcher.seen.reports.length, 3);
+
+    // A center that goes away for a while does not stop the watcher.
+    await rename(center, `${center}-away`);
+    await until(() => watcher.seen.notices.length, 3);
+    assert.match(watcher.seen.notices[2], /^Trying again\. ENOENT/);
+    await rename(`${center}-away`, center);
+    await writeFile(join(inbox, "five.md"), "# Five\n");
+    await until(() => watcher.seen.reports.length, 4);
+    await watcher.stop();
+  });
+});
+
+test("Reconcile compares an article edited in both places and keeps the copy that is named", async () => {
+  await withCenterFixture(async (root) => {
+    const center = join(root, "center");
+    const inbox = join(root, "inbox");
+    const config = join(root, "folio-local.json");
+    const source = join(inbox, "share.md");
+    const file = join(center, "articles", "inbox-share.json");
+    await mkdir(center);
+    await mkdir(inbox);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site" }));
+    const inboxCopy = (hours) => writeFile(source, `# Share a file\n\nA link lasts ${hours} hours.\n`);
+    const editCenter = async (from, to) => writeFile(file, (await readFile(file, "utf8")).replaceAll(from, to));
+    const call = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], { encoding: "utf8" });
+    const run = () => {
+      const result = call("run", config);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      return JSON.parse(result.stdout);
+    };
+    const approve = () => approveCenterArticle({ center, id: "inbox-share" });
+    const page = () => readFile(join(root, "site/guides/share/index.html"), "utf8");
+    await inboxCopy(6);
+    await writeFile(join(inbox, "reset.md"), "# Reset a password\n\nOpen the email.\n");
+    run();
+    await approve();
+    run();
+    assert.match(call("reconcile", config, "inbox-share").stderr, /was not edited in both/);
+
+    // The conflict names the command, and the other article still goes out.
+    await editCenter("6 hours", "5 hours");
+    await inboxCopy(4);
+    await approveCenterArticle({ center, id: "inbox-reset" });
+    const conflict = run();
+    assert.equal(conflict.status, "needs-attention");
+    assert.equal(conflict.intake.issues[0].id, "inbox-share");
+    assert.match(await readFile(join(root, "site/guides/reset/index.html"), "utf8"), /Open the email/);
+    assert.match(call("review", config, "--short").stdout, /share\.md: .*reconcile .*inbox-share\n/);
+    const before = await readFile(file, "utf8");
+    const shown = call("reconcile", config, "inbox-share");
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.match(shown.stdout, /^- A link lasts 5 hours\.$/m);
+    assert.match(shown.stdout, /^\+ A link lasts 4 hours\.$/m);
+    assert.equal(await readFile(file, "utf8"), before);
+
+    // The center copy stays as it was. The same inbox file is settled, and a later one is a new conflict.
+    assert.equal(JSON.parse(call("reconcile", config, "inbox-share", "--use", "center").stdout).kept, "center");
+    assert.match(await readFile(file, "utf8"), /5 hours/);
+    assert.deepEqual(run().intake.issues, []);
+    await inboxCopy(3);
+    assert.equal(run().intake.issues.length, 1);
+
+    // The inbox copy needs its own approval.
+    assert.equal(JSON.parse(call("reconcile", config, "inbox-share", "--use", "inbox").stdout).kept, "inbox");
+    assert.equal(run().publish.held[0].id, "inbox-share");
+    assert.match(await page(), /6 hours/);
+    await approve();
+    assert.equal(run().status, "complete");
+    assert.match(await page(), /3 hours/);
+
+    // The same edit on both sides is not a conflict, and it keeps the approval of the center copy.
+    await editCenter("3 hours", "2 hours");
+    await approve();
+    await inboxCopy(2);
+    const agreed = run();
+    assert.equal(agreed.status, "complete");
+    assert.equal(agreed.intake.articles.find(({ id }) => id === "inbox-share").status, "kept");
+    assert.match(await page(), /2 hours/);
+    await inboxCopy(1);
+    assert.deepEqual(run().intake.issues, []);
+    assert.equal(call("reconcile", config, "inbox-share", "--use", "both").status, 1);
   });
 });
 
@@ -5892,10 +6324,11 @@ test("Local workflow imports Markdown and images, publishes approved revisions, 
     assert.match(livePage, /alt="Writer toolbar"/u);
 
     await writeFile(source, firstArticle + "\nAn inbox update.\n");
-    const stale = run(1);
-    assert.equal(stale.status, "blocked");
-    assert.deepEqual(stale.publish.blockers, [{
-      id: "inbox-getting-started", path: "/guides/getting-started", reason: "approval is stale",
+    const stale = run();
+    assert.equal(stale.status, "needs-attention");
+    assert.deepEqual(stale.publish.blockers, []);
+    assert.deepEqual(stale.publish.held, [{
+      id: "inbox-getting-started", path: "/guides/getting-started", reason: "approval is stale", page: "kept",
     }]);
     assert.equal(await readFile(join(out, "guides/getting-started/index.html"), "utf8"), livePage);
     approve("inbox-getting-started");
@@ -5909,8 +6342,8 @@ test("Local workflow imports Markdown and images, publishes approved revisions, 
     const queue = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "review", config], { encoding: "utf8" });
     assert.equal(queue.status, 0, queue.stderr);
     assert.match(JSON.parse(queue.stdout).inboxIssues[0].reason, /edited after import/u);
-    const conflict = run(1);
-    assert.equal(conflict.status, "blocked");
+    const conflict = run();
+    assert.equal(conflict.status, "needs-attention");
     assert.equal(conflict.intake.applied, true);
     assert.match(conflict.intake.issues[0].reason, /edited after import/u);
     assert.equal(conflict.intake.issues[0].file, "getting-started.md");
@@ -5970,7 +6403,8 @@ test("Review queue compares against the approved snapshot and rejects approval f
     const changes = JSON.stringify(proposed.selected.diff.comparison.changes);
     assert.match(changes, /Use the approved steps/u);
     assert.match(changes, /Use the proposed steps/u);
-    assert.equal(proposed.publishBlockers[0].reason, "approval is stale");
+    assert.deepEqual(proposed.publishBlockers, []);
+    assert.equal(proposed.held[0].reason, "approval is stale");
 
     const newer = draft("Use the latest steps.");
     await writeFile(articleFile, newer);
@@ -6168,9 +6602,9 @@ test("Local watcher groups inbox files, publishes on approval, and resumes witho
       assert.equal(await readFile(checkpoint, "utf8"), saved);
 
       await writeFile(source, markdown + "\nThis edit needs approval.\n");
-      const blocked = await watcher.waitForReport(1);
-      assert.equal(blocked.status, "blocked");
-      assert.equal(blocked.publish.blockers[0].reason, "approval is stale");
+      const waiting = await watcher.waitForReport(1);
+      assert.equal(waiting.status, "needs-attention");
+      assert.equal(waiting.publish.held[0].reason, "approval is stale");
       assert.equal(await readFile(article, "utf8"), previousPage);
     } finally {
       await watcher?.stop();
@@ -6278,9 +6712,9 @@ test("Generated release notes update one watched draft and publish after revisio
       assert.equal(update.action, "updated");
       assert.equal(update.path, generated.path);
       assert.equal(update.articleId, articleId);
-      const blocked = await watcher.waitForReport(4);
-      assert.deepEqual(blocked.intake.articles, [{ file: generated.file, id: articleId, status: "updated" }]);
-      assert.equal(blocked.publish.blockers[0].reason, "approval is stale");
+      const waiting = await watcher.waitForReport(4);
+      assert.deepEqual(waiting.intake.articles, [{ file: generated.file, id: articleId, status: "updated" }]);
+      assert.equal(waiting.publish.held[0].reason, "approval is stale");
       assert.equal(await readFile(publicFile, "utf8"), before);
       const current = successful("review", articleId).selected;
       assert.notEqual(current.revision, first.revision);
@@ -6483,7 +6917,7 @@ test("Section pattern reference previews approval, publishes a generated update,
       await writeFile(articlePath, JSON.stringify(saved));
       const reviewRun = await watcher.waitForReport(3);
       assert.equal(reviewRun.patternReference.decision, "review-required");
-      assert.equal(reviewRun.status, "blocked");
+      assert.equal(reviewRun.status, "needs-attention");
       assert.equal(await readFile(publicPath, "utf8"), previousSite);
       const queue = call("review", config, id);
       assert.equal(queue.selected.status, "stale-approval");
@@ -7770,7 +8204,8 @@ test("One inbox conflict does not block the other files", async () => {
     assert.equal(report.intake.applied, true);
     assert.deepEqual(report.intake.issues, [{
       file: "save-and-export.md",
-      reason: "The center article was edited after import. Reconcile the inbox file and the center article first.",
+      id: "inbox-save-and-export",
+      reason: "The center article was edited after import. Use reconcile to compare the two copies and keep one.",
     }]);
     assert.deepEqual(report.intake.articles.map(({ file, status }) => ({ file, status })), [
       { file: "add-subscription.md", status: "updated" },
@@ -8098,9 +8533,7 @@ test("A stale app workflow fact becomes an unapproved draft", async () => {
     });
     assert.equal(rows[0].status, "stale");
     assert.equal(rows[0].reason, "Words · horizon");
-    const blockedPublish = spawnPublishCenter(center, out);
-    assert.equal(blockedPublish.status, 1);
-    assert.match(blockedPublish.stdout, /approval is stale/);
+    assert.deepEqual(runPublishCenter(center, out).held.map(({ id }) => id), ["limits", "question-limits"]);
     assert.equal(await readFile(join(out, "help/limits/what-money-leaves-out/index.html"), "utf8"), beforePage);
 
     const draftedText = await readFile(limitsPath, "utf8");
@@ -8874,22 +9307,27 @@ test("Status follows a changed fact until readers can see it", async () => {
     assert.equal(drafted.report.entries[1].status, "current");
     assert.deepEqual([await center.raw("share"), await center.raw("limits")], saved);
 
-    // One waiting article holds back the site, and the report names it.
+    // One waiting article holds back its own page only, and the report names it.
     assert.equal(center.approve("share").status, 0);
     assert.deepEqual(statuses(), ["needs-approval", "needs-publish", "needs-approval"]);
-    assert.deepEqual(center.status().report.publishBlockers, [{ id: "limits", path: "/help/limits", reason: "approval is stale" }]);
-    assert.equal(center.run().status, 1);
-    assert.deepEqual(statuses(), ["needs-approval", "needs-publish", "needs-approval"]);
+    const waiting = center.status().report;
+    assert.deepEqual(waiting.publishBlockers, []);
+    assert.deepEqual(waiting.held, [{ id: "limits", path: "/help/limits", reason: "approval is stale", page: "kept" }]);
+    assert.equal(center.run().status, 0);
+    assert.deepEqual(statuses(), ["needs-approval", "current", "needs-approval"]);
 
     assert.equal(center.approve("limits").status, 0);
-    assert.deepEqual(statuses(), ["needs-publish", "needs-publish", "needs-publish"]);
+    assert.deepEqual(statuses(), ["needs-publish", "current", "needs-publish"]);
     assert.equal(center.run().status, 0);
     assert.deepEqual(statuses(), ["current", "current", "current"]);
 
     assert.equal(center.rollback().status, 0);
     const rolledBack = center.status().report;
     assert.equal(rolledBack.status, "needs-publish");
-    assert.equal(rolledBack.entries[0].articles[0].earlier, old);
+    // The two approvals went out one at a time, so rollback takes back only the second one.
+    assert.deepEqual(rolledBack.entries[0].articles.map(({ id, status, earlier }) => [id, status, earlier]), [
+      ["share", "current", undefined], ["limits", "needs-publish", old],
+    ]);
 
     await writeFile(join(site, "help/share/index.html"), "edited by hand");
     const edited = center.status();

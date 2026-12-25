@@ -2,8 +2,8 @@
 question: "What has to change for Folio to keep a help center correct and live without someone watching it?"
 date: 2026-12-25
 actors: [Claude Code]
-decision: pending
-next_action: "Chris decides whether to start with the per-article hold and the watcher fixes (steps 1 and 2)."
+decision: "Build steps 1 and 2. Steps 3 to 7 are open."
+next_action: "Chris decides whether to start step 3, the GitHub Actions setup."
 ---
 
 # Can Folio be set up once and left alone?
@@ -22,6 +22,14 @@ Four things cause that:
 - The site ends as a folder on one computer. Nothing puts it on a host or reports that it is out of date.
 
 Folio already runs unattended in one place. `.github/workflows/pages.yml` builds, checks, and deploys Folio's own help center on every push to `main`. That path needs no laptop, no lock, and no watcher. It is not offered to users.
+
+## Update, 25 December 2026
+
+Steps 1 and 2 are built. They change the results of U-01 to U-08 and U-11. The table below still shows what happened at `01c6cb8`.
+
+- U-02 is only partly solved. An edit no longer blocks the other articles, but no setting lets a trusted source skip approval. That is step 4.
+- A broken link still stops the site when the page that has the link did not change, for example when another article was removed.
+- Approvals now go out one at a time, and Folio keeps one earlier build. Rollback therefore takes back less than it did.
 
 ## What was tested
 
@@ -121,7 +129,7 @@ Publish a center and leave it for 30 days with no terminal open. During that tim
 
 ## What this review did not do
 
-- It did not change product code. The trial patch was not kept.
+- The review itself did not change product code, and its trial patch was not kept. See the update above for the work that followed.
 - It did not test macOS, Windows, a cloud-synced folder, or a run of several days. Long-run behavior is inferred from restarts and file changes.
 - It did not run a GitHub Actions workflow for a user's center.
 - It did not open a writable center folder in Writer. That part uses the code and the screenshots in `docs/audits/roadmap-independent/`.

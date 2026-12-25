@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- An article that needs a person holds back only its own page. Readers keep the last approved copy, and the other approved articles are published. Before, one stale approval, inbox conflict, or broken link stopped the whole site. The report lists these articles in `held`, and `run` reports `needs-attention` with exit status 0. `blockers` is now only for problems that stop the whole publish. A script that looked there for `approval is stale` should read `held`.
+- `reconcile` shows both copies of an article that was edited in the inbox and in the center, and keeps the one you name. A conflict also clears itself when both copies say the same thing.
+- The watcher notices every file that intake and publish read. Before, it missed Markdown in subfolders, every other inbox format, `theme.json`, and `images/slots.json`.
+- The watcher tries a blocked or failed run again, and keeps running when a folder is out of reach for a while. Before, an approved change could wait until another file changed.
+- `.folio-local-lock` records the process that made it. A lock left by a crash is cleared. Before, the watcher kept running, did nothing, and printed nothing.
+- Publish keeps `CNAME`, `.nojekyll`, and `.git` in the output, ignores `.DS_Store`, and names a file it cannot replace.
+- Publish stops before it removes three or more articles and more than half of the site. `--allow-removals` lets it continue.
 - **Get help** in the sample help center opens an email to hello@minimus.digital. Before, it led to an empty list on GitHub, where asking a question needs an account.
 - Drafts in **My drafts** can be marked ready and downloaded as a review file. Before, Article Health blocked every one of them with "Protected source baseline unavailable", including the draft behind **Write my own article**. A draft with protected content from another system is still blocked, because Folio has no original to check it against.
 - Folio reopens your own draft when it was the last thing you saved. The starter guide stays under **Choose an article**. An empty draft is not reopened.

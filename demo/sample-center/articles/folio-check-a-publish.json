@@ -118,7 +118,7 @@
           "content": [
             {
               "type": "text",
-              "text": "Repeat the publish command without --check to install the site. Add --require-approval to require a matching revision approval for each publishable article. A stale approval leaves the last successful site in place."
+              "text": "Repeat the publish command without --check to install the site. Add --require-approval to require a matching revision approval for each publishable article. An article that is waiting for approval keeps its approved page, and the report lists it in held."
             }
           ]
         },
@@ -209,6 +209,6 @@
   },
   "content_fingerprint": {
     "algorithm": "fnv1a32-non-security",
-    "value": "fnv1a32-ee69f318"
+    "value": "fnv1a32-d5451bba"
   }
 }

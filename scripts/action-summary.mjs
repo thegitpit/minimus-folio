@@ -35,10 +35,13 @@ export const describeProblems = ({ report, skipped }) => [...new Set([
   ...(report.publish?.verification?.failures || []).map(({ page, message }) => `${page || "/"}: ${message}`),
 ])];
 
-export const describeRun = ({ report, waiting, skipped, approved, refused, setting, workflowPage }) => {
+export const describeRun = ({ report, waiting, skipped, approved, refused, setting, repository, workflowPage }) => {
   const parts = ["## Help center", OUTCOME[report.status] || report.status];
   if (report.publish && report.status !== "blocked") parts.push(`${plural(report.publish.published.length, "public article")}.`);
   if (approved.length) parts.push(`Approved: ${approved.map((id) => `\`${id}\``).join(", ")}`);
+  if (report.merged?.approved.length) {
+    parts.push(`Approved by merging: ${report.merged.approved.map(({ id, pull }) => `\`${id}\` in [#${pull}](${repository}/pull/${pull})`).join(", ")}`);
+  }
   if (refused.length) {
     parts.push("### Not approved", ...refused.map(({ line, reason }) => fenced([`${line}: ${reason}`])));
   }
@@ -50,6 +53,7 @@ export const describeRun = ({ report, waiting, skipped, approved, refused, setti
       `### Waiting for approval: ${waiting.length}`,
       `Read each change, then open [the workflow page](${workflowPage}), choose **Run workflow**, and paste the lines you approve. If an article changes after you read it, its line stops working.`,
     );
+    const unmerged = new Map((report.merged?.waiting || []).map(({ id, reason }) => [id, reason]));
     let room = SUMMARY_LIMIT;
     for (const { id, title, summary, revision, isNew, lines } of waiting) {
       const text = fenced(lines, isNew ? "text" : "diff");
@@ -61,6 +65,7 @@ export const describeRun = ({ report, waiting, skipped, approved, refused, setti
         "",
         summary,
         "",
+        ...(unmerged.has(id) ? ["Merging did not approve it:", "", fenced([unmerged.get(id)]), ""] : []),
         shown ? text : "This article is too long to show here. Read it in the inbox before you approve it.",
         "",
         fenced([`${id}@${revision}`]),

@@ -49,10 +49,12 @@ concurrency:
   group: help-center
   queue: max
 
-# contents saves drafts, approvals, and the site. issues says when something is waiting. The others deploy to Pages.
+# contents saves drafts, approvals, and the site. issues says when something is waiting. pull-requests is read only when
+# approveMergedChanges is on. The others deploy to Pages.
 permissions:
   contents: write
   issues: write
+  pull-requests: read
   pages: write
   id-token: write
 
@@ -98,6 +100,7 @@ const config = `${JSON.stringify({
   category: "Guides",
   pathPrefix: "/guides",
   requireApproval: true,
+  approveMergedChanges: false,
   blockOnWarnings: true,
 }, null, 2)}\n`;
 

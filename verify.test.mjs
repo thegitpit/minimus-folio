@@ -77,6 +77,7 @@ import {
 import { approveCenterArticle, publicationRevision, publishCenter, readCenterRevisions, withLocalCenterLock } from "./scripts/publish-center.mjs";
 import { importMarkdownInbox } from "./scripts/folio-local.mjs";
 import { helpCenterWorkflow } from "./scripts/init-center.mjs";
+import { createMergedReview } from "./scripts/merged-approval.mjs";
 import { reviewChanges } from "./scripts/short-review.mjs";
 import { generateReleaseNotes } from "./scripts/generate-release-notes.mjs";
 import {
@@ -6752,7 +6753,7 @@ test("The GitHub Action leaves the last site up when it cannot finish", async ()
 
 // The parts of GitHub that the action talks to, with one repository's Pages settings and issues.
 const withGitHub = async (run) => {
-  const github = { pages: { status: 404 }, issues: [], comments: [], writes: [], refuse: 0, failures: 0 };
+  const github = { pages: { status: 404 }, issues: [], comments: [], writes: [], refuse: 0, failures: 0, pulls: new Map(), asked: 0 };
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -6763,6 +6764,10 @@ const withGitHub = async (run) => {
     assert.equal(request.headers.authorization, "Bearer test-token");
     if (github.failures) { github.failures -= 1; return reply(502); }
     if (path === "/pages") return reply(github.pages.status, github.pages.site);
+    if (path.startsWith("/commits/")) {
+      github.asked += 1;
+      return github.refusePulls ? reply(403) : reply(200, github.pulls.get(path.split("/")[2]) || []);
+    }
     if (github.refuse) return reply(github.refuse);
     if (request.method !== "GET") github.writes.push(`${request.method} ${path}`);
     const number = Number(path.split("/")[2]);
@@ -6918,6 +6923,251 @@ test("The GitHub Action reads the address from the Pages settings and says when 
     await run();
     assert.match(site("index.html"), /href="\/guides\/getting-started"/);
   }));
+});
+
+// A clone where changes arrive as direct pushes or as merged pull requests.
+const withMergedChanges = async (run) => withHelpCenterRepository(async (repository) => withGitHub(async (github, api) => {
+  const { mine, init, push, act, git } = repository;
+  let number = 0;
+  const write = async (files) => {
+    for (const [file, contents] of Object.entries(files)) {
+      const path = join(mine, "inbox", file);
+      await mkdir(dirname(path), { recursive: true });
+      if (contents === null) await rm(path);
+      else await writeFile(path, contents);
+    }
+  };
+  const latest = () => git("pull", "--quiet", "--rebase", "origin", "main");
+  const direct = async (files) => {
+    latest();
+    await write(files);
+    push("Push directly");
+    return git("rev-parse", "HEAD");
+  };
+  // Every file is its own commit, as in a real branch.
+  const merge = async (files, { squash = false, pull = {} } = {}) => {
+    latest();
+    git("checkout", "--quiet", "-B", "change");
+    for (const [file, contents] of Object.entries(files)) {
+      await write({ [file]: contents });
+      git("add", "--all");
+      git("commit", "--quiet", "--message", `Change ${file}`);
+    }
+    git("checkout", "--quiet", "main");
+    if (squash) {
+      git("merge", "--quiet", "--squash", "change");
+      git("commit", "--quiet", "--message", "Squash");
+    } else git("merge", "--quiet", "--no-ff", "--message", "Merge pull request", "change");
+    git("push", "--quiet", "origin", "main");
+    const commit = git("rev-parse", "HEAD");
+    number += 1;
+    github.pulls.set(commit, [{
+      number, merged_at: "2026-12-25T00:00:00Z", merge_commit_sha: commit, merged_by: { login: "robin" },
+      base: { ref: "main", repo: { full_name: "Acme/Help" } }, ...pull,
+    }]);
+    return commit;
+  };
+  const go = (inputs) => act({ ...api, ...inputs });
+  // Why merging did not approve an article, from its part of the summary.
+  const reason = ({ summary }, id) => {
+    const part = summary.split("<details>").find((text) => text.includes(`\n${id}@`)) || "";
+    return /Merging did not approve it:\n\n```text\n(.*)\n```/u.exec(part)?.[1] || "";
+  };
+  init();
+  const settings = join(mine, "folio-local.json");
+  const allow = async (approveMergedChanges) => {
+    await writeFile(settings, JSON.stringify({ ...JSON.parse(await readFile(settings, "utf8")), approveMergedChanges }));
+  };
+  await allow(true);
+  push("Set up");
+  await run({ ...repository, github, direct, merge, go, reason, allow, latest });
+}));
+
+test("A merged pull request can approve the article it changed", async () => {
+  await withMergedChanges(async ({ github, direct, merge, go, reason, line, site, remote, allow, latest, push }) => {
+    // The first push was direct, so it waits, and the summary says why.
+    await direct({ "share.md": "# Share a note\n\nA link lasts 6 hours.\n" });
+    const first = await go();
+    assert.match(reason(first, "inbox-share"), /^inbox\/share\.md was changed in [a-f0-9]{7}, which is not from a merged pull request\.$/);
+    assert.equal((await go({ FOLIO_APPROVE: `${line(first, "inbox-share")} ${line(first, "inbox-getting-started")}` })).outputs.status, "complete");
+
+    const commit = await merge({ "share.md": "# Share a note\n\nA link lasts 4 hours.\n" });
+    const merged = await go();
+    assert.equal(merged.outputs.status, "complete", merged.stdout);
+    assert.match(merged.summary, /Approved by merging: `inbox-share` in \[#1\]\(https:\/\/github\.com\/acme\/help\/pull\/1\)/);
+    assert.doesNotMatch(merged.summary, /Waiting for approval/);
+    assert.match(site("guides/share/index.html"), /4 hours/);
+    assert.equal(remote("log", "--format=%an: %B", "-1", "main"), "github-actions[bot]: Approve inbox-share\n\ninbox-share, merged in #1 by robin");
+    const review = JSON.parse(remote("show", "main:center/articles/inbox-share.json"));
+    assert.deepEqual(review.approval_policy, {
+      rule: "merged-pull-request.v1", pull: 1, commit, mergedBy: "robin", revision: review.approved_revision,
+    });
+
+    // A new article and its picture, merged as one commit.
+    await merge({ "images/toolbar.png": ONE_PIXEL_PNG, "write.md": "# Write a note\n\nChoose New.\n\n![Toolbar](images/toolbar.png)\n" }, { squash: true });
+    assert.equal((await go()).outputs.status, "complete");
+    assert.match(site("guides/write/index.html"), /alt="Toolbar"/);
+
+    // A merge that only replaces the picture shows it, so it counts.
+    const larger = Buffer.concat([ONE_PIXEL_PNG, Buffer.from([0])]);
+    await merge({ "images/toolbar.png": larger });
+    assert.match((await go()).summary, /Approved by merging: `inbox-write` in \[#3\]/);
+    assert.ok(site("guides/write/index.html").includes(createHash("sha256").update(larger).digest("hex")));
+
+    // A changelog is one file with an article for each release. Adding one approves only that one.
+    const release = (version, text) => `## ${version}\n\n${text}\n\n`;
+    const log = `${release("1.1.0", "Notes save faster.")}${release("1.0.0", "The first release.")}`;
+    await direct({ "CHANGELOG.md": `# Changelog\n\n${log}` });
+    const waiting = await go();
+    assert.match(waiting.summary, /Waiting for approval: 2/);
+    await go({ FOLIO_APPROVE: ["inbox-changelog-1-1-0", "inbox-changelog-1-0-0"].map((id) => line(waiting, id)).join(" ") });
+    await merge({ "CHANGELOG.md": `# Changelog\n\n${release("1.2.0", "Links last longer.")}${log}` });
+    const added = await go();
+    assert.match(added.summary, /Approved by merging: `inbox-changelog-1-2-0` in \[#4\]\([^)]*\)\n/);
+    assert.match(site("guides/changelog-1-2-0/index.html"), /Links last longer/);
+
+    // Two merges can reach one run. Both were reviewed.
+    await merge({ "share.md": "# Share a note\n\nA link lasts 3 hours.\n" });
+    await merge({ "share.md": "# Share a note\n\nA link lasts 2 hours.\n" });
+    await go();
+    assert.match(site("guides/share/index.html"), /2 hours/);
+
+    // With the option off, a merge waits as before and GitHub is not asked.
+    latest();
+    await allow(false);
+    push("Turn it off");
+    await merge({ "share.md": "# Share a note\n\nA link lasts 1 hour.\n" });
+    const asked = github.asked;
+    const off = await go();
+    assert.match(off.summary, /Waiting for approval: 1/);
+    assert.equal(reason(off, "inbox-share"), "");
+    assert.equal(github.asked, asked);
+
+    // Turning it on again does not approve what was already waiting. Approving that by hand puts it right.
+    latest();
+    await allow(true);
+    push("Turn it on");
+    const on = await go();
+    assert.match(on.summary, /Waiting for approval: 1/);
+    await go({ FOLIO_APPROVE: line(on, "inbox-share") });
+    await merge({ "share.md": "# Share a note\n\nA link lasts 9 hours.\n" });
+    await go();
+    assert.match(site("guides/share/index.html"), /9 hours/);
+  });
+});
+
+test("A merged pull request does not approve anything it did not show", async () => {
+  await withMergedChanges(async ({ mine, github, direct, merge, go, reason, line, site, git, latest, push }) => {
+    const note = (hours, more = "") => `# Share a note\n\nA link lasts ${hours} hours.\n${more}`;
+    const picture = "\n![Toolbar](images/toolbar.png)\n";
+    await direct({ "share.md": note(6, picture), "images/toolbar.png": ONE_PIXEL_PNG, "getting-started.md": null });
+    const approve = async (run) => go({ FOLIO_APPROVE: line(run, "inbox-share") });
+    await approve(await go());
+    const settle = async () => assert.equal((await approve(await go())).outputs.status, "complete");
+    const waits = async (expected) => {
+      const run = await go();
+      assert.match(reason(run, "inbox-share"), expected);
+      return run;
+    };
+
+    // A direct push waits. A later merge does not carry it along.
+    await direct({ "share.md": note(5, picture) });
+    await waits(/share\.md was changed in [a-f0-9]{7}, which is not from a merged pull request/);
+    await merge({ "share.md": note(5, `${picture}\nReviewed line.\n`) });
+    await waits(/^An earlier change to it is still waiting\.$/);
+    assert.match(site("guides/share/index.html"), /6 hours/);
+    await settle();
+
+    // The same holds when both reach one run, and when the direct push only replaced the picture.
+    await direct({ "share.md": note(4, picture) });
+    await merge({ "share.md": note(4, `${picture}\nAnother reviewed line.\n`) });
+    await waits(/share\.md was changed in [a-f0-9]{7}/);
+    await settle();
+    await direct({ "images/toolbar.png": Buffer.concat([ONE_PIXEL_PNG, Buffer.from([0])]) });
+    await merge({ "share.md": note(3, picture) });
+    await waits(/^inbox\/images\/toolbar\.png was changed in [a-f0-9]{7}/);
+    await settle();
+
+    // A pull request that is open, or merged somewhere else, is not a review of this branch.
+    await merge({ "share.md": note(2, picture) }, { pull: { merged_at: null } });
+    await waits(/not from a merged pull request/);
+    await settle();
+    await merge({ "share.md": note(1, picture) }, { pull: { base: { ref: "next", repo: { full_name: "acme/help" } } } });
+    await waits(/not from a merged pull request/);
+    await settle();
+
+    // An edit in the center was not in the pull request.
+    latest();
+    const file = join(mine, "center/articles/inbox-share.json");
+    await writeFile(file, (await readFile(file, "utf8")).replaceAll("A link lasts", "Each link lasts"));
+    push("Edit in the center");
+    await merge({ "share.md": note(8, picture) });
+    const both = await go();
+    assert.match(both.summary, /share\.md: The center article was edited after import/);
+    assert.doesNotMatch(both.summary, /Approved by merging/);
+    latest();
+    await writeFile(file, (await readFile(file, "utf8")).replaceAll("Each link lasts", "A link lasts"));
+    push("Undo the edit");
+    await settle();
+
+    // GitHub shows a renamed file by its name. Its text could still be waiting under the old one.
+    await direct({ "draft.md": "# A draft\n\nNobody has read this text, and it is long enough to be recognized after a move.\n" });
+    await go();
+    await merge({ "draft.md": null, "final.md": "# A draft\n\nNobody has read this text, and it is long enough to be recognized after a move.\n" }, { squash: true });
+    assert.match(reason(await go(), "inbox-final"), /moved or renamed/);
+
+    // The site is still published when the pull requests cannot be read.
+    github.refusePulls = true;
+    await merge({ "share.md": note(7, picture) });
+    const refused = await waits(/pull-requests: read permission/);
+    assert.equal(refused.status, 0, refused.stdout);
+    github.refusePulls = false;
+    await settle();
+
+    // After a rewrite, the commit that was approved is no longer part of the branch.
+    latest();
+    git("checkout", "--quiet", "--orphan", "rewritten");
+    git("add", "--all");
+    git("commit", "--quiet", "--message", "Rewrite");
+    git("branch", "--quiet", "--force", "main", "HEAD");
+    git("checkout", "--quiet", "main");
+    git("push", "--quiet", "--force", "origin", "main");
+    await merge({ "share.md": note(12, picture) });
+    await waits(/The history of this branch changed after the last approval/);
+  });
+
+  // A Word file and a ZIP are one opaque change in a pull request.
+  const review = createMergedReview({
+    git: () => assert.fail("The history is not needed."), github: () => assert.fail("GitHub is not needed."), branch: "main", repository: "acme/help", head: "a".repeat(40), inbox: "inbox/",
+  });
+  assert.deepEqual(await review({ file: "guide.docx", pictures: [], since: "b".repeat(40) }, new Set()), {
+    reason: "A pull request does not show the text of inbox/guide.docx.",
+  });
+});
+
+test("Only a new article uses the commit another article in its file was read at", async () => {
+  await withCenterFixture(async (root) => {
+    const [center, inbox] = [join(root, "center"), join(root, "inbox")];
+    await mkdir(center);
+    await mkdir(inbox);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    const read = async (commit, versions) => {
+      const changes = [];
+      await writeFile(join(inbox, "CHANGELOG.md"), `# Changelog\n\n${versions.map((version) => `## ${version}\n\nAbout ${version}.\n`).join("\n")}`);
+      await importMarkdownInbox({ center, inbox, category: "Guides", pathPrefix: "/guides", commit, onChange: (change) => changes.push(change) });
+      return Object.fromEntries(changes.map(({ id, isNew, since }) => [id.slice(-5), [isNew, since]]));
+    };
+    const [first, second] = ["a".repeat(40), "b".repeat(40)];
+    assert.deepEqual(await read(first, ["1.1.0", "1.0.0"]), { "1-1-0": [true, undefined], "1-0-0": [true, undefined] });
+    const file = join(center, "articles", "inbox-changelog-1-0-0.json");
+    const review = JSON.parse(await readFile(file, "utf8"));
+    assert.equal(review.inbox_source.commit, first);
+    delete review.inbox_source.commit;
+    await writeFile(file, JSON.stringify(review));
+    assert.deepEqual(await read(second, ["1.2.0", "1.1.0", "1.0.0"]), {
+      "1-2-0": [true, first], "1-1-0": [false, first], "1-0-0": [false, undefined],
+    });
+  });
 });
 
 test("Local workflow imports Markdown and images, publishes approved revisions, and protects edited articles", async () => {

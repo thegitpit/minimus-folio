@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two tabs on the same draft no longer overwrite each other. A tab without edits shows what the other tab saved. When both tabs have edits, the later one continues as its own draft in **My drafts**, with "(edited in another tab)" in the title. Before, the last save silently replaced the other tab's text.
 - A help center can be published from a GitHub repository with GitHub Actions. Push Markdown, read what changed in the run summary, and approve it by pasting a line into **Run workflow**. The last site stays up when a run fails. The site is kept on a `folio-site` branch.
 - While articles are waiting or a problem needs a person, the action keeps one issue open in the repository, so GitHub can email the people who watch it. The issue closes when nothing is waiting.
+- `approveMergedChanges` lets a merged pull request approve the articles it changed, so they are published without a second approval. It is off by default. A change that the pull request did not show still waits, and the run summary says why.
 - When GitHub Pages is off, or is set to deploy from a branch, the run says which setting to change and links to it.
 - `init` writes the config, an empty center, a first article, and the workflow file, and keeps files that are already there.
 - The workflow commands run without installing any packages, except for the browser check and screenshots.

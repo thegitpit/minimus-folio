@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Two tabs on the same draft no longer overwrite each other. A tab without edits shows what the other tab saved. When both tabs have edits, the later one continues as its own draft in **My drafts**, with "(edited in another tab)" in the title. Before, the last save silently replaced the other tab's text.
 - A help center can be published from a GitHub repository with GitHub Actions. Push Markdown, read what changed in the run summary, and approve it by pasting a line into **Run workflow**. The last site stays up when a run fails. The site is kept on a `folio-site` branch.
 - `init` writes the config, an empty center, a first article, and the workflow file, and keeps files that are already there.
 - The workflow commands run without installing any packages, except for the browser check and screenshots.

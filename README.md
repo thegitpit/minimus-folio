@@ -62,7 +62,7 @@ In the Article Health guide, refresh Preview and choose **Review → Article hea
 
 ![Article Health shows all six writing standards and a suggestion to add key takeaways](docs/article-health.png)
 
-Follow guide links in Preview. In Write, clicking a link edits it. Drafts are saved per browser profile, address, and port. **Reset current draft** discards the open draft's edits and checkpoint, so copy any text you want to keep before resetting or clearing browser data. An HTML review report cannot restore a draft. Review JSON and Markdown can be imported again from **Choose an article**.
+Follow guide links in Preview. In Write, clicking a link edits it. Drafts are saved per browser profile, address, and port. If the same draft is edited in two tabs, both versions are kept: the later one becomes a separate draft in **My drafts**, with "(edited in another tab)" in the title. **Reset current draft** discards the open draft's edits and checkpoint, so copy any text you want to keep before resetting or clearing browser data. An HTML review report cannot restore a draft. Review JSON and Markdown can be imported again from **Choose an article**.
 
 The HTML review report summarizes changes, names each section kind, including sections that did not change, and shows comments and decision notes. The ZIP also includes draft data as JSON and available images. Export options can copy or download Markdown. Importing that Markdown restores the section patterns along with the text, and leaves the notes out. **Storyblok export** writes Richtext v2, or Blok JSON from the mapping stored in this browser. Importing the review JSON restores comments and decision notes on the draft the file belongs to. A download is how a draft leaves the browser.
 

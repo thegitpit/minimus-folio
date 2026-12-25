@@ -186,7 +186,7 @@ export const publishFromRepository = async ({
         github,
         articles: waiting,
         // A browser check describes its failures in new words each time. The summary has them.
-        problems: describeProblems({ report: { ...report, publish: { ...report.publish, verification: undefined } }, skipped }),
+        problems: describeProblems({ report: { ...report, publish: report.publish && { ...report.publish, verification: undefined } }, skipped }),
         runPage: `${repository}/actions/runs/${env.GITHUB_RUN_ID || ""}`,
       });
     } catch (error) {

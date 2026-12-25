@@ -109,18 +109,20 @@ export const syncWaitingIssue = async ({ github, articles, problems, runPage }) 
     await github("/issues", { method: "POST", body: { title, body, labels: [LABEL] } });
     return "opened";
   }
-  if (open.title !== title || open.body !== body) await github(`/issues/${open.number}`, { method: "PATCH", body: { title, body } });
   const names = new Set(known.map(nameIn));
   const fresh = items.filter(({ key }) => !names.has(nameIn(key)));
-  if (!fresh.length) return "updated";
-  await github(`/issues/${open.number}/comments`, {
-    method: "POST",
-    body: {
-      body: [
-        ...describeNeeds({ articles: fresh.flatMap(({ article }) => article ?? []), problems: fresh.flatMap(({ problem }) => problem ?? []) }, "New: "),
-        link,
-      ].join("\n\n"),
-    },
-  });
-  return "commented";
+  if (fresh.length) {
+    // Sent before the issue records these items as known. If it fails, the next run sends it.
+    await github(`/issues/${open.number}/comments`, {
+      method: "POST",
+      body: {
+        body: [
+          ...describeNeeds({ articles: fresh.flatMap(({ article }) => article ?? []), problems: fresh.flatMap(({ problem }) => problem ?? []) }, "New: "),
+          link,
+        ].join("\n\n"),
+      },
+    });
+  }
+  if (open.title !== title || open.body !== body) await github(`/issues/${open.number}`, { method: "PATCH", body: { title, body } });
+  return fresh.length ? "commented" : "updated";
 };

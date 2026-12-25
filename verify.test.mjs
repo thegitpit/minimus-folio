@@ -6584,6 +6584,7 @@ const withGitHub = async (run) => {
       return reply(201, github.issues.at(-1));
     }
     if (request.method === "PATCH") return reply(200, Object.assign(github.issues[number - 1], body));
+    if (github.commentsFail) return reply(503);
     github.comments.push(body.body);
     return reply(201);
   });
@@ -6659,6 +6660,34 @@ test("The GitHub Action keeps one issue open while a person is needed", async ()
     push("Add a missing picture");
     await run();
     assert.match(github.comments.at(-1), /^New: 1 problem needs a person\.\n\n```text\npicture\.md: /);
+
+    // When GitHub refuses the comment, the next run sends it.
+    git("pull", "--quiet", "--rebase", "origin", "main");
+    await article("import", "# Import a file\n\nChoose Import.\n");
+    push("Add another");
+    github.commentsFail = true;
+    const sent = github.comments.length;
+    assert.match((await run()).stdout, /Folio could not open an issue to say what is waiting\. GitHub answered 503/);
+    assert.equal(github.comments.length, sent);
+    github.commentsFail = false;
+    await run();
+    assert.equal(github.comments.length, sent + 1);
+    assert.match(github.comments.at(-1), /^New: 1 article is waiting for approval\.\n\n```text\nImport a file\n```/);
+
+    // A run that fails before it has a publish plan still says so.
+    const settings = join(mine, "folio-local.json");
+    const saved = await readFile(settings, "utf8");
+    git("pull", "--quiet", "--rebase", "origin", "main");
+    await writeFile(settings, JSON.stringify({ ...JSON.parse(saved), base: "help" }));
+    push("Break the base");
+    const failed = await run();
+    assert.equal(failed.status, 1);
+    assert.match(github.comments.at(-1), /The base path must be a single absolute path/);
+    git("pull", "--quiet", "--rebase", "origin", "main");
+    await writeFile(settings, saved);
+    push("Repair the base");
+    await run();
+    assert.doesNotMatch(github.issues.at(-1).body, /base path/);
 
     // The site matters more than the message about it.
     github.refuse = 403;

@@ -48,7 +48,7 @@
   "helpUrl": "mailto:hello@minimus.digital",
   "siteLinks": [
     { "label": "Try Folio", "url": "https://thegitpit.github.io/minimus-folio/" },
-    { "label": "minimus.digital", "url": "https://minimus.digital/folio/" }
+    { "label": "Made by Chris Iacofano", "url": "https://minimus.digital/folio/" }
   ],
   "categoryDescriptions": {
     "Writing": "Start a draft, use Writer, and keep a copy you can reopen.",

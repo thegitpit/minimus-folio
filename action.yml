@@ -1,0 +1,58 @@
+name: Minimus Folio help center
+description: Publishes the approved articles in this repository, and lists the ones waiting for approval in the run summary.
+author: Chris Iacofano
+branding:
+  icon: book-open
+  color: green
+inputs:
+  config:
+    description: Path to the Folio config. Folio creates folio-local.json when it is missing.
+    default: folio-local.json
+  base:
+    description: Where the host serves the site, such as /help/. A base in the config wins.
+    default: ""
+  approve:
+    description: Approval lines from an earlier run summary, separated by spaces or new lines.
+    default: ""
+  allow-removals:
+    description: Set to true to publish even when most of the articles would be removed.
+    default: "false"
+  site-branch:
+    description: The branch that keeps the published site.
+    default: folio-site
+outputs:
+  site:
+    description: The folder with the built site. Empty when nothing was published.
+    value: ${{ steps.publish.outputs.site }}
+  status:
+    description: complete, needs-attention, blocked, or failed.
+    value: ${{ steps.publish.outputs.status }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: "24"
+        package-manager-cache: false
+    - id: browser
+      shell: bash
+      env:
+        FOLIO_CONFIG: ${{ inputs.config }}
+      run: node "$GITHUB_ACTION_PATH/scripts/folio-action.mjs" needs-browser
+    # Only a config with "verifySite": true needs these packages.
+    - if: steps.browser.outputs.needed == 'true'
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        corepack enable
+        corepack pnpm install --frozen-lockfile
+        corepack pnpm exec playwright install chromium
+    - id: publish
+      shell: bash
+      env:
+        FOLIO_CONFIG: ${{ inputs.config }}
+        FOLIO_BASE: ${{ inputs.base }}
+        FOLIO_APPROVE: ${{ inputs.approve }}
+        FOLIO_ALLOW_REMOVALS: ${{ inputs.allow-removals }}
+        FOLIO_SITE_BRANCH: ${{ inputs.site-branch }}
+      run: node "$GITHUB_ACTION_PATH/scripts/folio-action.mjs"

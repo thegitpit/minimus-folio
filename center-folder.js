@@ -20,7 +20,7 @@ import {
   sharedSectionRecordFromInstance,
   sharedSectionSource,
   withSharedSectionSource,
-} from "./writer-engine.js";
+} from "./shared-sections.js";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();

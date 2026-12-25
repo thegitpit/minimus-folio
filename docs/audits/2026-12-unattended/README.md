@@ -2,8 +2,8 @@
 question: "What has to change for Folio to keep a help center correct and live without someone watching it?"
 date: 2026-12-25
 actors: [Claude Code]
-decision: "Build steps 1 and 2. Steps 3 to 7 are open."
-next_action: "Chris decides whether to start step 3, the GitHub Actions setup."
+decision: "Build steps 1 to 3. Steps 4 to 7 are open."
+next_action: "Chris decides whether a merged change can count as approval (step 4), and when to release the version that has the GitHub Action."
 ---
 
 # Can Folio be set up once and left alone?
@@ -30,6 +30,12 @@ Steps 1 and 2 are built. They change the results of U-01 to U-08 and U-11. The t
 - U-02 is only partly solved. An edit no longer blocks the other articles, but no setting lets a trusted source skip approval. That is step 4.
 - A broken link still stops the site when the page that has the link did not change, for example when another article was removed.
 - Approvals now go out one at a time, and Folio keeps one earlier build. Rollback therefore takes back less than it did.
+
+Step 3 is built. The action in `action.yml` is the package this note asked for, so nothing has to be installed. `init` writes the files, and the workflow file alone is enough to start.
+
+- It removes the laptop, the lock, the restart, and the hosting problems for people who use it. A failed run can send an email. An article waiting for approval does not, so step 5 still matters.
+- Approval no longer needs a terminal: a person pastes a line from the run summary. Every change still needs its own approval. That is step 4.
+- An article edited in both the inbox and the center still needs `reconcile` on a computer with Folio.
 
 ## What was tested
 

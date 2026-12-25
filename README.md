@@ -22,6 +22,7 @@ Open a sample guide, draft with reusable sections, and preview the page. Export 
 - **Revision Compare & checkpoints**: Inspect text, structure, and image changes against an earlier baseline, or save your own local checkpoint. **Show changes** offers five views and remembers the choice in this browser: Change list, Edits in place, Only the new words, Current beside updated, and Changes hidden.
 - **Files you can carry**: Copy or download Markdown, download an HTML review report, or export JSON and a ZIP that includes available images. The HTML report and review JSON include comments and decision notes. From **Choose an article**, import Minimus Folio JSON, Tiptap JSON, Markdown, or Storyblok JSON. Importing review JSON restores those notes on the draft the file belongs to. Markdown does not include them. Files larger than 2 MB are refused. Review can also export Storyblok Richtext v2, or Blok JSON from a component mapping stored in this browser.
 - **Shared help center**: Save articles to a center folder and publish a static site with categories, breadcrumbs, and ranked search. Preview the changes, approve revisions, and roll back to the previous build. [Publish a public directory](#publish-a-public-directory)
+- **Publish from GitHub**: Push Markdown to a repository, read what changed in the run summary, and approve it in the browser. GitHub Actions checks the site and publishes it. [Publish from GitHub](#publish-from-github)
 - **Local publishing workflow**: Stage Markdown and images from an inbox, review diffs, and let a watcher publish approved revisions after optional browser verification. Generate release-note drafts from JSON, check a local list of steps, defaults, and limits, or try automatic approval for the generated section pattern reference. [Run the workflow locally](#run-the-workflow-locally)
 
 ## Try the portable demo
@@ -156,6 +157,91 @@ An article that needs a person holds back only its own page. Readers keep the la
 Use `--require-approval` to also hold articles that have only an older **Publishable for the public site** mark.
 
 The whole site still stops, and `blockers` says why, when Folio has no approved copy to show in place of a public page. That happens when the approval was saved before Folio kept copies in `.folio-approved/`, or when a page was published without an approval and `--require-approval` was added later. Approve the article to continue. With `--require-approval`, a new article also stops the first publish to an empty output, because Folio cannot tell a new article from a missing page.
+
+### Publish from GitHub
+
+Keep the articles in a GitHub repository and let GitHub Actions publish them. No computer has to stay on, and no one needs a terminal. This uses your GitHub account and GitHub's servers. The editor and the local workflow still need neither.
+
+1. In the repository, open **Settings → Pages** and set **Source** to **GitHub Actions**.
+2. Add the workflow file below as `.github/workflows/help-center.yml`. Change `main` under `branches` if your default branch has another name.
+3. Add Markdown files to an `inbox` folder and push. The first run creates `folio-local.json` and the center when they are missing.
+4. Open the run in **Actions**. Its summary shows every article waiting for approval, with an approval line under each one.
+5. Read the change, choose **Run workflow** on the **Help center** page, and paste the lines you approve.
+
+```yaml
+name: Help center
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "inbox/**"
+      - "center/**"
+      - "folio-local.json"
+      - ".github/workflows/help-center.yml"
+  workflow_dispatch:
+    inputs:
+      approve:
+        description: Approval lines from the last run's summary
+        required: false
+      allow-removals:
+        description: Publish even if this removes most of the articles
+        type: boolean
+        default: false
+
+# Runs take turns. A waiting approval is not dropped when another change arrives.
+concurrency:
+  group: help-center
+  queue: max
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  publish:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
+      - id: pages
+        uses: actions/configure-pages@v6
+      - id: folio
+        uses: thegitpit/minimus-folio@main
+        with:
+          config: "folio-local.json"
+          base: ${{ steps.pages.outputs.base_path }}
+          approve: ${{ inputs.approve }}
+          allow-removals: ${{ inputs.allow-removals }}
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ steps.folio.outputs.site }}
+      - id: deploy
+        uses: actions/deploy-pages@v5
+```
+
+From a source checkout, `node scripts/folio-local.mjs init my-help --title "Acme Help"` writes the config, an empty center, a first article, and the workflow file. It keeps any file that is already there. Inside another repository it puts the workflow file at the top and points it at your folder.
+
+`minimus-folio@main` follows every change to Folio. To choose when an update arrives, use a commit ID or a release after 1.1.0. `init` writes the commit ID of your copy.
+
+Each run does the same work as [`run`](#run-the-workflow-locally), with the same settings.
+
+- Drafts and approvals are saved to your default branch, so anyone who can read the repository can read them. The commit for an approval names the person who ran the workflow. If the branch is protected, allow GitHub Actions to push to it.
+- The published site is kept on a `folio-site` branch. Folio compares each run with it, and its history has every site you published.
+- Anyone who can run workflows in the repository can approve. An approval line names one revision. If the article changes after you read it, the line is refused.
+- When a run is blocked or fails, the last site stays up. GitHub can email the person who started the run. An article waiting for approval is not a failure and does not send an email.
+- When most of the articles would be removed, the run is blocked. Choose **Run workflow** and select the removal option if that is what you want.
+- Folio uses the address in your Pages settings. A `base` in the config replaces it.
+- Set `"verifySite": true` to check the site in Chromium before it is published. The run then downloads the browser and takes longer.
+
+To use another host, remove the `environment` block, the `configure-pages`, `upload-pages-artifact`, and `deploy-pages` steps, and the `base` line. Then deploy `${{ steps.folio.outputs.site }}` or the `folio-site` branch.
 
 ### Run the workflow locally
 
@@ -500,6 +586,7 @@ From a clean Git commit, run `corepack pnpm package:demo` to create the archive,
 - `index.html`, `styles.css`, `brand-tokens.css`, `app.js` — Editor shell, Minimus Folio paper-and-teal styles, and application state.
 - `ui/` — Drawers for sections, review, images, related links, comments, export, Storyblok, and My drafts.
 - `writer-engine.js` — Tiptap/ProseMirror editor and document conversion.
+- `shared-sections.js` — Shared section records as plain JSON, without the editor.
 - `guides.js` — Bundled sample guides, related-link catalog, asset metadata, and the baseline revision.
 - `article-health.js`, `asset-health.js`, `article-health-link-authority.js` — Headings, links, images, preview freshness, and the six writing standards.
 - `revision-compare.js`, `article-package.js`, `review-bundle.js`, `image-handoff.js`, `draft-portability.js` — Diffs, JSON packaging, HTML review reports, ZIP exports, Markdown, and import of JSON, Markdown, and Storyblok.
@@ -509,6 +596,7 @@ From a clean Git commit, run `corepack pnpm package:demo` to create the archive,
 - `center-library.js`, `center-folder.js` — Center article registry, folder open and save, and the publishable mark.
 - `scripts/publish-center.mjs` — Plans publication, approves article revisions, and installs or rolls back verified public builds.
 - `scripts/folio-local.mjs`, `scripts/inbox-files.mjs`, `scripts/watch-local.mjs`, `scripts/verify-staged-site.mjs` — Markdown intake, review queue, local watcher, and Chromium verification.
+- `action.yml`, `scripts/folio-action.mjs`, `scripts/init-center.mjs` — The GitHub Action that runs the workflow in a repository, and the `init` command that sets one up.
 - `scripts/generate-release-notes.mjs`, `scripts/app-workflow.mjs`, `scripts/search-gaps.mjs`, `scripts/issue-export.mjs`, `scripts/desk-export.mjs`, `scripts/pattern-reference.mjs` — Generators for release-note drafts, the app workflow check, the search-gap check, a saved issue export, a Zendesk article file, and the section pattern reference.
 - `build.mjs`, `demo/`, `scripts/package-demo.mjs`, `verify.test.mjs`, `demo-path.test.mjs` — Offline bundling, local demo server, sample center, allowlist checks, archive packaging, and end-to-end Playwright verification. `build.mjs` bundles `app.js`, so imported modules ship with that file. `publish-center.mjs` is copied beside the demo and is not part of that bundle. Static files copied into `dist-demo/` still have to match `demo/package-allowlist.json`.
 

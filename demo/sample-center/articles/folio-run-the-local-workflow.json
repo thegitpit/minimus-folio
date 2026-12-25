@@ -224,7 +224,7 @@
           "content": [
             {
               "type": "text",
-              "text": "Read publish.verification in folio-run-report.json to see the staged browser check. A failed check keeps the current site. An edit after approval requires a new approval. If the inbox and center versions have diverged, reconcile them before retrying."
+              "text": "Read publish.verification in folio-run-report.json to see the staged browser check. A failed check keeps the current site. An edit after approval requires a new approval. Until then readers keep the approved page, and the other articles are published. If an article was edited in both the inbox and the center, use reconcile to compare the copies and keep one."
             }
           ]
         },
@@ -365,6 +365,6 @@
   },
   "content_fingerprint": {
     "algorithm": "fnv1a32-non-security",
-    "value": "fnv1a32-0351fd2b"
+    "value": "fnv1a32-62e81836"
   }
 }

@@ -104,6 +104,8 @@ does not change. Raw CSS in theme.json is left out.
 Check linkWarnings in the publish report for links to missing pages,
 unpublished articles, or missing headings. The report identifies the source
 article, link text, and destination. Warnings are advisory.
+Folio keeps CNAME, .nojekyll, and .git in the public folder. It stops before
+it removes most of the site. Add --allow-removals when you mean it.
 An article can name related articles with a related list of catalog paths or
 center ids. The published page links to them. A missing target and an
 unpublished target stay in linkWarnings.
@@ -114,6 +116,8 @@ to approve the saved revision. Add --revision <revision-id> to require the
 exact reviewed revision. Its first 12 characters are enough. Use --require-approval when publishing to
 require a matching revision approval for every publishable article. An
 approved article needs a new approval after a change to its public revision.
+Until then readers keep the approved copy, and the other articles are
+published. The report lists the waiting articles in held.
 
 After replacing a published site, Folio keeps one prior build in the sibling
 .<output-name>.folio-previous directory. Restore it with this command.

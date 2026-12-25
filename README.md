@@ -111,7 +111,9 @@ An optional `theme.json` beside `catalog.json` sets the page frame. `background`
 
 From **Choose an article**, open the center folder and use **Published page** to edit that file, including the layout. **Save theme** writes `theme.json`. A read-only folder downloads the file instead. Choose **Preview** in that layout menu and save, then open **Preview** to see the preview layout in Writer. Republish to see it on the public page.
 
-Use a fresh output directory when upgrading from Folio 1.0. Folio builds and verifies the site beside the output before installing it. Keep the generated `.folio-publish-manifest` so later publishes can verify and replace the site. Folio refuses to replace an output with local edits or extra files.
+Use a fresh output directory when upgrading from Folio 1.0. Folio builds and verifies the site beside the output before installing it. Keep the generated `.folio-publish-manifest` so later publishes can verify and replace the site. Folio refuses to replace an output with local edits or extra files, and names the first one it finds. It keeps `CNAME`, `.nojekyll`, and `.git` in place, so the output can be a GitHub Pages checkout. It ignores `.DS_Store`.
+
+A publish stops when it would remove three or more articles and more than half of the site, which usually means a folder is missing. Add `--allow-removals` when you mean it.
 
 The report lists published articles, skipped rows, omitted images, and link warnings. Rows with missing review files, mismatched IDs, or duplicate paths may be skipped. A missing image sidecar leaves that image out. The source review files and Storyblok exports remain outside the public directory.
 
@@ -119,7 +121,7 @@ Check `linkWarnings` for missing or unpublished pages and missing headings. Each
 
 ### Roll back a publish
 
-After replacing a published site, Folio keeps one intact prior build beside the output in `.<output-name>.folio-previous`. Serve the public output directory so the retained build stays outside the served site. First publishes and unchanged runs leave the retained build as it was.
+After replacing a published site, Folio keeps one intact prior build beside the output in `.<output-name>.folio-previous`. Serve the public output directory so the retained build stays outside the served site. First publishes and unchanged runs leave the retained build as it was. Each approval can go out as its own publish, so rollback takes back only the latest one.
 
 ```sh
 node scripts/publish-center.mjs --rollback --out help-site
@@ -147,7 +149,13 @@ Approve the saved center article, or supply `--revision <revision-id>` to requir
 node scripts/publish-center.mjs --center center --approve inbox-getting-started
 ```
 
-Approval covers the public article's title, document, image references, path, category, and the related articles it names. Editing that revision makes approval stale and blocks replacement of the last published site. Use `--require-approval` to also block articles with only an older **Publishable for the public site** mark. Review notes and save times are outside the public revision fingerprint.
+Approval covers the public article's title, document, image references, path, category, and the related articles it names. Editing that revision makes approval stale. Review notes and save times are outside the public revision fingerprint.
+
+An article that needs a person holds back only its own page. Readers keep the last approved copy, and the other articles are published. `held` lists each one with a `reason`. `page` is `kept` when readers still have the approved copy, or `left out` when the article is new.
+
+Use `--require-approval` to also hold articles that have only an older **Publishable for the public site** mark.
+
+The whole site still stops, and `blockers` says why, when Folio has no approved copy to show in place of a public page. That happens when the approval was saved before Folio kept copies in `.folio-approved/`, or when a page was published without an approval and `--require-approval` was added later. Approve the article to continue. With `--require-approval`, a new article also stops the first publish to an empty output, because Folio cannot tell a new article from a missing page.
 
 ### Run the workflow locally
 
@@ -189,8 +197,8 @@ Paths are relative to the config file. Keep the inbox, center, output, and repor
 | `report` | `folio-run-report.json` | JSON report written by `intake`, `run`, and the watcher |
 | `category`, `pathPrefix` | `Guides`, `/guides` | Placement for imported drafts that do not name a category |
 | `base` | `/` | Published URL prefix |
-| `requireApproval` | `true` | Requires release approval for each eligible article, including guides in a sample-center copy |
-| `blockOnWarnings` | `false` | Treats link warnings and omitted images as publish blockers |
+| `requireApproval` | `true` | Holds each eligible article until it is approved, including guides in a sample-center copy |
+| `blockOnWarnings` | `false` | Holds a changed article that has a link warning or a missing image. Stops the publish when the page did not change, such as when another article it links to was removed |
 | `verifySite` | `false` | Runs Chromium checks before installing a changed site |
 | `patternReference` | Disabled | Use `report` to inspect the rule or `approve` to enable it and require browser verification |
 
@@ -217,7 +225,7 @@ Approve: node scripts/folio-local.mjs approve folio-local.json inbox-getting-sta
 
 A line that starts with `-` leaves the article and a line that starts with `+` is new. `~` marks text that stays the same while its layout or settings change. The short review covers everything the approval covers: title, address, category, related articles, pictures, tables, code, link destinations, and block settings. The approval command appears under the text it approves.
 
-Leave out `--short` for the full JSON report. The read-only queue lists drafts, missing or stale approvals, inbox conflicts, and publish blockers. Select an article by ID to see its diff, its complete proposed revision, and the revision ID in `selected.revision`. Folio stores the approved article snapshot in the center's `.folio-approved/` directory. For older approvals without a snapshot, the queue shows the current article and reports that the earlier diff is unavailable.
+Leave out `--short` for the full JSON report. The read-only queue lists drafts, missing or stale approvals, inbox conflicts, held articles, and publish blockers. Select an article by ID to see its diff, its complete proposed revision, and the revision ID in `selected.revision`. Folio stores the approved article snapshot in the center's `.folio-approved/` directory. For older approvals without a snapshot, the queue shows the current article and reports that the earlier diff is unavailable.
 
 Pass the revision ID you reviewed, or at least its first 12 characters, then run the workflow. If the article changed in the meantime, Folio refuses the approval. Review the new revision first.
 
@@ -226,7 +234,29 @@ node scripts/folio-local.mjs approve folio-local.json inbox-getting-started --re
 node scripts/folio-local.mjs run folio-local.json
 ```
 
-Intake gives each Markdown file a stable center ID from its path inside the inbox and stores referenced images by hash. A section marker and a local image stay on that center article. Open the center folder in Writer and choose the article labeled Inbox. A file at the top of the inbox keeps an ID from its filename, such as `inbox-getting-started`. Repeated inputs reuse the existing draft and image files. A changed inbox file that would overwrite a separate center edit is reported as a conflict. That file stays as it is, and the other inbox files are still written. `run` stages the inbox, checks the resulting plan, and installs it when the policy allows. New imports start as drafts. The JSON report records intake outcomes and the publish plan, with a nonzero exit status on a block or error. If an interrupted local operation leaves `.folio-local-lock` in the center, remove the empty directory after confirming that operation has stopped.
+Intake gives each Markdown file a stable center ID from its path inside the inbox and stores referenced images by hash. A section marker and a local image stay on that center article. Open the center folder in Writer and choose the article labeled Inbox. A file at the top of the inbox keeps an ID from its filename, such as `inbox-getting-started`. Repeated inputs reuse the existing draft and image files. A changed inbox file that would overwrite a separate center edit is reported as a conflict. The center article stays as it is, and the other articles are still written and published. When both copies say the same thing, the conflict clears itself.
+
+To settle a conflict, compare the two copies, then keep one.
+
+```sh
+node scripts/folio-local.mjs reconcile folio-local.json inbox-getting-started
+node scripts/folio-local.mjs reconcile folio-local.json inbox-getting-started --use inbox
+```
+
+`--use inbox` replaces the center copy, and the result needs approval. `--use center` leaves the center copy as it is. The next change to that inbox file is a conflict again, so the center edit is not lost.
+
+`run` stages the inbox, checks the resulting plan, and installs it. New imports start as drafts. The JSON report records intake outcomes and the publish plan.
+
+| Status | Meaning | Exit status |
+| --- | --- | --- |
+| `complete` | The site matches the approved articles | 0 |
+| `needs-attention` | The site is up to date except for articles in `publish.held` or files in `intake.issues` | 0 |
+| `blocked` | Nothing was installed. `publish.blockers` says why | 1 |
+| `failed` | The run stopped. `error` says why | 1 |
+
+`intake` uses `blocked` when a file could not be read in or is in conflict.
+
+`.folio-local-lock` in the center names the process that is using it. If that process is gone, the next command clears the lock. Folio does not clear a lock made on another computer or by version 1.1.0 or earlier. Remove it after confirming that no Folio command is running.
 
 ### Verify the staged site in Chromium
 
@@ -245,9 +275,11 @@ Folio serves the staged files on loopback under the configured `base`. Chromium 
 node scripts/folio-local.mjs watch folio-local.json
 ```
 
-The watcher waits for Markdown, image, and center changes to settle, then runs the same configured workflow. Approving a revision triggers another run so the verified site can publish. Each run emits one JSON line and updates the configured run report.
+The watcher waits for changes to settle, then runs the same configured workflow. It watches every file that intake reads, including subfolders, and every center file that publish reads, including `theme.json` and `images/slots.json`. Approving a revision triggers another run so the verified site can publish. Each run emits one JSON line and updates the configured run report.
 
-The watcher saves its last processed fingerprint in `folio-local.watch-state.json` beside the config. An unchanged restart stays quiet. Use Ctrl+C to stop after the current run. Restart to load config edits. To retry a blocked or failed run with the same inputs, invoke `run` directly.
+The watcher saves its last processed fingerprint in `folio-local.watch-state.json` beside the config. An unchanged restart stays quiet. Use Ctrl+C to stop after the current run. Restart to load config edits.
+
+A blocked or failed run is tried again after one minute, then less often, up to every 30 minutes. It is also tried when the watcher restarts. A retry that ends the same way does not print another report. The watcher writes a message to standard error when it clears a lock from a process that is gone, waits more than five seconds for a lock, or cannot reach a folder.
 
 To restore a previous build, use `node scripts/folio-local.mjs rollback folio-local.json`. A later input change can trigger a publish of the approved center again. [Roll back a publish](#roll-back-a-publish)
 
@@ -369,7 +401,7 @@ node scripts/folio-local.mjs status folio-local.json app-workflow.json
 
 Each article a fact names has its own status. The status of a fact, and of the whole report, is the one furthest from done. `earlier` or `similar` quotes the sentence readers still see.
 
-`publishBlockers` and `inboxIssues` list what would stop the next `run`. One article waiting for approval holds back the whole site, so an approved article can stay at `needs-publish` until the others are approved. After a rollback, a fact goes back to `needs-publish`.
+`publishBlockers` lists what would stop the next `run`. `held` and `inboxIssues` list what it would leave as it is. An article waiting for approval holds back only its own page. After a rollback, a fact goes back to `needs-publish`.
 
 A site published by Folio 1.1.0 or earlier has no page list to read. Publish it again first. `status` also stops when files in the published site were changed by hand. It reads the output folder on this computer. It cannot tell whether that folder was uploaded to a web host.
 
@@ -476,7 +508,7 @@ From a clean Git commit, run `corepack pnpm package:demo` to create the archive,
 - `section-editor/` — Reusable section pattern definitions and validation. Patterns include Warning, Summary card, How-to section, Expandable steps, Expandable detail, Quick answer / key takeaways, FAQ group, and Navigation procedure.
 - `center-library.js`, `center-folder.js` — Center article registry, folder open and save, and the publishable mark.
 - `scripts/publish-center.mjs` — Plans publication, approves article revisions, and installs or rolls back verified public builds.
-- `scripts/folio-local.mjs`, `scripts/watch-local.mjs`, `scripts/verify-staged-site.mjs` — Markdown intake, review queue, local watcher, and Chromium verification.
+- `scripts/folio-local.mjs`, `scripts/inbox-files.mjs`, `scripts/watch-local.mjs`, `scripts/verify-staged-site.mjs` — Markdown intake, review queue, local watcher, and Chromium verification.
 - `scripts/generate-release-notes.mjs`, `scripts/app-workflow.mjs`, `scripts/search-gaps.mjs`, `scripts/issue-export.mjs`, `scripts/desk-export.mjs`, `scripts/pattern-reference.mjs` — Generators for release-note drafts, the app workflow check, the search-gap check, a saved issue export, a Zendesk article file, and the section pattern reference.
 - `build.mjs`, `demo/`, `scripts/package-demo.mjs`, `verify.test.mjs`, `demo-path.test.mjs` — Offline bundling, local demo server, sample center, allowlist checks, archive packaging, and end-to-end Playwright verification. `build.mjs` bundles `app.js`, so imported modules ship with that file. `publish-center.mjs` is copied beside the demo and is not part of that bundle. Static files copied into `dist-demo/` still have to match `demo/package-allowlist.json`.
 

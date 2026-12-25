@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto";
-import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { hostname, uptime } from "node:os";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { canonicalJSONString, contentFingerprint } from "./canonical-json.js";
@@ -21,6 +22,10 @@ const IMAGE_HASH = /^[a-f0-9]{64}$/u;
 const REVISION_ID = /^[a-f0-9]{12,64}$/u;
 const SITE_MANIFEST = ".folio-publish-manifest";
 const SITE_FORMAT = "minimus-folio-public-site.v1";
+// Files a web host or a Git checkout keeps in the site folder. A publish carries them to the new build.
+const HOST_FILES = new Map([[".git", ["file", "directory"]], ["CNAME", ["file"]], [".nojekyll", ["file"]]]);
+// macOS writes this file when a person opens the folder.
+const FINDER_FILE = ".DS_Store";
 export const PATTERN_REFERENCE_ID = "inbox-section-pattern-reference";
 const PATTERN_TEXT_KEYS = new Set([
   "message", "body", "featureName", "readerOutcome", "importantLimit",
@@ -972,20 +977,112 @@ const lstatIfPresent = async (path) => {
   }
 };
 
-export const withLocalCenterLock = async (centerRoot, action) => {
-  const lock = join(centerRoot, ".folio-local-lock");
+const CENTER_LOCK = ".folio-local-lock";
+const LOCK_TOKEN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+const heldLocks = new Set();
+
+const readLockOwner = async (path) => {
   try {
-    await mkdir(lock);
+    const owner = JSON.parse(await readFile(path, "utf8"));
+    return LOCK_TOKEN.test(owner?.token) && Number.isInteger(owner.pid) && owner.pid > 0 ? owner : null;
   } catch (error) {
-    if (error?.code !== "EEXIST") throw error;
-    const busy = new Error(`Another local center operation holds ${lock}.`, { cause: error });
+    // Earlier versions of Folio left an empty directory, which does not say who made it.
+    if (error?.code === "ENOENT" || error?.code === "EISDIR" || error instanceof SyntaxError) return null;
+    throw error;
+  }
+};
+
+// True only when the process that made the lock is known to be gone. A lock from another computer is never cleared.
+const lockIsAbandoned = (owner) => {
+  if (!owner || owner.host !== hostname() || heldLocks.has(owner.token)) return false;
+  // A restart can hand the same process ID to another program, or to this one inside a container.
+  if (owner.pid === process.pid) return true;
+  if (Date.parse(owner.started) < Date.now() - uptime() * 1000 - 60_000) return true;
+  try {
+    process.kill(owner.pid, 0);
+    return false;
+  } catch (error) {
+    return error?.code === "ESRCH";
+  }
+};
+
+// Links a file that already names its owner, so a lock is never seen without one. Returns the token, or null when taken.
+const linkLock = async (lock) => {
+  const mine = { pid: process.pid, host: hostname(), started: new Date().toISOString(), token: randomUUID() };
+  const staged = `${lock}-${mine.token}`;
+  heldLocks.add(mine.token);
+  let linked = false;
+  try {
+    await writeFile(staged, `${JSON.stringify(mine)}\n`, { flag: "wx" });
+    try {
+      await link(staged, lock);
+      linked = true;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    } finally {
+      await unlink(staged);
+    }
+  } finally {
+    if (!linked) heldLocks.delete(mine.token);
+  }
+  return linked ? mine.token : null;
+};
+
+const releaseLock = async (lock, token) => {
+  try {
+    if ((await readLockOwner(lock))?.token === token) await unlink(lock);
+  } finally {
+    heldLocks.delete(token);
+  }
+};
+
+// Only the process that holds this guard may remove an abandoned lock, and it looks again first. Without the guard, a
+// process that read the old owner could remove the lock a second process had just taken. A crash here can leave the
+// guard behind. It names its own owner, so it is cleared the same way.
+const clearAbandonedLock = async (lock, owner) => {
+  const guard = join(dirname(lock), `${CENTER_LOCK}-clearing-${owner.token}`);
+  const { token } = await takeLock(guard);
+  if (!token) return false;
+  try {
+    if ((await readLockOwner(lock))?.token !== owner.token) return false;
+    await unlink(lock);
+    return true;
+  } finally {
+    await releaseLock(guard, token);
+  }
+};
+
+const takeLock = async (lock) => {
+  const token = await linkLock(lock);
+  if (token) return { token };
+  const owner = await readLockOwner(lock);
+  if (!lockIsAbandoned(owner)) return { owner };
+  if (await clearAbandonedLock(lock, owner)) {
+    const reclaimed = await linkLock(lock);
+    if (reclaimed) return { token: reclaimed, cleared: owner };
+  }
+  return { owner: await readLockOwner(lock) };
+};
+
+const describeLockOwner = (owner) => {
+  if (!owner) return "It does not say which process made it. If no Folio command is running, remove it.";
+  if (owner.host !== hostname()) return `It was made on ${owner.host}. If no Folio command is running there, remove it.`;
+  return `Process ${owner.pid} is using it.`;
+};
+
+export const withLocalCenterLock = async (centerRoot, action, { onCleared } = {}) => {
+  const lock = join(centerRoot, CENTER_LOCK);
+  const { token, owner, cleared } = await takeLock(lock);
+  if (!token) {
+    const busy = new Error(`Another local center operation holds ${lock}. ${describeLockOwner(owner)}`);
     busy.code = "FOLIO_CENTER_BUSY";
     throw busy;
   }
   try {
+    if (cleared) onCleared?.(cleared);
     return await action();
   } finally {
-    await rmdir(lock);
+    await releaseLock(lock, token);
   }
 };
 
@@ -1027,14 +1124,19 @@ export const readApprovedSnapshot = async (center, revision) => {
   return snapshot;
 };
 
-const saveApprovedSnapshot = async (center, article, revision, policy) => {
+const saveApprovedSnapshot = async (center, article, revision, { policy, onInputWrite }) => {
   if (await readApprovedSnapshot(center, revision)) return;
   const folder = join(center, ".folio-approved");
   await mkdir(folder, { recursive: true });
   if (!(await lstat(folder)).isDirectory()) throw new Error("Use a regular .folio-approved directory inside the center.");
   const snapshot = publicationContent(article);
+  // The date readers see, for when this copy stands in for a newer one that is waiting for approval.
+  if (article.updated) snapshot.updated = article.updated;
   if (policy) snapshot.approval_policy = { ...policy, revision };
-  await replaceCenterInput(approvedSnapshotPath(folder, revision), `${JSON.stringify(snapshot, null, 2)}\n`, null);
+  const path = approvedSnapshotPath(folder, revision);
+  const contents = `${JSON.stringify(snapshot, null, 2)}\n`;
+  await replaceCenterInput(path, contents, null);
+  onInputWrite?.(path, contents);
 };
 
 export const approveCenterArticle = async ({ center, id, expectedRevision }) => {
@@ -1060,7 +1162,7 @@ export const approveLockedCenterArticle = async ({ root, id, expectedRevision, p
   if (expectedRevision !== undefined && !approvedRevision.startsWith(expectedRevision)) {
     throw new Error(`The review revision changed for ${id}. Current revision: ${approvedRevision}. Open the diff again before approving.`);
   }
-  await saveApprovedSnapshot(root, article, approvedRevision, policy);
+  await saveApprovedSnapshot(root, article, approvedRevision, { policy, onInputWrite });
   const review = JSON.parse(article.reviewText);
   if (review.publishable !== true || review.approved_revision !== approvedRevision) {
     const updated = { ...review, publishable: true, approved_revision: approvedRevision };
@@ -1085,52 +1187,76 @@ export const approveLockedCenterArticle = async ({ root, id, expectedRevision, p
 const isSitePath = (path) => !path.includes("\\")
   && path.split("/").every((part) => part && part !== "." && part !== "..");
 
-const readIntactManifest = async (root) => {
+const entryKind = (entry) => (entry.isFile() ? "file" : entry.isDirectory() ? "directory" : "other");
+
+// Reads a site folder against its manifest. A site that does not match comes back with the first problem found.
+const readSite = async (root) => {
+  const problem = (text) => ({ manifest: null, hostFiles: [], problem: text });
   const manifestPath = join(root, SITE_MANIFEST);
   const info = await lstatIfPresent(manifestPath);
-  if (!info?.isFile()) return false;
+  if (!info?.isFile()) return problem("it has no Folio publish manifest");
   let manifest;
   try {
     manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   } catch (error) {
-    if (error instanceof SyntaxError) return false;
+    if (error instanceof SyntaxError) return problem("its Folio publish manifest is not readable");
     throw error;
   }
+  const invalid = problem("its Folio publish manifest is not valid");
   if (manifest?.format !== SITE_FORMAT || !manifest.files
-      || typeof manifest.files !== "object" || Array.isArray(manifest.files)) return false;
+      || typeof manifest.files !== "object" || Array.isArray(manifest.files)) return invalid;
   if (Object.hasOwn(manifest, "articles") && (!Array.isArray(manifest.articles)
       || manifest.articles.some((article) => typeof article?.id !== "string"
-        || typeof article.path !== "string" || typeof article.revision !== "string"))) return false;
+        || typeof article.path !== "string" || typeof article.revision !== "string"))) return invalid;
   const expected = new Map(Object.entries(manifest.files));
-  if (!expected.has("index.html") || !expected.has("search-index.js") || expected.has(SITE_MANIFEST)) return false;
+  if (!expected.has("index.html") || !expected.has("search-index.js") || expected.has(SITE_MANIFEST)) return invalid;
   const directories = new Set();
   for (const [path, hash] of expected) {
-    if (!isSitePath(path) || typeof hash !== "string" || !IMAGE_HASH.test(hash)) return false;
+    if (!isSitePath(path) || typeof hash !== "string" || !IMAGE_HASH.test(hash)) return invalid;
     for (let dir = posix.dirname(path); dir !== "."; dir = posix.dirname(dir)) directories.add(dir);
   }
-  const checkDirectory = async (folder = "") => {
+  const hostFiles = [];
+  const firstMismatch = async (folder = "") => {
     for (const entry of await readdir(join(root, folder), { withFileTypes: true })) {
       const path = folder ? `${folder}/${entry.name}` : entry.name;
-      if (path === SITE_MANIFEST && entry.isFile()) continue;
-      if (entry.isDirectory() && directories.has(path) && await checkDirectory(path)) continue;
-      if (!entry.isFile() || !expected.has(path)) return false;
-      if (fileHash(await readFile(join(root, path))) !== expected.get(path)) return false;
+      const kind = entryKind(entry);
+      if (path === SITE_MANIFEST && kind === "file") continue;
+      if (entry.name === FINDER_FILE && kind === "file") continue;
+      if (!expected.has(path) && !directories.has(path) && HOST_FILES.get(path)?.includes(kind)) {
+        hostFiles.push(path);
+        continue;
+      }
+      if (kind === "directory" && directories.has(path)) {
+        const nested = await firstMismatch(path);
+        if (nested) return nested;
+        continue;
+      }
+      if (kind !== "file" || !expected.has(path)) return `Folio did not write ${path}`;
+      if (fileHash(await readFile(join(root, path))) !== expected.get(path)) return `${path} was changed after Folio wrote it`;
       expected.delete(path);
     }
-    return true;
+    return "";
   };
-  return await checkDirectory() && expected.size === 0 ? manifest : null;
+  const mismatch = await firstMismatch();
+  if (mismatch) return problem(mismatch);
+  if (expected.size) return problem(`${expected.keys().next().value} is missing`);
+  return { manifest, hostFiles: hostFiles.toSorted() };
 };
 
 const readOutput = async (outRoot) => {
   const existing = await lstatIfPresent(outRoot);
-  if (!existing) return { existing: false, manifest: null };
+  if (!existing) return { existing: false, manifest: null, hostFiles: [] };
+  let problem = "it is not a directory";
   if (existing.isDirectory()) {
-    if (!(await readdir(outRoot)).length) return { existing: true, manifest: null };
-    const manifest = await readIntactManifest(outRoot);
-    if (manifest) return { existing: true, manifest };
+    const entries = (await readdir(outRoot, { withFileTypes: true })).filter(({ name }) => name !== FINDER_FILE);
+    if (entries.every((entry) => HOST_FILES.get(entry.name)?.includes(entryKind(entry)))) {
+      return { existing: true, manifest: null, hostFiles: entries.map(({ name }) => name).toSorted() };
+    }
+    const site = await readSite(outRoot);
+    if (site.manifest) return { existing: true, ...site };
+    problem = site.problem;
   }
-  throw new Error(`The output directory contains files Folio cannot replace safely. Choose a new or empty directory: ${outRoot}`);
+  throw new Error(`The output directory contains files Folio cannot replace safely: ${problem}. Choose a new or empty directory, or undo that change: ${outRoot}`);
 };
 
 // What readers can open now, by article id. The manifest vouches for the file, so an edited site is refused.
@@ -1162,8 +1288,8 @@ const resolveOutputRoot = async (out) => {
 const readRetainedSite = async (path) => {
   const directory = await lstatIfPresent(path);
   if (!directory) return null;
-  const manifest = directory.isDirectory() && await readIntactManifest(path);
-  if (!manifest) throw new Error(`The retained build failed verification: ${path}. Move it aside before publishing again.`);
+  const { manifest, problem } = directory.isDirectory() ? await readSite(path) : { problem: "it is not a directory" };
+  if (!manifest) throw new Error(`The retained build failed verification: ${path} (${problem}). Move it aside before publishing again.`);
   return manifest;
 };
 
@@ -1193,6 +1319,7 @@ const replacePublishedSite = async ({ staged, outRoot, baseline, rollback = fals
       if (saved && !rollback) await move(retained, retired);
       if (current.existing) await move(outRoot, previous);
       await move(rollback ? retained : staged, outRoot);
+      for (const name of current.hostFiles) await move(join(previous, name), join(outRoot, name));
       if (current.manifest) await move(previous, retained);
     } catch (error) {
       try {
@@ -1207,7 +1334,10 @@ const replacePublishedSite = async ({ staged, outRoot, baseline, rollback = fals
     }
     try {
       if (saved && !rollback) await rm(retired, { recursive: true });
-      if (current.existing && !current.manifest) await rmdir(previous);
+      if (current.existing && !current.manifest) {
+        await rm(join(previous, FINDER_FILE), { force: true });
+        await rmdir(previous);
+      }
     } catch (error) {
       keepLock = true;
       throw new Error(`The site was installed at ${outRoot}. Cleanup failed in the recovery directory at ${lock}.`, { cause: error });
@@ -1239,6 +1369,7 @@ const parseArgs = (argv) => {
   let check = false;
   let rollback = false;
   let requireApproval = false;
+  let allowRemovals = false;
   let approve;
   let expectedRevision;
   for (let index = 2; index < argv.length; index += 1) {
@@ -1252,22 +1383,23 @@ const parseArgs = (argv) => {
     else if (arg === "--check") check = true;
     else if (arg === "--rollback") rollback = true;
     else if (arg === "--require-approval") requireApproval = true;
+    else if (arg === "--allow-removals") allowRemovals = true;
     else if (arg === "--approve") approve = argv[++index] ?? "";
     else if (arg === "--revision") expectedRevision = argv[++index] ?? "";
     else throw new Error(`Unknown argument: ${arg}`);
   }
   if (rollback) {
-    if (!out || center || check || base !== undefined || requireApproval || approve !== undefined || expectedRevision !== undefined) {
+    if (!out || center || check || base !== undefined || requireApproval || allowRemovals || approve !== undefined || expectedRevision !== undefined) {
       throw new Error("Use --rollback --out <directory>.");
     }
     return { out, rollback };
   }
   if (!center || (approve === undefined && !out)) throw new Error("Use --center <folder> and --out <directory>.");
-  if (approve !== undefined && (!CENTER_ID.test(approve) || out || check || requireApproval)) {
+  if (approve !== undefined && (!CENTER_ID.test(approve) || out || check || requireApproval || allowRemovals)) {
     throw new Error("Use --center <folder> --approve <article-id>.");
   }
   if (expectedRevision !== undefined && approve === undefined) throw new Error("Use --revision with --approve.");
-  return { center, out, base: normalizeBase(base ?? "/"), check, requireApproval, approve, expectedRevision };
+  return { center, out, base: normalizeBase(base ?? "/"), check, requireApproval, allowRemovals, approve, expectedRevision };
 };
 
 // Resolve links as a browser would when an article is served from its index directory.
@@ -1541,8 +1673,77 @@ const comparePlan = (previous, next) => {
   return { baseline, articles, files };
 };
 
+// Removing this many articles, and more than half of the site, is more often a lost folder than a decision.
+const REMOVAL_LIMIT = 3;
+const STALE_APPROVAL = "approval is stale";
+const NO_APPROVAL = "revision has no approval";
+const BROKEN_REFERENCE = "a link or picture does not work";
+// Rows a person left out on purpose. They never hold anything back.
+const LEFT_OUT_ON_PURPOSE = new Set(["not publishable", "the search page has no answer yet"]);
+
+const manifestRevision = (article, base, imageFiles) => {
+  const images = collectHashes(article.document).map((hash) => imageFiles.get(hash)?.file || null);
+  return fileHash(JSON.stringify([publicationRevision(article), base, images]));
+};
+
+// An approved copy in the shape the page renderer reads. Its pictures are the approved ones, not the current slots.
+const approvedCopy = (snapshot) => ({
+  ...publicationContent(snapshot),
+  related: relatedNames(snapshot.related),
+  screenshots: snapshot.screenshots || [],
+  screenshotSlots: (snapshot.screenshots || []).map((shot) => ({ ...shot, article: snapshot.id })),
+  updated: updatedStamp(snapshot.updated),
+});
+
+// What readers can open now. Without this record, a page that would disappear cannot be told from a new one.
+const readLivePages = async ({ centerRoot, outRoot, manifest, base }) => {
+  const recorded = Array.isArray(manifest?.articles);
+  const articles = new Map(recorded ? manifest.articles.map((article) => [article.id, article]) : []);
+  const dates = new Map();
+  if (manifest && Object.hasOwn(manifest.files, "articles.json")) {
+    const { articles: listed } = JSON.parse(await readFile(join(outRoot, "articles.json"), "utf8"));
+    for (const { id, updated } of listed) dates.set(id, updated);
+  }
+  let approvals;
+  const readApprovals = async () => {
+    const folder = join(centerRoot, ".folio-approved");
+    const names = (await lstatIfPresent(folder))?.isDirectory() ? await readdir(folder) : [];
+    const snapshots = [];
+    for (const name of names) {
+      const revision = name.replace(/\.json$/u, "");
+      if (!IMAGE_HASH.test(revision)) continue;
+      // An unreadable copy cannot stand in for a page.
+      const snapshot = await readApprovedSnapshot(centerRoot, revision).catch(() => null);
+      if (snapshot) snapshots.push(snapshot);
+    }
+    return snapshots;
+  };
+  const isShown = async (copy) => {
+    if (!articles.has(copy.id)) return false;
+    const { files } = await copyImages(centerRoot, [copy]);
+    return manifestRevision(copy, base, files) === articles.get(copy.id).revision;
+  };
+  // Readers keep the date they see now. An approval saved by an earlier version of Folio has no date of its own.
+  const dated = async (copy) => (await isShown(copy) || !copy.updated ? { ...copy, updated: dates.get(copy.id) || "" } : copy);
+  return {
+    recorded,
+    has: (id) => articles.has(id),
+    dated,
+    // The approved copy that readers see now, when Folio still has it.
+    copy: async (id) => {
+      if (!articles.has(id)) return null;
+      approvals ||= await readApprovals();
+      for (const snapshot of approvals.filter((item) => item.id === id)) {
+        const copy = approvedCopy(snapshot);
+        if (await isShown(copy)) return dated(copy);
+      }
+      return null;
+    },
+  };
+};
+
 export const publishCenter = async ({
-  center, out, base = "/", check = false, requireApproval = false, blockOnWarnings = false, verifyStaged,
+  center, out, base = "/", check = false, requireApproval = false, blockOnWarnings = false, allowRemovals = false, verifyStaged,
 }) => {
   const normalizedBase = normalizeBase(base);
   const centerRoot = await realpath(center);
@@ -1556,67 +1757,131 @@ export const publishCenter = async ({
   const { articles, title: siteTitle, categoryDescriptions, helpUrl, siteLinks, locale, description } = await readCenterCatalog(centerRoot);
   const theme = await readTheme(centerRoot);
   const { skipped, accepted, addressable } = await classifyRows(centerRoot, articles);
-  const placed = accepted.map((article) => {
-    const href = joinBase(normalizedBase, article.path);
-    return { ...article, href, file: fileForHref(normalizedBase, href) };
-  });
-  const collisions = addressCollisions(placed);
-  const colliding = new Set(collisions.map(({ id }) => id));
-  const addressed = placed.filter(({ id }) => !colliding.has(id));
-  const slugFor = assignCategoryPaths(addressed);
-  const published = addressed.map((article) => {
-    const slug = slugFor.get(article.category);
-    return { ...article, categoryHref: slug ? categoryHref(normalizedBase, slug) : "" };
-  });
-  const { files: imageFiles, omittedImages } = await copyImages(centerRoot, published);
-  let logoFile = "";
-  if (theme.logo) {
-    const logo = imageFiles.get(theme.logo) || await loadImageFile(centerRoot, theme.logo);
-    if (logo && !logo.error) {
-      imageFiles.set(theme.logo, logo);
-      logoFile = logo.file;
+  const live = await readLivePages({ centerRoot, outRoot, manifest: baseline.manifest, base: normalizedBase });
+  const blockers = [];
+  const held = new Map();
+  const pages = new Map();
+  // One article that needs a person keeps its public page, or stays out if it is new. The rest of the site goes on.
+  const hold = ({ id, path }, reason, copy, details = {}) => {
+    if (copy) pages.set(id, copy);
+    else pages.delete(id);
+    held.set(id, {
+      id, path: copy?.path || path, reason: held.get(id)?.reason || reason, page: copy ? "kept" : "left out", ...details,
+    });
+  };
+  for (const article of accepted) {
+    const { id, path, approvedRevision } = article;
+    pages.set(id, article);
+    if (approvedRevision !== undefined && approvedRevision !== publicationRevision(article)) {
+      let reason = STALE_APPROVAL;
+      const snapshot = await readApprovedSnapshot(centerRoot, approvedRevision).catch((error) => {
+        reason = `${STALE_APPROVAL}: ${error.message}`;
+        return null;
+      });
+      if (snapshot?.id === id) hold(article, reason, await live.dated(approvedCopy(snapshot)));
+      else blockers.push({ id, path, reason });
+    } else if (requireApproval && approvedRevision === undefined) {
+      if (live.recorded && !live.has(id)) hold(article, NO_APPROVAL);
+      else blockers.push({ id, path, reason: NO_APPROVAL });
     }
   }
-  const { files, articleReferences } = renderPublicSite({
-    published, slugFor, imageFiles, base: normalizedBase, siteTitle, categoryDescriptions,
-    helpHref: publishedLink(helpUrl, normalizedBase),
-    siteLinks: siteLinks.map(({ label, url }) => ({ label, href: publishedLink(url, normalizedBase) })),
-    locale,
-    description,
-    theme,
-    logoFile,
-    addressable,
-  });
-  const linkWarnings = [
-    ...checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped }),
-    ...articleReferences.flatMap((item) => item.unresolvedRelated),
-  ];
-  const blockers = [...collisions];
-  const manifestArticles = published.map((article) => {
-    const { id, path, approvedRevision } = article;
-    const revision = publicationRevision(article);
-    if (approvedRevision !== undefined && approvedRevision !== revision) {
-      blockers.push({ id, path, reason: "approval is stale" });
-    } else if (requireApproval && approvedRevision === undefined) {
-      blockers.push({ id, path, reason: "revision has no approval" });
+  if (requireApproval) {
+    for (const row of skipped) {
+      if (LEFT_OUT_ON_PURPOSE.has(row.reason)) continue;
+      const known = row.id && !pages.has(row.id) && live.recorded;
+      const copy = known ? await live.copy(row.id) : null;
+      if (known && (copy || !live.has(row.id))) hold(row, row.reason, copy);
+      else blockers.push(row);
     }
-    const images = collectHashes(article.document).map((hash) => imageFiles.get(hash)?.file || null);
-    return { id, path, revision: fileHash(JSON.stringify([revision, normalizedBase, images])) };
-  });
+  }
+
+  const compose = async () => {
+    // Catalog order. The first row wins when an ID is repeated, as it does above.
+    const order = new Map(articles.map((row, index) => [String(row?.id ?? "").trim(), index]).toReversed());
+    const placed = [...pages.values()].toSorted((left, right) => order.get(left.id) - order.get(right.id)).map((article) => {
+      const href = joinBase(normalizedBase, article.path);
+      return { ...article, href, file: fileForHref(normalizedBase, href) };
+    });
+    const collisions = addressCollisions(placed);
+    const colliding = new Set(collisions.map(({ id }) => id));
+    const addressed = placed.filter(({ id }) => !colliding.has(id));
+    const slugFor = assignCategoryPaths(addressed);
+    const published = addressed.map((article) => {
+      const slug = slugFor.get(article.category);
+      return { ...article, categoryHref: slug ? categoryHref(normalizedBase, slug) : "" };
+    });
+    const { files: imageFiles, omittedImages } = await copyImages(centerRoot, published);
+    let logoFile = "";
+    if (theme.logo) {
+      const logo = imageFiles.get(theme.logo) || await loadImageFile(centerRoot, theme.logo);
+      if (logo && !logo.error) {
+        imageFiles.set(theme.logo, logo);
+        logoFile = logo.file;
+      }
+    }
+    const { files, articleReferences } = renderPublicSite({
+      published, slugFor, imageFiles, base: normalizedBase, siteTitle, categoryDescriptions,
+      helpHref: publishedLink(helpUrl, normalizedBase),
+      siteLinks: siteLinks.map(({ label, url }) => ({ label, href: publishedLink(url, normalizedBase) })),
+      locale,
+      description,
+      theme,
+      logoFile,
+      // A related link names the page readers can open, so a held article keeps its public title and address. The
+      // pages come last, because an article whose review file is damaged is not addressable by its catalog row.
+      addressable: [...addressable.filter(({ id }) => !pages.has(id)), ...pages.values()],
+    });
+    const leftOut = [...held.values()].filter(({ page }) => page === "left out").map(({ path }) => ({ path, reason: "not publishable" }));
+    const linkWarnings = [
+      ...checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped: [...skipped, ...leftOut] }),
+      ...articleReferences.flatMap((item) => item.unresolvedRelated),
+    ];
+    return { collisions, slugFor, published, imageFiles, omittedImages, logoFile, files, articleReferences, linkWarnings };
+  };
+  let site = await compose();
+  // A changed article with a broken link or picture goes back to the page readers have. Each article is tried once.
+  const tried = new Set();
+  while (blockOnWarnings) {
+    const { linkWarnings, omittedImages } = site;
+    let changed = false;
+    for (const id of new Set([...linkWarnings.map(({ source }) => source.id), ...omittedImages.map((image) => image.id)])) {
+      if (tried.has(id)) continue;
+      tried.add(id);
+      const page = pages.get(id);
+      const copy = await live.copy(id);
+      if (live.has(id) ? !copy || publicationRevision(copy) === publicationRevision(page) : !live.recorded) continue;
+      hold(page, BROKEN_REFERENCE, copy, {
+        linkWarnings: linkWarnings.filter(({ source }) => source.id === id),
+        omittedImages: omittedImages.filter((image) => image.id === id),
+      });
+      changed = true;
+    }
+    if (!changed) break;
+    site = await compose();
+  }
+  const { collisions, slugFor, published, imageFiles, omittedImages, logoFile, files, articleReferences, linkWarnings } = site;
+  blockers.unshift(...collisions);
   if (blockOnWarnings && (omittedImages.length || linkWarnings.length)) {
     blockers.push({ reason: "publish policy blocks link or image warnings" });
   }
-  if (requireApproval) {
-    blockers.push(...skipped.filter(({ reason }) => reason !== "not publishable" && reason !== "the search page has no answer yet"));
-  }
+  const manifestArticles = published.map((article) => ({
+    id: article.id, path: article.path, revision: manifestRevision(article, normalizedBase, imageFiles),
+  }));
   const manifest = {
     format: SITE_FORMAT,
     files: Object.fromEntries(Array.from(files, ([path, contents]) => [path, fileHash(contents)])),
     articles: manifestArticles,
   };
+  const changes = comparePlan(baseline.manifest, manifest);
+  const removed = changes.articles.removed.length;
+  const before = baseline.manifest?.articles?.length || 0;
+  if (!allowRemovals && removed >= REMOVAL_LIMIT && removed * 2 > before) {
+    blockers.push({ reason: `this would remove ${removed} of the ${before} public articles. Publish with --allow-removals if that is what you want` });
+  }
   const report = {
     base: normalizedBase,
     published: published.map(({ id, path, href, file }) => ({ id, path, href, file })),
+    held: [...held.values()],
     skipped,
     omittedImages,
     linkWarnings,
@@ -1628,7 +1893,7 @@ export const publishCenter = async ({
       logo: Boolean(logoFile),
       ...(theme.ignored ? { ignored: theme.ignored } : {}),
     },
-    changes: comparePlan(baseline.manifest, manifest),
+    changes,
   };
   const unchanged = canonicalJSONString(baseline.manifest) === canonicalJSONString(manifest);
   if (check || blockers.length || unchanged) {
@@ -1651,7 +1916,7 @@ export const publishCenter = async ({
       await writeFile(target, contents, { flag: "wx" });
     }
     await writeFile(join(staged, SITE_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
-    if (!await readIntactManifest(staged)) throw new Error("The staged public site failed verification.");
+    if (!(await readSite(staged)).manifest) throw new Error("The staged public site failed verification.");
     if (verifyStaged) {
       const pages = [
         { href: normalizedBase, title: siteTitle },
@@ -1681,7 +1946,7 @@ export const publishCenter = async ({
         blockers.push({ reason: "staged site browser verification failed" });
         return report;
       }
-      if (!await readIntactManifest(staged)) throw new Error("The staged public site changed during browser verification.");
+      if (!(await readSite(staged)).manifest) throw new Error("The staged public site changed during browser verification.");
     }
     await replacePublishedSite({ staged, outRoot, baseline });
   } finally {

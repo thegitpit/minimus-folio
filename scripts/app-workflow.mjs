@@ -202,7 +202,7 @@ export const appWorkflowStatus = async ({ center, source, pages, needsApproval, 
     if (saved.status !== "current") return behind("outdated", saved.reason);
     if (needsApproval.has(id)) return behind("needs-approval", "The saved article is waiting for approval.");
     if (waiting.has(id)) return behind("needs-publish", "The saved article is not on the public site yet.");
-    const skipped = plan.skipped.find((row) => row.id === id);
+    const skipped = [...plan.held, ...plan.skipped].find((row) => row.id === id);
     return behind("outdated", skipped ? `The article cannot be published: ${skipped.reason}.` : "The public page leaves this sentence out.");
   })).map(({ id, ...entry }) => ({ id, status: furthestBehind(entry.articles), ...entry }));
   return { format: "minimus-folio-publish-status.v1", status: furthestBehind(checked), entries: checked };

@@ -178,12 +178,37 @@ import {
   const titleStorageKey = (documentId) => demoStorageKey(documentId, "title");
   const revisionBaselineStorageKey = (documentId) => demoStorageKey(documentId, "revision-baseline");
   const revisionCheckpointStorageKey = (documentId) => demoStorageKey(documentId, "revision-checkpoint");
+  // What this tab last read from or wrote to browser storage for each draft. A
+  // different stored copy means another tab saved the draft since then.
+  const seenCopies = new Map();
+  const otherTabValues = new Map();
+  const readStoredCopy = (documentId) => ({
+    writer: demoStorage?.getItem(writerStorageKey(documentId)) ?? null,
+    html: demoStorage?.getItem(storageKey(documentId)) ?? null,
+    title: demoStorage?.getItem(titleStorageKey(documentId)) ?? null,
+    workflow: demoStorage?.getItem(workflowStorageKey(documentId)) ?? null,
+  });
+  const rememberStoredCopy = (documentId) => {
+    try {
+      seenCopies.set(documentId, readStoredCopy(documentId));
+      for (const key of [writerStorageKey, titleStorageKey, workflowStorageKey]) otherTabValues.delete(key(documentId));
+    } catch {
+      // Saving reports unavailable storage.
+    }
+  };
+  const copyIsEmpty = (copy) => Object.values(copy).every((value) => value === null);
+  const changedInAnotherTab = (documentId, stored = readStoredCopy(documentId)) => {
+    const seen = seenCopies.get(documentId);
+    return Boolean(seen) && Object.keys(stored).some((kind) => stored[kind] !== seen[kind]);
+  };
   const readStoredWriterDocument = (documentId, serialized) => {
     const normalized = backfillWriterDefinitionReceipts(JSON.parse(serialized));
     const persisted = JSON.stringify(persistableWriterDocumentJSON(normalized));
     if (persisted !== serialized) {
       try {
+        const known = seenCopies.has(documentId) && !changedInAnotherTab(documentId);
         demoStorage?.setItem(writerStorageKey(documentId), persisted);
+        if (known) rememberStoredCopy(documentId);
       } catch {
         // Keep the successfully read draft even when the best-effort migration rewrite fails.
       }
@@ -1671,15 +1696,78 @@ import {
     updatePreviewStaleness();
   };
 
-  const saveLocal = ({ announce = false } = {}) => {
+  // Another tab saved this draft first. Leave its copy alone, and carry on in this
+  // tab as a separate draft. The editor stays mounted, so typing is not interrupted.
+  const continueAsSeparateDraft = () => {
+    const suffix = " (edited in another tab)";
+    const originalId = currentDocumentId;
+    const base = normalizeArticleTitle(currentTitle) || "Untitled article";
+    const title = base.endsWith(suffix) ? base : `${base.slice(0, 240 - suffix.length)}${suffix}`;
+    const created = createCustomDraftEntry(readDraftLibrary(draftSummaryStorage), { title });
+    // Two tabs can do this in the same millisecond.
+    const entry = { ...created, id: `${created.id}-${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}` };
+    registerCustomDraftConfig(entry);
+    try {
+      storeArticleProfile(entry.id, readArticleProfile(originalId));
+    } catch {
+      // The text matters more than the article profile.
+    }
+    documentStates.delete(originalId);
+    savedTimes.delete(originalId);
+    currentDocumentId = entry.id;
+    titleRenameActive = false;
+    titleRenameStart = "";
+    revisionBaselineSelection = "checkpoint";
+    invalidateRevisionBaselineCache();
+    window.history.replaceState(null, "", appRoute(`/?draft=${entry.id}`));
+    const selection = window.getSelection();
+    const caret = document.activeElement === writerTitle && writerTitle.contains(selection.anchorNode)
+      ? selection.anchorOffset : null;
+    noteContentEdit();
+    updateArticleChrome(entry.id, title);
+    if (caret !== null && writerTitle.firstChild) {
+      selection.collapse(writerTitle.firstChild, Math.min(caret, base.length));
+    }
+    updatePreviewStaleness();
+    updateReviewUI();
+    offerStartedBy();
+    return title;
+  };
+
+  const saveLocal = ({ announce = false, separate = false } = {}) => {
     window.clearTimeout(autoSaveTimer);
     autoSaveTimer = 0;
-    const snapshot = writerEditor ? writerSnapshot() : null;
+    let snapshot = writerEditor ? writerSnapshot() : null;
     const workflowSerialized = workflowJSON();
+    let separateTitle = "";
+    try {
+      const stored = readStoredCopy(currentDocumentId);
+      if (snapshot && (separate || changedInAnotherTab(currentDocumentId, stored))) {
+        const editedHere = snapshot.serialized !== writerSavedJSON
+          || currentTitle !== savedTitle || workflowSerialized !== savedWorkflowJSON;
+        if (!separate && !editedHere) {
+          savedContentGeneration = contentGeneration;
+          savedWorkflowGeneration = workflowGeneration;
+          updateSaveState();
+          scheduleOtherTabCheck();
+          return;
+        }
+        const sameCopy = stored.writer === snapshot.serialized
+          && stored.title === currentTitle && stored.workflow === workflowSerialized;
+        if (!copyIsEmpty(stored) && !sameCopy) {
+          separateTitle = continueAsSeparateDraft();
+          snapshot = writerSnapshot();
+        }
+      }
+    } catch {
+      // The save below reports unavailable storage.
+    }
     const contentGenerationAtSave = contentGeneration;
     const workflowGenerationAtSave = workflowGeneration;
+    let writing = false;
     try {
       if (!demoStorage) throw new Error("Demo storage is unavailable.");
+      writing = true;
       if (snapshot) {
         demoStorage.setItem(writerStorageKey(currentDocumentId), snapshot.serialized);
         writerSavedJSON = snapshot.serialized;
@@ -1695,6 +1783,11 @@ import {
       hasSavedTitle = true;
       demoStorage.setItem(workflowStorageKey(currentDocumentId), workflowSerialized);
       savedWorkflowJSON = workflowSerialized;
+      rememberStoredCopy(currentDocumentId);
+      // Record what this tab wrote, in case another tab has already replaced it.
+      if (snapshot) Object.assign(seenCopies.get(currentDocumentId), {
+        writer: snapshot.serialized, title: currentTitle, workflow: workflowSerialized,
+      });
       const savedAt = new Date().toISOString();
       savedTimes.set(currentDocumentId, savedAt);
       let droppedOnSave = [];
@@ -1732,8 +1825,13 @@ import {
           patternReceipts: !health || health.status === "unavailable" ? [] : healthPackageMemo?.value?.local_change_receipt?.pattern_instances || [],
         }));
       } catch { removeDraftSummary(draftSummaryStorage); }
-      if (announce) showToast(`Saved in this browser${draftLimitNotice(droppedOnSave)}`);
+      if (separateTitle) {
+        if (articlesDialog.open) refreshCustomDraftsUI();
+        showToast(`Another tab changed this draft. Your version is now "${separateTitle}" in My drafts.${draftLimitNotice(droppedOnSave)}`);
+      } else if (announce) showToast(`Saved in this browser${draftLimitNotice(droppedOnSave)}`);
     } catch {
+      // A save that stopped partway is this tab's own change.
+      if (writing) rememberStoredCopy(currentDocumentId);
       saveState.textContent = "Unsaved · save unavailable";
       saveState.dataset.mobileLabel = "Save error";
       saveState.dataset.state = "error";
@@ -1743,9 +1841,124 @@ import {
     updateIssues();
   };
 
+  let otherTabTimer = 0;
+  let otherTabMissedSave = false;
+  const scheduleOtherTabCheck = () => {
+    window.clearTimeout(otherTabTimer);
+    // One save writes several keys. Wait for all of them.
+    otherTabTimer = window.setTimeout(() => { void showOtherTabCopy(); }, 60);
+  };
+  // Show what another tab saved, unless this tab has edits. Saving handles those.
+  const showOtherTabCopy = async () => {
+    window.clearTimeout(otherTabTimer);
+    const documentId = currentDocumentId;
+    let stored;
+    try {
+      stored = readStoredCopy(documentId);
+    } catch {
+      return;
+    }
+    const missedSave = otherTabMissedSave;
+    otherTabMissedSave = false;
+    if (!writerEditor || !changedInAnotherTab(documentId, stored)) return;
+    if (missedSave && !copyIsEmpty(stored)) {
+      saveLocal({ separate: true });
+      return;
+    }
+    if (autoSaveTimer || !["saved", "clean"].includes(saveState.dataset.state)) return;
+    if (copyIsEmpty(stored)) {
+      rememberStoredCopy(documentId);
+      savedTimes.delete(documentId);
+      hasSavedDraft = false;
+      writerHasSavedDraft = false;
+      hasSavedTitle = false;
+      updateSaveState();
+      captureDocumentState();
+      showToast("Another tab deleted or reset this draft. The text here is not saved until you edit it.");
+      return;
+    }
+    // Reloading the editor would drop a half-written comment or section field.
+    if (!drawer.hidden || !linkEditor.hidden || titleRenameActive || modalOpen()) return;
+    const seen = seenCopies.get(documentId);
+    const generation = contentGeneration;
+    const changes = workflowGeneration;
+    const surface = currentSurface;
+    const scroll = window.scrollY;
+    savedTimes.delete(documentId);
+    let editedMeanwhile = false;
+    await switchDocument(documentId, {
+      hydrateWriter: true,
+      forceFreshState: true,
+      closeArticles: false,
+      cancelled: () => {
+        editedMeanwhile = currentDocumentId !== documentId
+          || contentGeneration !== generation || workflowGeneration !== changes;
+        if (editedMeanwhile) {
+          seenCopies.set(documentId, seen);
+          documentStates.delete(documentId);
+        }
+        return editedMeanwhile;
+      },
+    });
+    if (editedMeanwhile) return;
+    if (surface === "preview") {
+      refreshPreview();
+      showSurface("preview");
+    }
+    window.scrollTo(0, scroll);
+    showToast("Another tab saved this draft. Showing the latest copy.");
+  };
+  // A draft kept in memory can be older than the copy another tab saved.
+  const dropOutdatedState = (documentId) => {
+    const state = documentStates.get(documentId);
+    if (!state || documentId === currentDocumentId) return;
+    const unedited = [state.savedContentGeneration, state.initialContentGeneration].includes(state.contentGeneration)
+      && [state.savedWorkflowGeneration, state.initialWorkflowGeneration].includes(state.workflowGeneration);
+    try {
+      const stored = readStoredCopy(documentId);
+      if (unedited && !copyIsEmpty(stored) && changedInAnotherTab(documentId, stored)) {
+        documentStates.delete(documentId);
+        savedTimes.delete(documentId);
+      }
+    } catch {
+      // Keep the copy in memory when storage cannot be read.
+    }
+  };
+  window.addEventListener("storage", (event) => {
+    try {
+      const kind = Object.entries({
+        writer: writerStorageKey(currentDocumentId),
+        title: titleStorageKey(currentDocumentId),
+        workflow: workflowStorageKey(currentDocumentId),
+      }).find(([, key]) => key === event.key)?.[0];
+      const seen = seenCopies.get(currentDocumentId);
+      if (kind && seen && readStoredCopy(currentDocumentId)[kind] !== seen[kind]) {
+        // Two tabs can save at the same moment. The other tab then replaced a copy it never saw.
+        const expected = otherTabValues.has(event.key) ? otherTabValues.get(event.key) : seen[kind];
+        if (event.newValue !== null && event.oldValue !== expected) otherTabMissedSave = true;
+        otherTabValues.set(event.key, event.newValue);
+      }
+    } catch {
+      return;
+    }
+    scheduleOtherTabCheck();
+  });
+  window.addEventListener("focus", scheduleOtherTabCheck);
+  window.addEventListener("pageshow", scheduleOtherTabCheck);
+
   const resetLocal = () => {
     if (!window.confirm("Discard edits and the checkpoint for this draft?")) return;
     const resetFromArticlesDialog = articlesDialog.open;
+    try {
+      const stored = readStoredCopy(currentDocumentId);
+      if (!copyIsEmpty(stored) && changedInAnotherTab(currentDocumentId, stored)) {
+        showToast("Another tab saved this draft, so it was not reset. Check the latest copy first.");
+        scheduleOtherTabCheck();
+        return;
+      }
+    } catch {
+      // The reset still restores the in-memory fixture.
+    }
     removeDraftSummary(draftSummaryStorage);
     savedTimes.delete(currentDocumentId);
     window.clearTimeout(autoSaveTimer);
@@ -1756,7 +1969,7 @@ import {
       demoStorage?.removeItem(writerStorageKey(currentDocumentId));
       demoStorage?.removeItem(titleStorageKey(currentDocumentId));
       demoStorage?.removeItem(revisionCheckpointStorageKey(currentDocumentId));
-
+      rememberStoredCopy(currentDocumentId);
     } catch {
       // The reset still restores the in-memory fixture.
     }
@@ -2721,6 +2934,7 @@ import {
         document: persistableWriterDocumentJSON(writerDocumentJSON()),
       };
     }
+    dropOutdatedState(sourceId);
     const cached = documentStates.get(sourceId);
     if (cached?.writerContent) {
       return {
@@ -4548,6 +4762,10 @@ import {
   const createDocumentState = (documentId) => {
     const config = articleConfigs[documentId];
     const baseWorkflow = defaultWorkflow(documentId);
+    // The canvas and workflow are borrowed below. The open draft can still be edited
+    // and saved while the next one loads its images, so both are put back.
+    const liveWorkflow = workflow;
+    const liveCanvas = [...canvas.childNodes];
     canvas.innerHTML = config.baseHTML;
     workflow = baseWorkflow;
     normalizeListItems();
@@ -4562,6 +4780,7 @@ import {
     let storedWriter = null;
     let storedTitle = null;
     try {
+      rememberStoredCopy(documentId);
       stored = demoStorage?.getItem(storageKey(documentId)) || null;
       storedWorkflow = demoStorage?.getItem(workflowStorageKey(documentId)) || null;
       const writerValue = demoStorage?.getItem(writerStorageKey(documentId));
@@ -4619,6 +4838,8 @@ import {
       lastPreviewStats: "",
       lastPreviewTitle: "",
     };
+    workflow = liveWorkflow;
+    canvas.replaceChildren(...liveCanvas);
     documentStates.set(documentId, state);
     syncDraftCardStatus(documentId, state.saveLabel);
     return state;
@@ -4859,7 +5080,7 @@ import {
   });
   startedByForm?.querySelector("[data-started-by-skip]")?.addEventListener("click", () => writeStartedBy(""));
 
-  const switchDocument = (documentId, { hydrateWriter = true, forceFreshState = false, closeArticles = true } = {}) => {
+  const switchDocument = (documentId, { hydrateWriter = true, forceFreshState = false, closeArticles = true, cancelled = null } = {}) => {
     if (!articleConfigs[documentId]) return;
     if (documentId === "lay-out-the-details") storeArticleProfile(documentId, { profile: REFERENCE_PROFILE });
     flushAutoSave();
@@ -4868,6 +5089,7 @@ import {
     if (forceFreshState) {
       documentStates.delete(documentId);
     }
+    dropOutdatedState(documentId);
     titleRenameActive = false;
     titleRenameStart = "";
     const state = documentStates.get(documentId) || createDocumentState(documentId);
@@ -4914,6 +5136,7 @@ import {
     };
     if (hydrateWriter && state.writerHasSavedDraft && state.writerContent) {
       return hydrateLocalWriterDocument(state.writerContent).then((hydrated) => {
+        if (cancelled?.()) return;
         state.writerContent = hydrated;
         restoreDocument();
       });
@@ -5705,6 +5928,7 @@ import {
     JSON.parse(writerInitialJSON),
     articleConfigs[currentDocumentId].title,
   );
+  rememberStoredCopy(currentDocumentId);
   loadSavedDraft();
   normalizeListItems();
   hydrateAssets();

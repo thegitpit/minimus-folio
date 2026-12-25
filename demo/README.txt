@@ -33,14 +33,15 @@ Lay out the details is a reference article. Article Health asks for a heading
 with facts under it, and the task-article checks stay quiet. A How-to in
 Preview shows the steps that were typed.
 
-Your drafts belong to this browser profile, address, and port. Copy important
-text before clearing browser data or using "Reset current draft". An HTML
-review report cannot restore a draft. It does show comments and decision notes.
-Review JSON and Markdown can be imported again from Choose an article.
-Importing review JSON restores those notes on the draft the file belongs to.
-Markdown does not include them. Review downloads are for reading and sharing.
-Storyblok export writes Richtext v2 or Blok JSON. The Blok mapping stays in
-this browser.
+Your drafts belong to this browser profile, address, and port. If the same
+draft is edited in two tabs, both versions are kept, and the later one becomes
+a separate draft in My drafts. Copy important text before clearing browser data
+or using "Reset current draft". An HTML review report cannot restore a draft.
+It does show comments and decision notes. Review JSON and Markdown can be
+imported again from Choose an article. Importing review JSON restores those
+notes on the draft the file belongs to. Markdown does not include them. Review
+downloads are for reading and sharing. Storyblok export writes Richtext v2 or
+Blok JSON. The Blok mapping stays in this browser.
 
 Open center folder reads a shared catalog, review files, and images. Review
 lists each publishable article whose approval is missing or stale. The row

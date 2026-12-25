@@ -2875,6 +2875,197 @@ test("Browser center folder: tabs serialize writeback and read-only mode downloa
   });
 });
 
+test("Browser drafts: two tabs on one draft never drop saved text", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const editor = (page) => page.locator("[data-writer-editor] .ProseMirror");
+  const title = (page) => page.locator("[data-writer-title]");
+  const toast = (page) => page.locator("[data-toast]");
+  const saved = (page) => expect(page.locator("[data-save-state]").first()).toHaveAttribute("data-state", "saved");
+  const draftId = (page) => new URL(page.url()).searchParams.get("draft");
+  // Every saved draft body in this browser, by draft id.
+  const bodies = (page) => page.evaluate(() => Object.fromEntries(Object.keys(localStorage)
+    .filter((key) => /\.draft-[a-z0-9-]+\.tiptap-v1$/u.test(key))
+    .map((key) => [key.split(".").at(-2), localStorage.getItem(key)])));
+  const errors = [];
+  const openPair = async () => {
+    const context = await browser.newContext();
+    await context.addInitScript(() => {
+      // Added before Writer's listeners, so a test can act like a tab the browser has frozen.
+      for (const type of ["storage", "focus", "pageshow"]) {
+        window.addEventListener(type, (event) => { if (window.frozen) event.stopImmediatePropagation(); });
+      }
+    });
+    context.on("page", (page) => page.on("pageerror", (error) => errors.push(String(error))));
+    const first = await context.newPage();
+    await first.goto(origin);
+    await first.locator('[data-action="articles"]:visible').click();
+    await first.locator('[data-action="new-custom-draft"]:visible').click();
+    await title(first).fill("Shared draft");
+    await editor(first).fill("Baseline");
+    await saved(first);
+    const second = await context.newPage();
+    await second.goto(first.url());
+    await expect(editor(second)).toHaveText("Baseline");
+    return { context, first, second, id: draftId(first) };
+  };
+  await t.test("an unedited tab shows the other tab's save", async () => {
+    const { context, first, second, id } = await openPair();
+    await editor(first).fill("From the first tab");
+    await expect(editor(second)).toHaveText("From the first tab");
+    await expect(toast(second)).toContainText("Showing the latest copy");
+    await editor(second).fill("Then the second tab");
+    await expect(editor(first)).toHaveText("Then the second tab");
+    await title(first).fill("Renamed");
+    await expect(title(second)).toHaveText("Renamed");
+    await saved(first);
+    assert.deepEqual(Object.keys(await bodies(first)), [id]);
+    await context.close();
+  });
+
+  await t.test("edits in both tabs are both kept", async () => {
+    const { context, first, second, id } = await openPair();
+    await second.evaluate(() => { window.frozen = true; });
+    await editor(first).fill("TAB-A-ONLY-PHRASE");
+    await saved(first);
+    await expect(editor(second)).toHaveText("Baseline");
+    await editor(second).fill("TAB-B-ONLY-PHRASE");
+    await expect(toast(second)).toContainText("Another tab changed this draft.");
+    await expect(title(second)).toHaveText("Shared draft (edited in another tab)");
+    await saved(second);
+    const copyId = draftId(second);
+    assert.notEqual(copyId, id);
+    const stored = await bodies(first);
+    assert.match(stored[id], /TAB-A-ONLY-PHRASE/u);
+    assert.match(stored[copyId], /TAB-B-ONLY-PHRASE/u);
+    // Typing carries on in the same editor, and later saves stay in the copy.
+    await editor(second).press("End");
+    await editor(second).pressSequentially(" and more");
+    await saved(second);
+    await first.reload();
+    await expect(editor(first)).toHaveText("TAB-A-ONLY-PHRASE");
+    await second.reload();
+    await expect(editor(second)).toHaveText("TAB-B-ONLY-PHRASE and more");
+    await second.locator('[data-action="articles"]:visible').click();
+    await expect(second.locator("[data-custom-draft-card]")).toHaveCount(2);
+    await context.close();
+  });
+
+  await t.test("an edit still waiting to save when the tab closes is kept", async () => {
+    const { context, first, second, id } = await openPair();
+    // One task, so neither tab can react between the other tab's save and leaving the page.
+    await second.evaluate(({ key }) => {
+      const other = JSON.parse(localStorage.getItem(key));
+      other.content[0].content = [{ type: "text", text: "Saved elsewhere" }];
+      document.querySelector("[data-writer-editor]").minimusFolioWriter.insertContent("Not saved yet ");
+      localStorage.setItem(key, JSON.stringify(other));
+      window.dispatchEvent(new Event("pagehide"));
+    }, { key: `folio.demo.guides.${id}.tiptap-v1` });
+    const stored = await bodies(first);
+    assert.match(stored[id], /Saved elsewhere/u);
+    assert.ok(Object.entries(stored).some(([key, body]) => key !== id && body.includes("Not saved yet")));
+    await context.close();
+  });
+
+  await t.test("saves at the same moment are both kept", async () => {
+    const { context, first, second, id } = await openPair();
+    const key = `folio.demo.guides.${id}.tiptap-v1`;
+    const before = (await bodies(first))[id];
+    await editor(second).fill("Saved first");
+    await saved(second);
+    // The other tab replaced the draft without having seen "Saved first".
+    await second.evaluate(({ key, before }) => {
+      const other = JSON.parse(before);
+      other.content[0].content = [{ type: "text", text: "Saved second" }];
+      const newValue = JSON.stringify(other);
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent("storage", { key, oldValue: before, newValue, storageArea: localStorage }));
+    }, { key, before });
+    await expect(title(second)).toHaveText("Shared draft (edited in another tab)");
+    const stored = await bodies(second);
+    assert.match(stored[id], /Saved second/u);
+    assert.match(stored[draftId(second)], /Saved first/u);
+    await context.close();
+  });
+
+  await t.test("notes saved at the same moment are both kept", async () => {
+    const { context, second, id } = await openPair();
+    const key = `folio.demo.guides.${id}.workflow`;
+    const before = await second.evaluate((key) => localStorage.getItem(key), key);
+    await second.locator("[data-started-by-name]").fill("Ada");
+    await second.locator("[data-started-by-save]").click();
+    await saved(second);
+    // Only the notes differ, so the article body sends no storage event.
+    await second.evaluate(({ key, before }) => {
+      const newValue = JSON.stringify({ ...JSON.parse(before), activity: [{ id: "activity-1", kind: "decision", title: "Started by", body: "Grace", createdAt: new Date().toISOString() }] });
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent("storage", { key, oldValue: before, newValue, storageArea: localStorage }));
+    }, { key, before });
+    await expect(title(second)).toHaveText("Shared draft (edited in another tab)");
+    await saved(second);
+    const notes = await second.evaluate((ids) => ids.map((id) => localStorage.getItem(`folio.demo.guides.${id}.workflow`)), [id, draftId(second)]);
+    assert.match(notes[0], /Grace/u);
+    assert.match(notes[1], /Ada/u);
+    await context.close();
+  });
+
+  await t.test("typing while the other tab's images load keeps the notes", async () => {
+    const { context, first, second, id } = await openPair();
+    await second.locator("[data-started-by-name]").fill("Ada");
+    await second.locator("[data-started-by-save]").click();
+    await saved(second);
+    // Hold the image store open so the refresh is still waiting when the edit happens.
+    await second.evaluate(() => {
+      IDBFactory.prototype.open = () => { window.heldImageRequest = {}; return window.heldImageRequest; };
+    });
+    await first.evaluate((key) => {
+      const other = JSON.parse(localStorage.getItem(key));
+      other.content.push({ type: "assetBlock", attrs: { localStaged: true, contentHash: "a".repeat(64) } });
+      localStorage.setItem(key, JSON.stringify(other));
+    }, `folio.demo.guides.${id}.tiptap-v1`);
+    await second.waitForFunction(() => window.heldImageRequest?.onerror);
+    await editor(second).fill("Typed while images load");
+    await second.evaluate(() => window.heldImageRequest.onerror(new Event("error")));
+    await expect(title(second)).toHaveText("Shared draft (edited in another tab)");
+    await saved(second);
+    await expect(editor(second)).toHaveText("Typed while images load");
+    const notes = await second.evaluate((id) => localStorage.getItem(`folio.demo.guides.${id}.workflow`), draftId(second));
+    assert.match(notes, /Ada/u);
+    await context.close();
+  });
+
+  await t.test("an open comment is not interrupted, and a reset elsewhere is reported", async () => {
+    const { context, first, second } = await openPair();
+    await second.locator('[data-surface="review"]:visible').click();
+    await second.locator('[data-action="activity"]:visible').click();
+    await expect(second.locator("[data-drawer]")).toBeVisible();
+    await editor(first).fill("Changed while the drawer is open");
+    await saved(first);
+    await second.waitForTimeout(300);
+    await expect(editor(second)).toHaveText("Baseline");
+    await second.locator('[data-action="close-drawer"]:visible').click();
+    await second.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(editor(second)).toHaveText("Changed while the drawer is open");
+    first.on("dialog", (dialog) => dialog.accept());
+    await first.locator('[data-action="articles"]:visible').click();
+    await first.getByRole("button", { name: /^Delete/u }).first().click();
+    await expect(toast(second)).toContainText("Another tab deleted or reset this draft.");
+    await expect(editor(second)).toHaveText("Changed while the drawer is open");
+    await editor(second).fill("Kept after the delete");
+    await saved(second);
+    await second.reload();
+    await expect(editor(second)).toHaveText("Kept after the delete");
+    await context.close();
+  });
+  assert.deepEqual(errors, []);
+});
+
 test("Center folder: open hydrates a sidecar when the image store is empty", async () => {
   const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
   const document = {

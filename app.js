@@ -294,7 +294,11 @@ import {
   const articleSettings = document.querySelector("[data-article-settings]");
   const articleSettingsButton = document.querySelector('[data-action="derived-details"]');
   const changelogUpdates = [{
-    version: FOLIO_PROTOTYPE_VERSION, title: "Review and publish help center updates",
+    version: FOLIO_PROTOTYPE_VERSION, title: "Publish from GitHub, and keep every version",
+    summary: "Publish a help center from a GitHub repository and approve changes there. An article that needs a person holds back only its own page. When two tabs edit the same draft, both versions are kept.",
+    label: "Release",
+  }, {
+    version: "1.1.0", title: "Review and publish help center updates",
     summary: "Review the proposed changes, approve a specific revision, and verify the staged site before publishing. Roll back to the previous build when needed. Try the bundled Folio Help Center and search its guides by keyword or question.",
     label: "Release",
   }];

@@ -7,6 +7,7 @@ import { hostname, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import vm from "node:vm";
@@ -6367,16 +6368,20 @@ const withHelpCenterRepository = async (run) => {
     };
     const act = async ({ folder = checkout(), command, ...inputs } = {}) => {
       const [summary, output] = [`${folder}-summary.md`, `${folder}-output.txt`];
-      const result = spawnSync(process.execPath, [join(folio, "scripts/folio-action.mjs"), ...(command ? [command] : [])], {
+      // Not spawnSync, because a test can answer the action's requests to GitHub from this process.
+      const child = spawn(process.execPath, [join(folio, "scripts/folio-action.mjs"), ...(command ? [command] : [])], {
         cwd: folder,
-        encoding: "utf8",
         env: {
           ...process.env, FOLIO_BASE: "/help", FOLIO_CONFIG: "folio-local.json", FOLIO_APPROVE: "", FOLIO_ALLOW_REMOVALS: "", FOLIO_SITE_BRANCH: "folio-site",
           GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "acme/help", GITHUB_SERVER_URL: "https://github.com",
           GITHUB_WORKFLOW_REF: "acme/help/.github/workflows/help-center.yml@refs/heads/main", GITHUB_ACTOR: "sam", GITHUB_ACTOR_ID: "42",
+          GITHUB_RUN_ID: String(count), FOLIO_PAGES: "", FOLIO_OPEN_ISSUE: "", FOLIO_TOKEN: "",
           ...inputs,
         },
       });
+      const result = { stdout: "", stderr: "" };
+      for (const stream of ["stdout", "stderr"]) child[stream].on("data", (chunk) => { result[stream] += chunk; });
+      result.status = await new Promise((done) => child.once("close", done));
       const outputs = Object.fromEntries((await readFile(output, "utf8")).trim().split("\n").map((line) => line.split("=")));
       return { ...result, summary: command ? "" : await readFile(summary, "utf8"), outputs, folder };
     };
@@ -6415,7 +6420,7 @@ test("Init writes a help center that GitHub Actions can publish and keeps files 
     // The README shows the same workflow for people who start without a copy of Folio.
     assert.ok((await readFile("README.md", "utf8")).includes(helpCenterWorkflow({ ref: "main" })));
     const action = await readFile("action.yml", "utf8");
-    for (const input of ["config", "base", "approve", "allow-removals", "site-branch"]) {
+    for (const input of ["config", "base", "approve", "allow-removals", "site-branch", "pages", "open-issue", "token"]) {
       assert.ok(action.includes(`\${{ inputs.${input} }}`), input);
     }
     // Inputs reach the script as environment variables. A value placed in a command could run as one.
@@ -6552,6 +6557,147 @@ test("The GitHub Action leaves the last site up when it cannot finish", async ()
     assert.equal(refused.status, 1);
     assert.match(refused.summary, /could not save drafts and approvals to main\. Allow GitHub Actions to push to it/);
   });
+});
+
+// The parts of GitHub that the action talks to, with one repository's Pages settings and issues.
+const withGitHub = async (run) => {
+  const github = { pages: { status: 404 }, issues: [], comments: [], writes: [], refuse: 0, failures: 0 };
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : null;
+    const url = new URL(request.url, "http://127.0.0.1");
+    const reply = (status, value = {}) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    const path = url.pathname.replace("/repos/acme/help", "");
+    assert.equal(request.headers.authorization, "Bearer test-token");
+    if (github.failures) { github.failures -= 1; return reply(502); }
+    if (path === "/pages") return reply(github.pages.status, github.pages.site);
+    if (github.refuse) return reply(github.refuse);
+    if (request.method !== "GET") github.writes.push(`${request.method} ${path}`);
+    const number = Number(path.split("/")[2]);
+    if (request.method === "GET" && path === "/issues") {
+      assert.equal(url.searchParams.get("labels"), "help center");
+      return reply(200, github.issues.filter(({ labels }) => labels.includes("help center")).toReversed());
+    }
+    if (request.method === "POST" && path === "/issues") {
+      github.issues.push({ number: github.issues.length + 1, state: "open", ...body });
+      return reply(201, github.issues.at(-1));
+    }
+    if (request.method === "PATCH") return reply(200, Object.assign(github.issues[number - 1], body));
+    github.comments.push(body.body);
+    return reply(201);
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  try {
+    await run(github, { GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, FOLIO_TOKEN: "test-token" });
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+};
+
+test("The GitHub Action keeps one issue open while a person is needed", async () => {
+  await withHelpCenterRepository(async ({ mine, init, push, act, line, git }) => withGitHub(async (github, api) => {
+    const run = (inputs) => act({ ...api, FOLIO_OPEN_ISSUE: "true", ...inputs });
+    const article = (name, text) => writeFile(join(mine, `inbox/${name}.md`), text);
+    init();
+    await article("getting-started", "# Hello @someone ```\n\nChoose Start.\n");
+    push("Start");
+    const first = await run();
+    assert.equal(first.status, 0, first.stdout);
+    assert.equal(github.issues.length, 1);
+    const [issue] = github.issues;
+    assert.equal(issue.title, "Help center: 1 article waiting for approval");
+    assert.deepEqual(issue.labels, ["help center"]);
+    assert.match(issue.body, /^1 article is waiting for approval\./);
+    assert.match(issue.body, /\(https:\/\/github\.com\/acme\/help\/actions\/runs\/1\)/);
+    // A title stays inside its block, so it cannot notify someone or add its own text.
+    assert.match(issue.body, /\n````text\nHello @someone ```\n````\n/);
+    // People approve from the summary, where they can read the change.
+    assert.equal(issue.body.includes(line(first, "inbox-getting-started")), false);
+
+    // The same article does not send another message, even after a new edit.
+    git("pull", "--quiet", "--rebase", "origin", "main");
+    await article("getting-started", "# Hello\n\nChoose Begin.\n");
+    push("Edit");
+    await run();
+    assert.deepEqual([github.issues.length, github.comments.length], [1, 0]);
+    assert.match(issue.body, /actions\/runs\/2\)/);
+
+    // A second article does, and only that one is named.
+    git("pull", "--quiet", "--rebase", "origin", "main");
+    await article("export", "# Export a file\n\nChoose Export.\n");
+    push("Add");
+    const both = await run();
+    assert.equal(issue.title, "Help center: 2 articles waiting for approval");
+    assert.equal(github.comments.length, 1);
+    assert.match(github.comments[0], /^New: 1 article is waiting for approval\.\n\n```text\nExport a file\n```/);
+
+    await run({ FOLIO_APPROVE: `${line(both, "inbox-export")} ${line(both, "inbox-getting-started")}` });
+    assert.deepEqual([issue.state, issue.state_reason], ["closed", "completed"]);
+    const writes = github.writes.length;
+    await run();
+    assert.equal(github.writes.length, writes);
+
+    // The next edit opens a new issue. If a person closes it, the same edit stays quiet and a later one does not.
+    const edit = async (text) => {
+      git("pull", "--quiet", "--rebase", "origin", "main");
+      await article("export", `# Export a file\n\n${text}\n`);
+      push(text);
+      return run();
+    };
+    await edit("Choose Export again.");
+    assert.equal(github.issues.length, 2);
+    Object.assign(github.issues[1], { state: "closed", state_reason: "not_planned" });
+    await run();
+    assert.equal(github.issues.length, 2);
+    await edit("Choose Export once more.");
+    assert.equal(github.issues.length, 3);
+
+    // A problem that is not an approval is listed too.
+    git("pull", "--quiet", "--rebase", "origin", "main");
+    await article("picture", "# A picture\n\n![Missing](missing.png)\n");
+    push("Add a missing picture");
+    await run();
+    assert.match(github.comments.at(-1), /^New: 1 problem needs a person\.\n\n```text\npicture\.md: /);
+
+    // The site matters more than the message about it.
+    github.refuse = 403;
+    const refused = await run();
+    assert.equal(refused.status, 0, refused.stdout);
+    assert.match(refused.stdout, /^::notice title=Help center::Folio could not open an issue.*issues: write permission/mu);
+  }));
+});
+
+test("The GitHub Action reads the address from the Pages settings and says when Pages is off", async () => {
+  await withHelpCenterRepository(async ({ init, push, act, line, site, remote }) => withGitHub(async (github, api) => {
+    init();
+    push("Start");
+    const run = (inputs) => act({ ...api, FOLIO_PAGES: "true", FOLIO_BASE: "", ...inputs });
+    const start = remote("rev-parse", "main");
+    const off = await run();
+    assert.equal(off.status, 1);
+    assert.match(off.summary, /GitHub Pages is off for this repository\. In Settings, open Pages, set Source to GitHub Actions/);
+    assert.match(off.summary, /\[Open the Pages settings\]\(https:\/\/github\.com\/acme\/help\/settings\/pages\)/);
+    assert.match(off.stdout, /^::error title=Help center::.*GitHub Pages is off/mu);
+    github.pages = { status: 200, site: { build_type: "legacy", html_url: "https://acme.github.io/help/" } };
+    assert.match((await run()).summary, /set to deploy from a branch/);
+    github.pages = { status: 403 };
+    assert.match((await run()).summary, /pages: write permission/);
+    // Nothing is saved until the setting is right.
+    assert.equal(remote("rev-parse", "main"), start);
+
+    // A short outage is tried again.
+    github.pages = { status: 200, site: { build_type: "workflow", html_url: "https://acme.github.io/help/" } };
+    github.failures = 1;
+    const first = await run();
+    assert.equal(first.status, 0, first.stdout);
+    await run({ FOLIO_APPROVE: line(first, "inbox-getting-started") });
+    assert.match(site("index.html"), /href="\/help\/guides\/getting-started"/);
+    // A custom domain serves the site from the top.
+    github.pages.site.html_url = "https://help.example.com/";
+    await run();
+    assert.match(site("index.html"), /href="\/guides\/getting-started"/);
+  }));
 });
 
 test("Local workflow imports Markdown and images, publishes approved revisions, and protects edited articles", async () => {

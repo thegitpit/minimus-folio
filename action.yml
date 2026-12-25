@@ -17,6 +17,15 @@ inputs:
   allow-removals:
     description: Set to true to publish even when most of the articles would be removed.
     default: "false"
+  pages:
+    description: Set to true to read the address from the repository's GitHub Pages settings, and to say what to change when Pages is off.
+    default: "false"
+  open-issue:
+    description: Keeps an issue open while articles are waiting or a problem needs a person. Needs the issues write permission. Set to false to turn it off.
+    default: "true"
+  token:
+    description: The token used for the Pages settings and the issue.
+    default: ${{ github.token }}
   site-branch:
     description: The branch that keeps the published site.
     default: folio-site
@@ -55,4 +64,7 @@ runs:
         FOLIO_APPROVE: ${{ inputs.approve }}
         FOLIO_ALLOW_REMOVALS: ${{ inputs.allow-removals }}
         FOLIO_SITE_BRANCH: ${{ inputs.site-branch }}
+        FOLIO_PAGES: ${{ inputs.pages }}
+        FOLIO_OPEN_ISSUE: ${{ inputs.open-issue }}
+        FOLIO_TOKEN: ${{ inputs.token }}
       run: node "$GITHUB_ACTION_PATH/scripts/folio-action.mjs"

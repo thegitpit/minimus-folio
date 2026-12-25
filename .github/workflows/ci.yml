@@ -72,6 +72,7 @@ jobs:
         with:
           config: ${{ runner.temp }}/help/folio-local.json
           base: /help
+          open-issue: false
 
       - name: Check the result
         env:

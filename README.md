@@ -162,7 +162,7 @@ The whole site still stops, and `blockers` says why, when Folio has no approved 
 
 Keep the articles in a GitHub repository and let GitHub Actions publish them. No computer has to stay on, and no one needs a terminal. This uses your GitHub account and GitHub's servers. The editor and the local workflow still need neither.
 
-1. In the repository, open **Settings → Pages** and set **Source** to **GitHub Actions**.
+1. In the repository, open **Settings → Pages** and set **Source** to **GitHub Actions**. On a free plan, Pages needs a public repository.
 2. Add the workflow file below as `.github/workflows/help-center.yml`. Change `main` under `branches` if your default branch has another name.
 3. Add Markdown files to an `inbox` folder and push. The first run creates `folio-local.json` and the center when they are missing.
 4. Open the run in **Actions**. Its summary shows every article waiting for approval, with an approval line under each one.
@@ -194,8 +194,10 @@ concurrency:
   group: help-center
   queue: max
 
+# contents saves drafts, approvals, and the site. issues says when something is waiting. The others deploy to Pages.
 permissions:
   contents: write
+  issues: write
   pages: write
   id-token: write
 
@@ -211,13 +213,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.ref_name }}
-      - id: pages
-        uses: actions/configure-pages@v6
       - id: folio
         uses: thegitpit/minimus-folio@main
         with:
           config: "folio-local.json"
-          base: ${{ steps.pages.outputs.base_path }}
+          pages: true
           approve: ${{ inputs.approve }}
           allow-removals: ${{ inputs.allow-removals }}
       - uses: actions/upload-pages-artifact@v5
@@ -236,12 +236,13 @@ Each run does the same work as [`run`](#run-the-workflow-locally), with the same
 - Drafts and approvals are saved to your default branch, so anyone who can read the repository can read them. The commit for an approval names the person who ran the workflow. If the branch is protected, allow GitHub Actions to push to it.
 - The published site is kept on a `folio-site` branch. Folio compares each run with it, and its history has every site you published.
 - Anyone who can run workflows in the repository can approve. An approval line names one revision. If the article changes after you read it, the line is refused.
-- When a run is blocked or fails, the last site stays up. GitHub can email the person who started the run. An article waiting for approval is not a failure and does not send an email.
+- While articles are waiting or a problem needs a person, Folio keeps one issue open in the repository. GitHub can email the people who watch it. Folio adds a comment only for something new, and closes the issue when nothing is waiting. If you close it yourself, it stays closed until something new is waiting. Set `open-issue: false` under `with` to turn this off.
+- When a run is blocked or fails, the last site stays up. GitHub can email the person who started the run.
 - When most of the articles would be removed, the run is blocked. Choose **Run workflow** and select the removal option if that is what you want.
-- Folio uses the address in your Pages settings. A `base` in the config replaces it.
+- `pages: true` uses the address in your Pages settings, and says what to change when Pages is off. A `base` in the config replaces the address.
 - Set `"verifySite": true` to check the site in Chromium before it is published. The run then downloads the browser and takes longer.
 
-To use another host, remove the `environment` block, the `configure-pages`, `upload-pages-artifact`, and `deploy-pages` steps, and the `base` line. Then deploy `${{ steps.folio.outputs.site }}` or the `folio-site` branch.
+To use another host, remove the `environment` block, the `upload-pages-artifact` and `deploy-pages` steps, and the `pages: true` line. Set `base` in the config if the site is not at the top of its address. Then deploy `${{ steps.folio.outputs.site }}` or the `folio-site` branch.
 
 ### Run the workflow locally
 
@@ -596,7 +597,7 @@ From a clean Git commit, run `corepack pnpm package:demo` to create the archive,
 - `center-library.js`, `center-folder.js` — Center article registry, folder open and save, and the publishable mark.
 - `scripts/publish-center.mjs` — Plans publication, approves article revisions, and installs or rolls back verified public builds.
 - `scripts/folio-local.mjs`, `scripts/inbox-files.mjs`, `scripts/watch-local.mjs`, `scripts/verify-staged-site.mjs` — Markdown intake, review queue, local watcher, and Chromium verification.
-- `action.yml`, `scripts/folio-action.mjs`, `scripts/init-center.mjs` — The GitHub Action that runs the workflow in a repository, and the `init` command that sets one up.
+- `action.yml`, `scripts/folio-action.mjs`, `scripts/action-summary.mjs`, `scripts/github-help-center.mjs`, `scripts/init-center.mjs` — The GitHub Action that runs the workflow in a repository, its run summary, its Pages address and issue, and the `init` command that sets one up.
 - `scripts/generate-release-notes.mjs`, `scripts/app-workflow.mjs`, `scripts/search-gaps.mjs`, `scripts/issue-export.mjs`, `scripts/desk-export.mjs`, `scripts/pattern-reference.mjs` — Generators for release-note drafts, the app workflow check, the search-gap check, a saved issue export, a Zendesk article file, and the section pattern reference.
 - `build.mjs`, `demo/`, `scripts/package-demo.mjs`, `verify.test.mjs`, `demo-path.test.mjs` — Offline bundling, local demo server, sample center, allowlist checks, archive packaging, and end-to-end Playwright verification. `build.mjs` bundles `app.js`, so imported modules ship with that file. `publish-center.mjs` is copied beside the demo and is not part of that bundle. Static files copied into `dist-demo/` still have to match `demo/package-allowlist.json`.
 

@@ -49,8 +49,10 @@ concurrency:
   group: help-center
   queue: max
 
+# contents saves drafts, approvals, and the site. issues says when something is waiting. The others deploy to Pages.
 permissions:
   contents: write
+  issues: write
   pages: write
   id-token: write
 
@@ -66,13 +68,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: \${{ github.ref_name }}
-      - id: pages
-        uses: actions/configure-pages@v6
       - id: folio
         uses: ${ACTION}@${ref}${note ? ` # ${note}` : ""}
         with:
           config: ${quoted(`${folder}${CONFIG_FILE}`)}
-          base: \${{ steps.pages.outputs.base_path }}
+          pages: true
           approve: \${{ inputs.approve }}
           allow-removals: \${{ inputs.allow-removals }}
       - uses: actions/upload-pages-artifact@v5

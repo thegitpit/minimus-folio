@@ -978,12 +978,13 @@ const lstatIfPresent = async (path) => {
 };
 
 const CENTER_LOCK = ".folio-local-lock";
+const LOCK_TOKEN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const heldLocks = new Set();
 
 const readLockOwner = async (path) => {
   try {
     const owner = JSON.parse(await readFile(path, "utf8"));
-    return typeof owner?.token === "string" && Number.isInteger(owner.pid) && owner.pid > 0 ? owner : null;
+    return LOCK_TOKEN.test(owner?.token) && Number.isInteger(owner.pid) && owner.pid > 0 ? owner : null;
   } catch (error) {
     // Earlier versions of Folio left an empty directory, which does not say who made it.
     if (error?.code === "ENOENT" || error?.code === "EISDIR" || error instanceof SyntaxError) return null;
@@ -1005,24 +1006,62 @@ const lockIsAbandoned = (owner) => {
   }
 };
 
-// Take the abandoned file away under a name of its own, so two processes cannot both remove a lock.
-const clearAbandonedLock = async (lock, owner) => {
-  const aside = `${lock}-${randomUUID()}`;
+// Links a file that already names its owner, so a lock is never seen without one. Returns the token, or null when taken.
+const linkLock = async (lock) => {
+  const mine = { pid: process.pid, host: hostname(), started: new Date().toISOString(), token: randomUUID() };
+  const staged = `${lock}-${mine.token}`;
+  heldLocks.add(mine.token);
+  let linked = false;
   try {
-    await rename(lock, aside);
-  } catch (error) {
-    if (error?.code === "ENOENT") return;
-    throw error;
-  }
-  const moved = await readLockOwner(aside);
-  if (moved?.token !== owner.token) {
+    await writeFile(staged, `${JSON.stringify(mine)}\n`, { flag: "wx" });
     try {
-      await link(aside, lock);
+      await link(staged, lock);
+      linked = true;
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
+    } finally {
+      await unlink(staged);
     }
+  } finally {
+    if (!linked) heldLocks.delete(mine.token);
   }
-  await unlink(aside);
+  return linked ? mine.token : null;
+};
+
+const releaseLock = async (lock, token) => {
+  try {
+    if ((await readLockOwner(lock))?.token === token) await unlink(lock);
+  } finally {
+    heldLocks.delete(token);
+  }
+};
+
+// Only the process that holds this guard may remove an abandoned lock, and it looks again first. Without the guard, a
+// process that read the old owner could remove the lock a second process had just taken. A crash here can leave the
+// guard behind. It names its own owner, so it is cleared the same way.
+const clearAbandonedLock = async (lock, owner) => {
+  const guard = join(dirname(lock), `${CENTER_LOCK}-clearing-${owner.token}`);
+  const { token } = await takeLock(guard);
+  if (!token) return false;
+  try {
+    if ((await readLockOwner(lock))?.token !== owner.token) return false;
+    await unlink(lock);
+    return true;
+  } finally {
+    await releaseLock(guard, token);
+  }
+};
+
+const takeLock = async (lock) => {
+  const token = await linkLock(lock);
+  if (token) return { token };
+  const owner = await readLockOwner(lock);
+  if (!lockIsAbandoned(owner)) return { owner };
+  if (await clearAbandonedLock(lock, owner)) {
+    const reclaimed = await linkLock(lock);
+    if (reclaimed) return { token: reclaimed, cleared: owner };
+  }
+  return { owner: await readLockOwner(lock) };
 };
 
 const describeLockOwner = (owner) => {
@@ -1033,47 +1072,17 @@ const describeLockOwner = (owner) => {
 
 export const withLocalCenterLock = async (centerRoot, action, { onCleared } = {}) => {
   const lock = join(centerRoot, CENTER_LOCK);
-  const mine = { pid: process.pid, host: hostname(), started: new Date().toISOString(), token: randomUUID() };
-  const staged = `${lock}-${mine.token}`;
-  const take = async () => {
-    try {
-      await link(staged, lock);
-      return true;
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      return false;
-    }
-  };
-  heldLocks.add(mine.token);
+  const { token, owner, cleared } = await takeLock(lock);
+  if (!token) {
+    const busy = new Error(`Another local center operation holds ${lock}. ${describeLockOwner(owner)}`);
+    busy.code = "FOLIO_CENTER_BUSY";
+    throw busy;
+  }
   try {
-    // The link makes the lock appear with its owner already written.
-    await writeFile(staged, `${JSON.stringify(mine)}\n`, { flag: "wx" });
-    try {
-      if (!await take()) {
-        let owner = await readLockOwner(lock);
-        let taken = false;
-        if (lockIsAbandoned(owner)) {
-          await clearAbandonedLock(lock, owner);
-          taken = await take();
-          if (taken) onCleared?.(owner);
-          else owner = await readLockOwner(lock);
-        }
-        if (!taken) {
-          const busy = new Error(`Another local center operation holds ${lock}. ${describeLockOwner(owner)}`);
-          busy.code = "FOLIO_CENTER_BUSY";
-          throw busy;
-        }
-      }
-    } finally {
-      await unlink(staged);
-    }
-    try {
-      return await action();
-    } finally {
-      if ((await readLockOwner(lock))?.token === mine.token) await unlink(lock);
-    }
+    if (cleared) onCleared?.(cleared);
+    return await action();
   } finally {
-    heldLocks.delete(mine.token);
+    await releaseLock(lock, token);
   }
 };
 
@@ -1818,8 +1827,9 @@ export const publishCenter = async ({
       description,
       theme,
       logoFile,
-      // A related link names the page readers can open, so a held article keeps its public title and address.
-      addressable: addressable.map((item) => pages.get(item.id) || item),
+      // A related link names the page readers can open, so a held article keeps its public title and address. The
+      // pages come last, because an article whose review file is damaged is not addressable by its catalog row.
+      addressable: [...addressable.filter(({ id }) => !pages.has(id)), ...pages.values()],
     });
     const leftOut = [...held.values()].filter(({ page }) => page === "left out").map(({ path }) => ({ path, reason: "not publishable" }));
     const linkWarnings = [

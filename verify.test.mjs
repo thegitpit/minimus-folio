@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
 import { cp, mkdtemp, mkdir, readFile, readdir, rename, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
@@ -5909,12 +5909,22 @@ test("An article waiting for approval keeps its approved page while the others a
     ]);
 
     // A review file that cannot be read does not take its page down.
+    const resetReview = await readFile(join(center, "articles", "reset.json"), "utf8");
     await writeFile(join(center, "articles", "reset.json"), "{");
     const damaged = await publishCenter(policy);
     assert.deepEqual(damaged.blockers, []);
     assert.deepEqual(damaged.held.find(({ id }) => id === "reset"), {
       id: "reset", path: "/help/reset", reason: "review file is not readable", page: "kept",
     });
+    assert.equal(await readFile(join(out, "help/reset/index.html"), "utf8"), resetPage);
+
+    // Another article can still link to a page that Folio kept this way.
+    await writeFile(join(center, "articles", "reset.json"), resetReview);
+    await writeFile(join(center, "articles", "share.json"), "{");
+    const linked = await publishCenter(policy);
+    assert.deepEqual(linked.blockers, []);
+    assert.deepEqual(linked.linkWarnings, []);
+    assert.equal(linked.held.find(({ id }) => id === "share").page, "kept");
     assert.equal(await readFile(join(out, "help/reset/index.html"), "utf8"), resetPage);
   });
 });
@@ -6049,7 +6059,7 @@ test("Publish keeps a web host's files in the output and names a file it did not
 test("A center lock is cleared only when the process that made it is gone", async () => {
   await withCenterFixture(async (center) => {
     const lock = join(center, ".folio-local-lock");
-    const owner = { pid: process.pid, host: hostname(), started: new Date().toISOString(), token: "someone-else" };
+    const owner = { pid: process.pid, host: hostname(), started: new Date().toISOString(), token: randomUUID() };
     const gone = spawnSync(process.execPath, ["-e", ""]).pid;
     const attempt = async () => {
       const cleared = [];
@@ -6086,6 +6096,43 @@ test("A center lock is cleared only when the process that made it is gone", asyn
     // Two operations in one process take turns, and nothing is left behind.
     await withLocalCenterLock(center, async () => assert.match((await attempt())[0], /is using it/));
     assert.deepEqual((await readdir(center)).filter((name) => name.startsWith(".folio")), []);
+  });
+});
+
+test("Commands that find the same abandoned lock still take turns", async () => {
+  await withCenterFixture(async (center) => {
+    const lock = join(center, ".folio-local-lock");
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    const abandoned = () => ({ pid: gone, host: hostname(), started: new Date().toISOString(), token: randomUUID() });
+    const folioFiles = async () => (await readdir(center)).filter((name) => name.startsWith(".folio"));
+    for (let round = 0; round < 60; round += 1) {
+      await writeFile(lock, JSON.stringify(abandoned()));
+      let active = 0;
+      let mostActive = 0;
+      let ran = 0;
+      await Promise.all(Array.from({ length: 12 }, async (_, index) => {
+        await delay(index % 4);
+        await withLocalCenterLock(center, async () => {
+          active += 1;
+          ran += 1;
+          mostActive = Math.max(mostActive, active);
+          await delay(2);
+          active -= 1;
+        }).catch((error) => { if (error.code !== "FOLIO_CENTER_BUSY") throw error; });
+      }));
+      assert.equal(mostActive, 1, "Two commands held the center lock at once.");
+      assert.ok(ran > 0);
+      assert.deepEqual(await folioFiles(), []);
+    }
+
+    // A command that crashed while it was clearing a lock does not leave that lock stuck.
+    const first = abandoned();
+    const second = abandoned();
+    await writeFile(lock, JSON.stringify(first));
+    await writeFile(`${lock}-clearing-${first.token}`, JSON.stringify(second));
+    await writeFile(`${lock}-clearing-${second.token}`, JSON.stringify(abandoned()));
+    assert.equal(await withLocalCenterLock(center, async () => "ran"), "ran");
+    assert.deepEqual(await folioFiles(), []);
   });
 });
 
@@ -6181,11 +6228,11 @@ test("Local watcher tries an unfinished run again, and says when it is waiting",
     // A lock from a process that is gone is cleared with a message. Another lock is waited for with a message.
     const lock = join(center, ".folio-local-lock");
     const gone = spawnSync(process.execPath, ["-e", ""]).pid;
-    await writeFile(lock, JSON.stringify({ pid: gone, host: hostname(), started: new Date().toISOString(), token: "gone" }));
+    await writeFile(lock, JSON.stringify({ pid: gone, host: hostname(), started: new Date().toISOString(), token: randomUUID() }));
     await writeFile(join(inbox, "three.md"), "# Three\n");
     await until(() => watcher.seen.reports.length, 2);
     assert.deepEqual(watcher.seen.notices, [`Cleared a lock left by process ${gone}, which is no longer running.`]);
-    await writeFile(lock, JSON.stringify({ pid: process.ppid, host: hostname(), started: new Date().toISOString(), token: "busy" }));
+    await writeFile(lock, JSON.stringify({ pid: process.ppid, host: hostname(), started: new Date().toISOString(), token: randomUUID() }));
     await writeFile(join(inbox, "four.md"), "# Four\n");
     await until(() => watcher.seen.notices.length, 2);
     await delay(60);

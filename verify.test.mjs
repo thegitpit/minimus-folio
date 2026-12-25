@@ -2994,6 +2994,52 @@ test("Browser drafts: two tabs on one draft never drop saved text", async (t) =>
     await context.close();
   });
 
+  await t.test("notes saved at the same moment are both kept", async () => {
+    const { context, second, id } = await openPair();
+    const key = `folio.demo.guides.${id}.workflow`;
+    const before = await second.evaluate((key) => localStorage.getItem(key), key);
+    await second.locator("[data-started-by-name]").fill("Ada");
+    await second.locator("[data-started-by-save]").click();
+    await saved(second);
+    // Only the notes differ, so the article body sends no storage event.
+    await second.evaluate(({ key, before }) => {
+      const newValue = JSON.stringify({ ...JSON.parse(before), activity: [{ id: "activity-1", kind: "decision", title: "Started by", body: "Grace", createdAt: new Date().toISOString() }] });
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent("storage", { key, oldValue: before, newValue, storageArea: localStorage }));
+    }, { key, before });
+    await expect(title(second)).toHaveText("Shared draft (edited in another tab)");
+    await saved(second);
+    const notes = await second.evaluate((ids) => ids.map((id) => localStorage.getItem(`folio.demo.guides.${id}.workflow`)), [id, draftId(second)]);
+    assert.match(notes[0], /Grace/u);
+    assert.match(notes[1], /Ada/u);
+    await context.close();
+  });
+
+  await t.test("typing while the other tab's images load keeps the notes", async () => {
+    const { context, first, second, id } = await openPair();
+    await second.locator("[data-started-by-name]").fill("Ada");
+    await second.locator("[data-started-by-save]").click();
+    await saved(second);
+    // Hold the image store open so the refresh is still waiting when the edit happens.
+    await second.evaluate(() => {
+      IDBFactory.prototype.open = () => { window.heldImageRequest = {}; return window.heldImageRequest; };
+    });
+    await first.evaluate((key) => {
+      const other = JSON.parse(localStorage.getItem(key));
+      other.content.push({ type: "assetBlock", attrs: { localStaged: true, contentHash: "a".repeat(64) } });
+      localStorage.setItem(key, JSON.stringify(other));
+    }, `folio.demo.guides.${id}.tiptap-v1`);
+    await second.waitForFunction(() => window.heldImageRequest?.onerror);
+    await editor(second).fill("Typed while images load");
+    await second.evaluate(() => window.heldImageRequest.onerror(new Event("error")));
+    await expect(title(second)).toHaveText("Shared draft (edited in another tab)");
+    await saved(second);
+    await expect(editor(second)).toHaveText("Typed while images load");
+    const notes = await second.evaluate((id) => localStorage.getItem(`folio.demo.guides.${id}.workflow`), draftId(second));
+    assert.match(notes, /Ada/u);
+    await context.close();
+  });
+
   await t.test("an open comment is not interrupted, and a reset elsewhere is reported", async () => {
     const { context, first, second } = await openPair();
     await second.locator('[data-surface="review"]:visible').click();

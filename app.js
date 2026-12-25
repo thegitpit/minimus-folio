@@ -181,7 +181,7 @@ import {
   // What this tab last read from or wrote to browser storage for each draft. A
   // different stored copy means another tab saved the draft since then.
   const seenCopies = new Map();
-  let otherTabWriter = null;
+  const otherTabValues = new Map();
   const readStoredCopy = (documentId) => ({
     writer: demoStorage?.getItem(writerStorageKey(documentId)) ?? null,
     html: demoStorage?.getItem(storageKey(documentId)) ?? null,
@@ -191,7 +191,7 @@ import {
   const rememberStoredCopy = (documentId) => {
     try {
       seenCopies.set(documentId, readStoredCopy(documentId));
-      if (otherTabWriter?.id === documentId) otherTabWriter = null;
+      for (const key of [writerStorageKey, titleStorageKey, workflowStorageKey]) otherTabValues.delete(key(documentId));
     } catch {
       // Saving reports unavailable storage.
     }
@@ -1926,12 +1926,17 @@ import {
   };
   window.addEventListener("storage", (event) => {
     try {
-      if (event.key === writerStorageKey(currentDocumentId) && changedInAnotherTab(currentDocumentId)) {
+      const kind = Object.entries({
+        writer: writerStorageKey(currentDocumentId),
+        title: titleStorageKey(currentDocumentId),
+        workflow: workflowStorageKey(currentDocumentId),
+      }).find(([, key]) => key === event.key)?.[0];
+      const seen = seenCopies.get(currentDocumentId);
+      if (kind && seen && readStoredCopy(currentDocumentId)[kind] !== seen[kind]) {
         // Two tabs can save at the same moment. The other tab then replaced a copy it never saw.
-        const expected = otherTabWriter?.id === currentDocumentId
-          ? otherTabWriter.value : seenCopies.get(currentDocumentId)?.writer;
+        const expected = otherTabValues.has(event.key) ? otherTabValues.get(event.key) : seen[kind];
         if (event.newValue !== null && event.oldValue !== expected) otherTabMissedSave = true;
-        otherTabWriter = { id: currentDocumentId, value: event.newValue };
+        otherTabValues.set(event.key, event.newValue);
       }
     } catch {
       return;
@@ -4757,6 +4762,10 @@ import {
   const createDocumentState = (documentId) => {
     const config = articleConfigs[documentId];
     const baseWorkflow = defaultWorkflow(documentId);
+    // The canvas and workflow are borrowed below. The open draft can still be edited
+    // and saved while the next one loads its images, so both are put back.
+    const liveWorkflow = workflow;
+    const liveCanvas = [...canvas.childNodes];
     canvas.innerHTML = config.baseHTML;
     workflow = baseWorkflow;
     normalizeListItems();
@@ -4829,6 +4838,8 @@ import {
       lastPreviewStats: "",
       lastPreviewTitle: "",
     };
+    workflow = liveWorkflow;
+    canvas.replaceChildren(...liveCanvas);
     documentStates.set(documentId, state);
     syncDraftCardStatus(documentId, state.saveLabel);
     return state;

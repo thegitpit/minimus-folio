@@ -2,7 +2,7 @@
 question: "What has to change for Folio to keep a help center correct and live without someone watching it?"
 date: 2026-12-25
 actors: [Claude Code]
-decision: "Build steps 1 to 3, and let a merged pull request count as approval. The rest of steps 4 and 5, and steps 6 and 7, are open."
+decision: "Build steps 1 to 3, and let a merged pull request count as approval. Keep old links working (part of step 6). The rest of steps 4 to 7 is open."
 next_action: "Chris decides when to release the version that has the GitHub Action."
 ---
 
@@ -39,6 +39,13 @@ Step 3 is built. The action in `action.yml` is the package this note asked for, 
 - An article edited in both the inbox and the center still needs `reconcile` on a computer with Folio.
 - A test help center in a separate repository was published to GitHub Pages this way. Setup, approval in the browser, holding an unapproved edit, and publishing it after approval all worked. Approving one of two waiting edits was not tried there.
 - That test found two gaps. Nobody was told when an article was waiting, and the error with Pages off did not say what to do. The action now keeps an issue open while a person is needed, and names the setting to change. This is the part of step 5 that tells someone. The rest of step 5 is open.
+
+Moved articles, from step 6, are done. This changes the results of U-09 and U-10.
+
+- A renamed file keeps its article, and each old address leads to the page. A renamed file whose text changed a lot is still a new article, and the old page stays until a person removes it.
+- The report lists a page whose file was deleted. It does not take the page down.
+- The site has a `404.html` with search.
+- Still open in step 6: full addresses in the sitemap, a next step when a search finds nothing, and the look of the default page.
 
 ## What was tested
 

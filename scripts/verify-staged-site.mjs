@@ -57,7 +57,10 @@ const fragmentId = (hash) => {
   try { return decodeURIComponent(fragment); } catch { return fragment; }
 };
 
-export const verifyStagedSite = async ({ directory, base, files, pages, searchArticle }) => {
+// Enough to show that old addresses lead somewhere. They all come from one template.
+const MOVED_CHECKED = 5;
+
+export const verifyStagedSite = async ({ directory, base, files, pages, moved = [], searchArticle }) => {
   const server = createStagedSiteServer({ directory, base, files });
   const failures = [];
   const fail = (check, page, message) => failures.push({ check, page, message });
@@ -140,6 +143,16 @@ export const verifyStagedSite = async ({ directory, base, files, pages, searchAr
         await page.waitForFunction((anchor) => document.querySelector(":target")?.id === anchor, sampleHeading.anchor);
       } catch {
         fail("heading-link", sampleHeading.source, `The browser did not reach #${sampleHeading.anchor} on ${activePath}.`);
+      }
+    }
+
+    for (const { from, to, title } of moved.slice(0, MOVED_CHECKED)) {
+      activePath = from;
+      try {
+        await page.goto(origin + from);
+        await page.waitForURL((url) => pageKey(url.pathname) === pageKey(new URL(to, origin).pathname));
+      } catch {
+        fail("moved", from, `This old address did not lead to “${title}”.`);
       }
     }
 

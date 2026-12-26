@@ -47,6 +47,13 @@ export const describeRun = ({ report, waiting, skipped, approved, refused, setti
   }
   const problems = describeProblems({ report, skipped });
   if (problems.length) parts.push("### Needs a person", fenced(problems));
+  if (report.intake?.missing?.length) {
+    parts.push(
+      "### Still public without a file",
+      "The file for each of these was deleted, but readers can still open the page. To take a page down, remove its row from `catalog.json` in the center.",
+      fenced(report.intake.missing.map(({ file, id }) => `${id} (${file})`)),
+    );
+  }
   if (setting) parts.push(`[${setting.text}](${setting.link})`);
   if (waiting.length) {
     parts.push(

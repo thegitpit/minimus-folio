@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { articlePlainText } from "../article-package.js";
@@ -16,6 +16,7 @@ import { draftIssueExport } from "./issue-export.mjs";
 import { exportDeskArticles } from "./desk-export.mjs";
 import { listInboxFiles } from "./inbox-files.mjs";
 import { initHelpCenter } from "./init-center.mjs";
+import { matchMovedFiles } from "./moved-files.mjs";
 import { generateReleaseNotes, releaseNoteSkipsIntake, releaseNoteVersion } from "./generate-release-notes.mjs";
 import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
 import { canonicalJSONString } from "./canonical-json.js";
@@ -384,6 +385,30 @@ const prepareTicket = (source, raw) => {
   };
 };
 
+// The center articles that came from the inbox, with the file each one came from.
+const readInboxArticles = async (center, catalog) => {
+  const rows = new Map(catalog.articles.map((row) => [row?.id, row]));
+  const names = await readdir(join(center, "articles")).catch((error) => {
+    if (error?.code !== "ENOENT") throw error;
+    return [];
+  });
+  const found = [];
+  for (const name of names) {
+    const id = /^([a-z0-9-]+)\.json$/u.exec(name)?.[1];
+    if (!id) continue;
+    let review;
+    try {
+      review = JSON.parse(await readText(join(center, "articles", name)));
+    } catch {
+      // The publisher reports a review file that cannot be read.
+      continue;
+    }
+    const receipt = review?.inbox_source;
+    if (typeof receipt?.file === "string" && review.article?.local_document_id === id) found.push({ id, row: rows.get(id), review, receipt });
+  }
+  return found;
+};
+
 // Empty settings make no difference to a reader, and the editor and intake do not always write the same ones.
 const withoutEmptySettings = (value) => {
   if (Array.isArray(value)) return value.map(withoutEmptySettings);
@@ -408,6 +433,14 @@ export const importMarkdownInbox = async ({
   if (!Array.isArray(catalog?.articles)) throw new Error("The center must contain a catalog.json with an articles array.");
   const names = (await listInboxFiles(inbox)).filter(({ kind }) => kind === "source").map((file) => file.path);
   const sourcePaths = new Map(names.map((file) => [file, articlePathFor(file, pathPrefix)]));
+  const owned = await readInboxArticles(center, catalog);
+  // A link to a file that is gone keeps the address it had. The published page leads from there to where the article is.
+  // One file, one article. A changelog or an export has many, and they are named by their titles.
+  const isWhole = (file, path) => path === articlePathFor(file, pathPrefix);
+  for (const { row, receipt } of owned) {
+    if (!sourcePaths.has(receipt.file) && isWhole(receipt.file, row?.path)) sourcePaths.set(receipt.file, row.path);
+    for (const { file, path } of receipt.movedFrom || []) if (!sourcePaths.has(file)) sourcePaths.set(file, path);
+  }
   const planned = [];
   const articles = [];
   const issues = [];
@@ -434,15 +467,36 @@ export const importMarkdownInbox = async ({
   const fileReceipts = new Map();
   const counts = new Map();
   for (const unit of units) counts.set(unit.path, (counts.get(unit.path) || 0) + 1);
+  const present = new Set(names);
+  const gone = owned.filter(({ row, receipt }) => row && !present.has(receipt.file) && isWhole(receipt.file, row.path));
+  const ownerOf = new Map(owned.map((article) => [article.receipt.file, article]));
+  const moves = matchMovedFiles(
+    gone.map(({ receipt, review }) => ({ file: receipt.file, title: review.article.title, document: review.document?.value })),
+    units.filter(({ file, path }) => isWhole(file, path) && counts.get(path) === 1 && !ownerOf.has(file))
+      .map(({ file, prepared }) => ({ file, title: prepared.title, document: prepared.document })),
+  );
+  const usedIds = new Set([...catalog.articles.map((row) => row?.id), ...owned.map(({ id }) => id)]);
+  // A file keeps the article it made, also after a rename. An ID that a moved article took with it is not used again.
+  const idFor = ({ file, path }, usual) => {
+    if (!isWhole(file, path)) return usual;
+    const owner = ownerOf.get(moves.get(file) ?? file);
+    if (owner) return owner.id;
+    if (!owned.some(({ id, receipt }) => id === usual && receipt.movedFrom?.length)) return usual;
+    let number = 2;
+    while (usedIds.has(`${usual}-${number}`)) number += 1;
+    usedIds.add(`${usual}-${number}`);
+    return `${usual}-${number}`;
+  };
   for (const unit of units) {
     const { file, path, prepared, bytes } = unit;
     try {
       const stem = path.slice(pathPrefix.length + 1).replaceAll("/", "-");
       if (!stem || counts.get(path) > 1) throw new Error("The filename needs a unique article slug.");
-      const id = `inbox-${stem}`;
+      const id = idFor(unit, `inbox-${stem}`);
+      const from = moves.get(file);
       const entries = catalog.articles.filter((row) => row?.id === id || String(row?.path || "").replace(/\/+$/u, "") === path);
       const row = entries[0];
-      if (entries.length > 1 || (row && (row.id !== id || row.path !== path))) {
+      if (entries.length > 1 || (row && (row.id !== id || (row.path !== path && !from)))) {
         throw new Error(`The catalog already uses ${id} or ${path}.`);
       }
       const reviewPath = join(center, "articles", `${id}.json`);
@@ -452,7 +506,7 @@ export const importMarkdownInbox = async ({
       if (receipt?.commit && receipt.file === file && !(Date.parse(fileReceipts.get(file)?.updated) > Date.parse(receipt.updated))) {
         fileReceipts.set(file, receipt);
       }
-      if ((row && !previous) || (previous && (previous.article?.local_document_id !== id || receipt?.file !== file))) {
+      if ((row && !previous) || (previous && (previous.article?.local_document_id !== id || receipt?.file !== (from ?? file)))) {
         throw new Error(`An existing article or catalog row already uses ${id}.`);
       }
       const { images, document, title } = prepared;
@@ -505,12 +559,14 @@ export const importMarkdownInbox = async ({
       const incoming = {
         id, path, category: nextCategory, title: review.article.title, document: review.document.value, related,
       };
+      const movedFrom = [...(receipt?.movedFrom || []), ...(from ? [{ file: from, path: row.path }] : [])];
+      const place = { file, ...(movedFrom.length ? { movedFrom } : {}) };
       const saved = previous && {
-        id, path, category: storedCategory, title: previous.article.title, document: previous.document?.value,
+        id, path: from ? row.path : path, category: storedCategory, title: previous.article.title, document: previous.document?.value,
         related: previous.related,
       };
       if (saved && receipt.revision !== publicationRevision(saved) && !(keep?.id === id && keep.copy === "inbox")) {
-        const same = sameArticle(saved, incoming);
+        const same = sameArticle({ ...saved, path }, incoming);
         if (!same && !(keep?.id === id && keep.copy === "center")) {
           issues.push({ file, id, reason: EDITED_AFTER_IMPORT });
           onConflict?.({ file, id, center: saved, inbox: incoming });
@@ -520,21 +576,23 @@ export const importMarkdownInbox = async ({
         const { commit: _, ...source } = receipt;
         const kept = {
           ...previous,
-          inbox_source: { ...source, input, ...(same ? { revision: publicationRevision(saved) } : {}), ...(commit ? { commit } : {}) },
+          inbox_source: {
+            ...source, ...place, input, ...(same ? { revision: publicationRevision({ ...saved, path }) } : {}), ...(commit ? { commit } : {}),
+          },
         };
-        planned.push({ row: row || placedRow(receipt.updated), reviewPath, reviewText, review: kept, images: new Map() });
-        articles.push({ file, id, status: "kept" });
+        planned.push({ row: row && !from ? row : placedRow(receipt.updated), reviewPath, reviewText, review: kept, images: new Map() });
+        articles.push({ file, id, status: "kept", ...(from ? { from } : {}) });
         continue;
       }
       const revision = publicationRevision(incoming);
-      review.inbox_source = { file, input, revision, updated, ...(commit ? { commit } : {}) };
-      changes.push({ id, file, revision, isNew: !previous, since: receipt?.commit, pictures: prepared.pictures || [] });
+      review.inbox_source = { ...place, input, revision, updated, ...(commit ? { commit } : {}) };
+      changes.push({ id, file, from, revision, isNew: !previous, since: receipt?.commit, pictures: prepared.pictures || [] });
       planned.push({
         row: placedRow(updated),
         reviewPath, reviewText, review, images,
       });
       articles.push({
-        file, id, status: previous ? "updated" : "added",
+        file, id, status: from ? "moved" : previous ? "updated" : "added", ...(from ? { from } : {}),
         ...(prepared.skippedImages?.length ? { skippedImages: prepared.skippedImages } : {}),
       });
     } catch (error) {
@@ -544,10 +602,14 @@ export const importMarkdownInbox = async ({
 
   // A file can hold many articles. A new one was not in the file when Folio last read it.
   for (const change of changes) onChange?.(change.isNew ? { ...change, since: fileReceipts.get(change.file)?.commit } : change);
-  if (check) return { applied: false, articles, issues };
+  // The page of a deleted file stays public until a person takes it down.
+  const missing = owned.filter(({ row, review, receipt }) => row && review.publishable === true && !present.has(receipt.file)
+    && ![...moves.values()].includes(receipt.file)).map(({ id, receipt }) => ({ file: receipt.file, id }));
+  const noted = missing.length ? { missing } : {};
+  if (check) return { applied: false, articles, issues, ...noted };
   // Settling one article leaves the rest of the inbox for the next run.
   if (keep) planned.splice(0, planned.length, ...planned.filter((item) => item.row.id === keep.id));
-  if (!planned.length) return { applied: issues.length === 0, articles, issues };
+  if (!planned.length) return { applied: issues.length === 0, articles, issues, ...noted };
   for (const name of ["articles", "images"]) {
     const folder = join(center, name);
     await mkdir(folder, { recursive: true });
@@ -578,7 +640,7 @@ export const importMarkdownInbox = async ({
   if (JSON.stringify(next) !== JSON.stringify(catalog.articles)) {
     await write(catalogPath, json({ ...catalog, articles: next }), catalogText);
   }
-  return { applied: true, articles, issues };
+  return { applied: true, articles, issues, ...noted };
 };
 
 const targetPath = async (path) => join(await resolveExistingParents(dirname(path)), basename(path));
@@ -851,6 +913,7 @@ export const reviewLocalWorkflow = async (configPath, id) => {
     items: center.accepted.map(reviewQueueItem).filter(({ status }) => status !== "approved"),
     inboxChanges: intake.articles.filter(({ status }) => status !== "unchanged"),
     inboxIssues: intake.issues,
+    inboxMissing: intake.missing || [],
     held: publish.held || [],
     catalogIssues: center.skipped,
     publishBlockers: publish.blockers,
@@ -914,7 +977,7 @@ export const readWaitingArticles = async (config) => {
 // The review as plain text. Without an article ID it shows what changed in each approved article and names the new ones.
 export const shortLocalReview = async (configPath, id) => {
   const config = await readConfig(configPath);
-  const [center, { inboxIssues, held, publishBlockers, linkWarnings, omittedImages }] = await Promise.all([
+  const [center, { inboxIssues, inboxMissing, held, publishBlockers, linkWarnings, omittedImages }] = await Promise.all([
     readCenterRevisions(config.center),
     reviewLocalWorkflow(configPath),
   ]);
@@ -941,6 +1004,7 @@ export const shortLocalReview = async (configPath, id) => {
     ...inboxIssues.map(({ file, id: conflict, reason }) => (
       `${file}: ${reason}${conflict ? ` ${commandLine("reconcile", configPath, conflict)}` : ""}`
     )),
+    ...inboxMissing.map(({ file, id: page }) => `${file} was deleted, but the page of ${page} is still public.`),
     ...held.flatMap(describeReferences),
     ...center.skipped.map((row) => `${row.id || row.path || "catalog.json"}: ${row.reason}`),
     ...publishBlockers.filter(({ id: blocked }) => blocked === undefined).map(({ reason }) => reason),

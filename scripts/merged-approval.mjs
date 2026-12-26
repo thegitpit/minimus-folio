@@ -45,7 +45,19 @@ export const createMergedReview = ({ git, github, branch, repository, head, inbo
   };
 
   // Each step of the branch itself. A merge counts as one change, which is what was merged.
-  const steps = async (range, path) => (await git(["--literal-pathspecs", "log", "--first-parent", "--format=%H", range, "--", path])).text.split("\n").filter(Boolean);
+  const steps = async (range, ...paths) => (await git(["--literal-pathspecs", "log", "--first-parent", "--format=%H", range, "--", ...paths])).text.split("\n").filter(Boolean);
+
+  // Each rename as { from, to }. A pull request shows one by its names and its edits, without the rest of the text.
+  const renames = async (...range) => {
+    const entries = (await git(["log", "--first-parent", "--diff-merges=first-parent", "--find-renames", "--diff-filter=R", "--name-status", "-z", "--format=", ...range])).text.split("\0");
+    const found = [];
+    for (let index = 0; index < entries.length; index += 1) {
+      if (!/^\s*R\d+$/u.test(entries[index])) continue;
+      found.push({ from: entries[index + 1], to: entries[index + 2] });
+      index += 2;
+    }
+    return found;
+  };
 
   const lastPull = async (commits, path) => {
     let latest = null;
@@ -59,21 +71,24 @@ export const createMergedReview = ({ git, github, branch, repository, head, inbo
   };
 
   // The commits that made an article's text what it is, starting from the one readers approved.
-  const textSteps = async (path, { since, sameWords }) => {
+  // A renamed file has steps under both names.
+  const textSteps = async (path, { since, sameWords, from }) => {
     if (since) {
       if (!COMMIT.test(since)) return wait("Folio does not know which commit was approved.");
       const branchSteps = (await git(["rev-list", "--first-parent", `${since}..${head}`], { allow: [128] })).text.split("\n").filter(Boolean);
       const before = branchSteps.length ? (await git(["rev-parse", "--quiet", "--verify", `${branchSteps.at(-1)}^1`], { allow: [1, 128] })).text : head;
       if (before !== since) return wait("The history of this branch changed after the last approval.");
-      const commits = await steps(`${since}..${head}`, path);
+      const names = from ? [path, inbox + from] : [path];
+      // The text under the old name is approved. A file that comes from anywhere else brings text of its own.
+      const foreign = (await renames(`${since}..${head}`)).find((move) => names.includes(move.to) && !(from && move.to === path && move.from === inbox + from));
+      if (foreign) return wait(`${foreign.to} was moved from ${foreign.from}, so the pull request did not show all of its text.`);
+      const commits = await steps(`${since}..${head}`, ...names);
       return commits.length || sameWords ? commits : wait(`${path} did not change, but an article or file it links to did.`);
     }
     // A new article: everything since the file was added. A later copy of the file starts again.
     const [added] = (await git(["--literal-pathspecs", "log", "--first-parent", "--diff-merges=first-parent", "--no-renames", "--diff-filter=A", "--format=%H", "-1", head, "--", path])).text.split("\n");
     if (!added) return wait(`Folio could not find when ${path} was added.`);
-    // A pull request shows a moved file by its name, without its text.
-    const moved = (await git(["show", "--first-parent", "--diff-merges=first-parent", "--find-renames", "--diff-filter=R", "--name-status", "-z", "--format=", added])).text.split("\0");
-    if (moved.some((entry, index) => /^R\d+$/u.test(entry) && moved[index + 2] === path)) {
+    if ((await renames("-1", added)).some(({ to }) => to === path)) {
       return wait(`${path} was moved or renamed, so the pull request did not show all of its text.`);
     }
     const later = await steps(`${added}..${head}`, path);

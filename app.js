@@ -294,7 +294,11 @@ import {
   const articleSettings = document.querySelector("[data-article-settings]");
   const articleSettingsButton = document.querySelector('[data-action="derived-details"]');
   const changelogUpdates = [{
-    version: FOLIO_PROTOTYPE_VERSION, title: "Publish from GitHub, and keep every version",
+    version: FOLIO_PROTOTYPE_VERSION, title: "Keep files outside Folio private",
+    summary: "The local demo server and the screenshot command no longer read files outside their own folders.",
+    label: "Release",
+  }, {
+    version: "1.2.0", title: "Publish from GitHub, and keep every version",
     summary: "Publish a help center from a GitHub repository and approve changes there. An article that needs a person holds back only its own page. When two tabs edit the same draft, both versions are kept.",
     label: "Release",
   }, {

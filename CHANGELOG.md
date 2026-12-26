@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1]
+
+Minimus Folio 1.2.1 fixes two ways a file outside a Folio folder could be read. Update if you run the portable demo or the screenshot command.
+
+If a screenshot recipe names an HTML file that is not in the recipe's folder or the center folder, move the file or serve the page before you update.
+
 - `serve.mjs` no longer returns a file outside the demo folder when a link inside the folder points to it.
 - `capture-screenshot.mjs` takes a picture only of an HTML page in the recipe's folder or the center folder. Before, a recipe could name any file on the computer, such as `/etc/passwd`, and its text was saved as a picture in the center. For a page kept anywhere else, serve it and use its `http://127.0.0.1` address.
 
@@ -150,7 +156,8 @@ Initial public release of **Minimus Folio** (*Publish governed documentation pip
 - **Portable exports & round-trip import**: Export HTML review reports, JSON review packages, ZIP bundles with staged images, Markdown with section markers, and Storyblok Richtext v2 or Blok JSON; re-import JSON, Markdown, and Storyblok files up to 2 MB.
 - **Shared help center & static publish**: Open and write back a shared folder (`catalog.json`, `articles/<id>.json`, `images/<sha256>`) and run `publish-center.mjs` to generate a standalone static help site with client-side search (`search-index.js`).
 
-[Unreleased]: https://github.com/thegitpit/minimus-folio/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/thegitpit/minimus-folio/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/thegitpit/minimus-folio/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/thegitpit/minimus-folio/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/thegitpit/minimus-folio/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/thegitpit/minimus-folio/releases/tag/v1.0.0

@@ -3198,6 +3198,133 @@ test("Browser center folder: choosing an article again never brings back old tex
   assert.deepEqual(errors, []);
 });
 
+test("Import refuses an HTML report and a file that is not text", () => {
+  const html = "<!doctype html><title>Review</title><p>Report</p>";
+  for (const [text, filename] of [[html, "review.html"], [html, "REVIEW.HTM"], [`\n ${html}`, "review.txt"], ["<html lang=en></html>", ""]]) {
+    const parsed = parseImportedDraftFile(text, { filename });
+    assert.equal(parsed.ok, false, filename);
+    assert.match(parsed.error, /HTML review report cannot restore a draft/u);
+  }
+  const zip = parseImportedDraftFile("PK\u0003\u0004\u0000\u0000", { filename: "review.zip" });
+  assert.equal(zip.ok, false);
+  assert.match(zip.error, /not a text file/u);
+  assert.equal(parseImportedDraftFile("# Title\n\nUse `<!doctype html>` at the top.", { filename: "guide.md" }).ok, true);
+  assert.equal(parseImportedDraftFile("Plain notes", { filename: "notes.txt" }).ok, true);
+});
+
+test("Browser drafts: edits survive a reload when storage is full", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const errors = [];
+  const editor = (page) => page.locator("[data-writer-editor] .ProseMirror");
+  const title = (page) => page.locator("[data-writer-title]");
+  const state = (page) => page.locator("[data-save-state]").first();
+  const open = async (path = "/") => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(String(error)));
+    page.leaving = [];
+    page.on("dialog", (dialog) => { page.leaving.push(dialog.type()); return dialog.accept(); });
+    await page.goto(`${origin}${path}`);
+    return { context, page };
+  };
+  const newDraft = async (page) => {
+    await page.locator('[data-action="articles"]:visible').click();
+    await page.locator('[data-action="new-custom-draft"]:visible').click();
+    await title(page).fill("Full");
+    await editor(page).fill("Saved before");
+    await expect(state(page)).toHaveAttribute("data-state", "saved");
+  };
+  const fill = (page) => page.evaluate(() => {
+    for (let size = 1024 * 1024; size >= 1; size = Math.floor(size / 2)) {
+      try {
+        for (let index = 0; ; index += 1) localStorage.setItem(`filler-${size}-${index}`, "x".repeat(size));
+      } catch {
+        // Full at this size. Try a smaller piece.
+      }
+    }
+  });
+  const empty = (page) => page.evaluate(() => Object.keys(localStorage)
+    .filter((key) => key.startsWith("filler-")).forEach((key) => localStorage.removeItem(key)));
+  const long = `Typed when full ${"word ".repeat(400)}`.trim();
+
+  await t.test("a saved draft keeps its newer text and saves once there is room", async () => {
+    const { context, page } = await open();
+    await newDraft(page);
+    await fill(page);
+    await editor(page).fill(long);
+    await expect(state(page)).toHaveAttribute("data-state", "error");
+    await expect(page.locator("[data-toast]")).toContainText("storage is full");
+    await page.reload();
+    assert.deepEqual(page.leaving, ["beforeunload"]);
+    await expect(editor(page)).toHaveText(long);
+    await expect(title(page)).toHaveText("Full");
+    await expect(state(page)).toHaveAttribute("data-state", "error");
+    await empty(page);
+    await page.reload();
+    await expect(editor(page)).toHaveText(long);
+    await expect(state(page)).toHaveAttribute("data-state", "saved");
+    page.leaving.length = 0;
+    await page.reload();
+    assert.deepEqual(page.leaving, []);
+    await expect(editor(page)).toHaveText(long);
+    assert.deepEqual(await page.evaluate(() => Object.keys(sessionStorage)), []);
+    await context.close();
+  });
+
+  await t.test("the starter guide and a draft that never saved come back", async () => {
+    const guide = await open();
+    await expect(editor(guide.page)).toBeVisible();
+    await fill(guide.page);
+    await editor(guide.page).fill(long);
+    await expect(state(guide.page)).toHaveAttribute("data-state", "error");
+    await guide.page.reload();
+    await expect(editor(guide.page)).toHaveText(long);
+    await guide.context.close();
+
+    const fresh = await open();
+    await expect(editor(fresh.page)).toBeVisible();
+    await fill(fresh.page);
+    await fresh.page.locator('[data-action="articles"]:visible').click();
+    await fresh.page.locator('[data-action="new-custom-draft"]:visible').click();
+    await title(fresh.page).fill("Never saved");
+    await editor(fresh.page).fill(long);
+    await expect(state(fresh.page)).toHaveAttribute("data-state", "error");
+    await fresh.page.reload();
+    await expect(title(fresh.page)).toHaveText("Never saved");
+    await expect(editor(fresh.page)).toHaveText(long);
+    await fresh.context.close();
+  });
+
+  await t.test("text another tab saved meanwhile is kept too", async () => {
+    const { context, page } = await open();
+    await newDraft(page);
+    const id = new URL(page.url()).searchParams.get("draft");
+    await fill(page);
+    await editor(page).fill(long);
+    await expect(state(page)).toHaveAttribute("data-state", "error");
+    await page.evaluate((key) => {
+      for (const name of Object.keys(localStorage)) if (name.startsWith("filler-")) localStorage.removeItem(name);
+      const other = JSON.parse(localStorage.getItem(key));
+      other.content[0].content = [{ type: "text", text: "From another tab" }];
+      localStorage.setItem(key, JSON.stringify(other));
+    }, `folio.demo.guides.${id}.tiptap-v1`);
+    await page.reload();
+    await expect(title(page)).toHaveText("Full (edited in another tab)");
+    await expect(editor(page)).toHaveText(long);
+    const stored = await page.evaluate((key) => localStorage.getItem(key), `folio.demo.guides.${id}.tiptap-v1`);
+    assert.match(stored, /From another tab/u);
+    await context.close();
+  });
+  assert.deepEqual(errors, []);
+});
+
 test("Center folder: open hydrates a sidecar when the image store is empty", async () => {
   const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
   const document = {

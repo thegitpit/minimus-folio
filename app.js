@@ -116,6 +116,7 @@ import {
 import {
   createDemoStorage,
   demoStorageKey,
+  WRITER_DEMO_STORAGE_PREFIX,
 } from "./runtime-boundary.js";
 
 (() => {
@@ -202,6 +203,41 @@ import {
   const changedInAnotherTab = (documentId, stored = readStoredCopy(documentId)) => {
     const seen = seenCopies.get(documentId);
     return Boolean(seen) && Object.keys(stored).some((kind) => stored[kind] !== seen[kind]);
+  };
+  // Edits that did not fit in browser storage. Session storage has its own room and
+  // survives a reload, so they are kept there until a save works.
+  const failedSaves = new Set();
+  const unsavedCopyKey = (documentId) => `${WRITER_DEMO_STORAGE_PREFIX}${documentId}.unsaved`;
+  const readUnsavedCopy = (documentId) => {
+    try {
+      const copy = JSON.parse(window.sessionStorage.getItem(unsavedCopyKey(documentId)));
+      return typeof copy?.writer === "string" && typeof copy.title === "string" && typeof copy.workflow === "string" ? copy : null;
+    } catch {
+      return null;
+    }
+  };
+  const forgetUnsavedCopy = (documentId) => {
+    failedSaves.delete(documentId);
+    try {
+      window.sessionStorage.removeItem(unsavedCopyKey(documentId));
+    } catch {
+      // There is nothing to remove when session storage is unavailable.
+    }
+  };
+  const keepUnsavedCopy = (documentId, { writer, title, workflow: notes }) => {
+    failedSaves.add(documentId);
+    try {
+      window.sessionStorage.setItem(unsavedCopyKey(documentId), JSON.stringify({
+        writer, title, workflow: notes, base: contentFingerprint(seenCopies.get(documentId) || null),
+      }));
+    } catch {
+      // An older copy would bring back the wrong text.
+      try {
+        window.sessionStorage.removeItem(unsavedCopyKey(documentId));
+      } catch {
+        // Leaving the page still asks first.
+      }
+    }
   };
   const readStoredWriterDocument = (documentId, serialized) => {
     const normalized = backfillWriterDefinitionReceipts(JSON.parse(serialized));
@@ -1726,6 +1762,7 @@ import {
     }
     documentStates.delete(originalId);
     savedTimes.delete(originalId);
+    forgetUnsavedCopy(originalId);
     currentDocumentId = entry.id;
     titleRenameActive = false;
     titleRenameStart = "";
@@ -1800,6 +1837,7 @@ import {
       if (snapshot) Object.assign(seenCopies.get(currentDocumentId), {
         writer: snapshot.serialized, title: currentTitle, workflow: workflowSerialized,
       });
+      forgetUnsavedCopy(currentDocumentId);
       const savedAt = new Date().toISOString();
       savedTimes.set(currentDocumentId, savedAt);
       let droppedOnSave = [];
@@ -1841,14 +1879,21 @@ import {
         if (articlesDialog.open) refreshCustomDraftsUI();
         showToast(`Another tab changed this draft. Your version is now "${separateTitle}" in My drafts.${draftLimitNotice(droppedOnSave)}`);
       } else if (announce) showToast(`Saved in this browser${draftLimitNotice(droppedOnSave)}`);
-    } catch {
+    } catch (error) {
       // A save that stopped partway is this tab's own change.
       if (writing) rememberStoredCopy(currentDocumentId);
+      if (snapshot) {
+        keepUnsavedCopy(currentDocumentId, {
+          writer: snapshot.serialized, title: currentTitle, workflow: workflowSerialized,
+        });
+      }
       saveState.textContent = "Unsaved · save unavailable";
       saveState.dataset.mobileLabel = "Save error";
       saveState.dataset.state = "error";
       syncDraftCardStatus(currentDocumentId, saveState.textContent);
-      showToast("Browser-local save is unavailable in this context.");
+      showToast(["QuotaExceededError", "NS_ERROR_DOM_QUOTA_REACHED"].includes(error?.name)
+        ? "This browser's storage is full, so your latest edits are not saved. Download a copy from Review before you close this tab."
+        : "Browser-local save is unavailable in this context.");
     }
     updateIssues();
   };
@@ -1960,6 +2005,7 @@ import {
 
   const resetLocal = () => {
     if (!window.confirm("Discard edits and the checkpoint for this draft?")) return;
+    forgetUnsavedCopy(currentDocumentId);
     const resetFromArticlesDialog = articlesDialog.open;
     try {
       const stored = readStoredCopy(currentDocumentId);
@@ -3040,6 +3086,7 @@ import {
     const label = articleConfigs[id]?.title || "Untitled article";
     if (!window.confirm(`Delete saved draft "${label}" from this browser?`)) return;
     deleteCustomDraftEntry(draftSummaryStorage, demoStorage, id);
+    forgetUnsavedCopy(id);
     demoStorage?.removeItem(profileStorageKey(id));
     delete articleConfigs[id];
     documentStates.delete(id);
@@ -4815,7 +4862,7 @@ import {
     return state;
   };
 
-  const createDocumentState = (documentId) => {
+  const createDocumentState = (documentId, unsaved = null) => {
     const config = articleConfigs[documentId];
     const baseWorkflow = defaultWorkflow(documentId);
     // The canvas and workflow are borrowed below. The open draft can still be edited
@@ -4844,6 +4891,15 @@ import {
       storedTitle = demoStorage?.getItem(titleStorageKey(documentId)) ?? null;
     } catch {
       // The browser-local fixture remains available when storage is unavailable.
+    }
+    if (unsaved) {
+      try {
+        storedWriter = backfillWriterDefinitionReceipts(JSON.parse(unsaved.writer));
+        storedTitle = unsaved.title;
+        storedWorkflow = unsaved.workflow;
+      } catch {
+        unsaved = null;
+      }
     }
     if (stored) activeHTML = stored;
     if (storedWorkflow) {
@@ -4893,6 +4949,11 @@ import {
       lastPreviewFingerprint: "",
       lastPreviewStats: "",
       lastPreviewTitle: "",
+      // Never equal to a draft, so the restored edits count as edits.
+      ...(unsaved ? {
+        writerSavedJSON: "unsaved",
+        unsaved: { changedElsewhere: unsaved.base !== contentFingerprint(seenCopies.get(documentId) || null) },
+      } : {}),
     };
     workflow = liveWorkflow;
     canvas.replaceChildren(...liveCanvas);
@@ -5136,7 +5197,7 @@ import {
   });
   startedByForm?.querySelector("[data-started-by-skip]")?.addEventListener("click", () => writeStartedBy(""));
 
-  const switchDocument = (documentId, { hydrateWriter = true, forceFreshState = false, closeArticles = true, cancelled = null } = {}) => {
+  const switchDocument = (documentId, { hydrateWriter = true, forceFreshState = false, closeArticles = true, cancelled = null, restoreUnsaved = !forceFreshState } = {}) => {
     if (!articleConfigs[documentId]) return;
     if (documentId === "lay-out-the-details") storeArticleProfile(documentId, { profile: REFERENCE_PROFILE });
     flushAutoSave();
@@ -5148,7 +5209,8 @@ import {
     dropOutdatedState(documentId);
     titleRenameActive = false;
     titleRenameStart = "";
-    const state = documentStates.get(documentId) || createDocumentState(documentId);
+    const state = documentStates.get(documentId)
+      || createDocumentState(documentId, restoreUnsaved ? readUnsavedCopy(documentId) : null);
     const restoreDocument = () => {
       invalidateRevisionBaselineCache(documentId);
       const seededApproved = seedApprovedRevisionBaseline(documentId);
@@ -5181,12 +5243,22 @@ import {
       }
       updateArticleChrome(documentId, state.title);
       applyDocumentGenerations(state);
+      const { unsaved } = state;
+      delete state.unsaved;
+      if (unsaved) {
+        noteContentEdit();
+        noteWorkflowEdit();
+      }
       updateHistoryButtons();
       updateSaveState();
       updateReviewUI();
       setSurface("write");
       if (closeArticles && articlesDialog.open) articlesDialog.close();
       captureDocumentState();
+      if (unsaved) {
+        showToast("Brought back edits that were not saved before the page reloaded.");
+        saveLocal({ separate: unsaved.changedElsewhere });
+      }
       if (isBlankLikeDocument(documentId) && !state.title) writerTitle.focus();
       offerStartedBy();
     };
@@ -5965,6 +6037,9 @@ import {
   }, { passive: true });
 
   window.addEventListener("pagehide", flushAutoSave);
+  window.addEventListener("beforeunload", (event) => {
+    if (failedSaves.size) event.preventDefault();
+  });
 
   window.addEventListener("resize", () => {
     repositionSelectedImageToolbar();
@@ -6049,7 +6124,7 @@ import {
   captureDocumentState();
   // A plain visit continues the visitor's own draft if that was the last thing saved.
   const lastOwnDraftId = () => {
-    if (location.search || stripAppBase(location.pathname) !== "/") return null;
+    if (location.search || stripAppBase(location.pathname) !== "/" || readUnsavedCopy("existing")) return null;
     const id = readDraftSummary(draftSummaryStorage)?.document_id;
     if (!articleConfigs[id] || !(isCustomDraftId(id) || id === "scratch" || templateDocument(id))) return null;
     const { title, document: content } = readDraftDocumentForDuplicate(id);
@@ -6059,12 +6134,26 @@ import {
   // Restore the requested document before a launch action reads or changes it.
   // Initial local-image hydration must finish before switching document slots.
   void writerHydration.then(async () => {
+    // A new draft may not be in the list yet when its first save did not fit.
+    try {
+      for (const key of Object.keys(window.sessionStorage)) {
+        const id = key.startsWith(WRITER_DEMO_STORAGE_PREFIX) && key.endsWith(".unsaved")
+          ? key.slice(WRITER_DEMO_STORAGE_PREFIX.length, -".unsaved".length) : "";
+        const copy = isCustomDraftId(id) && !articleConfigs[id] ? readUnsavedCopy(id) : null;
+        if (copy) registerCustomDraftConfig({ id, title: copy.title });
+      }
+    } catch {
+      // Without session storage there is nothing to bring back.
+    }
+    const openAtLaunch = (id) => switchDocument(id, {
+      hydrateWriter: true, forceFreshState: Boolean(readUnsavedCopy(id)), restoreUnsaved: true,
+    });
     const routeGuide = guides.find(g => g.path === stripAppBase(location.pathname));
     if (routeGuide) launchQuery.set("draft", routeGuide.id);
     const hasDraftTarget = launchQuery.has("draft");
     const lastDraftId = lastOwnDraftId();
     if (lastDraftId) {
-      await switchDocument(lastDraftId, { hydrateWriter: true });
+      await openAtLaunch(lastDraftId);
       showToast(`Reopened ${currentTitle.trim() ? `"${currentTitle.trim()}"` : "your last draft"}. The guide is under Choose an article.`);
     }
     if (hasDraftTarget) {
@@ -6082,7 +6171,9 @@ import {
         openArticlesDialog();
         return;
       }
-      await switchDocument(documentId, { hydrateWriter: true });
+      await openAtLaunch(documentId);
+    } else if (!lastDraftId && readUnsavedCopy("existing")) {
+      await openAtLaunch("existing");
     }
     if (launchQuery.get("surface") === "preview") refreshPreview();
     if (!hasDraftTarget) {

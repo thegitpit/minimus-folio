@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `serve.mjs` no longer returns a file outside the demo folder when a link inside the folder points to it.
+- `capture-screenshot.mjs` takes a picture only of an HTML page in the recipe's folder or the center folder. Before, a recipe could name any file on the computer, such as `/etc/passwd`, and its text was saved as a picture in the center. For a page kept anywhere else, serve it and use its `http://127.0.0.1` address.
+
 ## [1.2.0]
 
 Minimus Folio 1.2 can publish a help center from a GitHub repository, holds back one article instead of the whole site when something needs a person, and keeps both versions when two tabs edit the same draft.

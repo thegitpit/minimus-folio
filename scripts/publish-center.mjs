@@ -579,6 +579,7 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
       confidence: raw.confidence,
       approvedRevision: raw.approved_revision,
       approvalPolicy: raw.approval_policy,
+      dismissed: raw.dismissed,
       screenshotSlots,
       screenshots,
       ...(id === approvalId ? { reviewText } : {}),

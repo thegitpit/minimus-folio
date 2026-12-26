@@ -297,7 +297,7 @@ import {
   const articleSettingsButton = document.querySelector('[data-action="derived-details"]');
   const changelogUpdates = [{
     version: FOLIO_PROTOTYPE_VERSION, title: "Move articles without breaking links",
-    summary: "The old address of a moved article leads to the new one, and a wrong address shows a page with search. Choosing a help center article again shows its current text, and Folio asks before it replaces your edits. A merged pull request can count as the approval.",
+    summary: "The old address of a moved article leads to the new one, and a wrong address shows a page with search. Choosing a help center article again shows its current text, and Folio asks before it replaces your edits. Each run checks published pages against your list of facts. A merged pull request can count as the approval.",
     label: "Release",
   }, {
     version: "1.2.1", title: "Keep files outside Folio private",

@@ -1195,6 +1195,12 @@ export const parseImportedDraftFile = (rawText, { filename = "", maxBytes = IMPO
     return parseImportedDraftJSON(rawText, { maxBytes, storyblokMapping });
   }
   const trimmed = String(rawText || "").trim();
+  if (/\.html?$/u.test(lower) || /^<(?:!doctype\s+html|html)\b/iu.test(trimmed)) {
+    return { ok: false, error: "An HTML review report cannot restore a draft. Import the review JSON or Markdown file instead." };
+  }
+  if (trimmed.includes("\0")) {
+    return { ok: false, error: "This is not a text file. Import a JSON or Markdown file." };
+  }
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     return parseImportedDraftJSON(rawText, { maxBytes, storyblokMapping });
   }

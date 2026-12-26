@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When this browser's storage is full, edits that could not be saved come back after a reload, and Folio saves them once there is room. It asks before you leave the page. Before, a reload brought back the older text and said it was saved.
+- Importing an HTML review report, or a file that is not text such as a ZIP, is refused with a reason. Before, it became a draft full of code.
+
 ## [1.3.0]
 
 Minimus Folio 1.3 keeps old links working when an article moves, fixes a bug that could discard edits to a help center article, checks facts and pictures in every run, and can treat a merged pull request as the approval.

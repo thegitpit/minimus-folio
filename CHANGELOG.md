@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When an article gets a new address, its old address leads to it. Before, a changed address left a broken link, and a renamed inbox file became a second article while the old page stayed public. A renamed file now keeps its article, its ID, and its approval history. Add `movedFrom` to a row in `catalog.json` to list old addresses yourself, such as those of another help center.
+- A published help center has a `404.html` with search. The next publish adds that file, and a page for each old address found in the approvals.
+- A deleted inbox file whose page is still public is listed in `intake.missing`, in the short review, and in the GitHub run summary.
+- A wrong address on the live demo shows a page with search. Before, it showed the editor without its styles.
 - `approveMergedChanges` lets a merged pull request approve the articles it changed, so they are published without a second approval. It is off by default. A change that the pull request did not show still waits, and the run summary says why. To use it with a workflow file from 1.2.0 or 1.2.1, add `pull-requests: read` under `permissions`.
 
 ## [1.2.1]

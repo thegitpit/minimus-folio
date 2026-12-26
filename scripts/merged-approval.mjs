@@ -45,7 +45,7 @@ export const createMergedReview = ({ git, github, branch, repository, head, inbo
   };
 
   // Each step of the branch itself. A merge counts as one change, which is what was merged.
-  const steps = async (range, path) => (await git(["--literal-pathspecs", "log", "--first-parent", "--format=%H", range, "--", path])).text.split("\n").filter(Boolean);
+  const steps = async (range, ...paths) => (await git(["--literal-pathspecs", "log", "--first-parent", "--format=%H", range, "--", ...paths])).text.split("\n").filter(Boolean);
 
   const lastPull = async (commits, path) => {
     let latest = null;
@@ -59,13 +59,14 @@ export const createMergedReview = ({ git, github, branch, repository, head, inbo
   };
 
   // The commits that made an article's text what it is, starting from the one readers approved.
-  const textSteps = async (path, { since, sameWords }) => {
+  // A renamed file has steps under both names.
+  const textSteps = async (path, { since, sameWords, from }) => {
     if (since) {
       if (!COMMIT.test(since)) return wait("Folio does not know which commit was approved.");
       const branchSteps = (await git(["rev-list", "--first-parent", `${since}..${head}`], { allow: [128] })).text.split("\n").filter(Boolean);
       const before = branchSteps.length ? (await git(["rev-parse", "--quiet", "--verify", `${branchSteps.at(-1)}^1`], { allow: [1, 128] })).text : head;
       if (before !== since) return wait("The history of this branch changed after the last approval.");
-      const commits = await steps(`${since}..${head}`, path);
+      const commits = await steps(`${since}..${head}`, path, ...(from ? [inbox + from] : []));
       return commits.length || sameWords ? commits : wait(`${path} did not change, but an article or file it links to did.`);
     }
     // A new article: everything since the file was added. A later copy of the file starts again.

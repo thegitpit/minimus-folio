@@ -123,7 +123,8 @@ import {
   validateStoryblokMapping,
 } from "./storyblok-plugin.js";
 import { packageDemo, validateDemoAllowlist } from "./scripts/package-demo.mjs";
-import { createStagedSiteServer } from "./scripts/verify-staged-site.mjs";
+import { createStagedSiteServer, verifyStagedSite } from "./scripts/verify-staged-site.mjs";
+import { matchMovedFiles } from "./scripts/moved-files.mjs";
 import { watchLocalWorkflow } from "./scripts/watch-local.mjs";
 import { backfillWriterDefinitionReceipts, patternAttributeValueEqual } from "./writer-engine.js";
 
@@ -5639,7 +5640,7 @@ test("Publish retains one prior build and rollback swaps the intact sites", asyn
     const second = await publicText(out);
     const files = await publicFiles(out);
     assert.ok(files.includes("help/reset-password/index.html"));
-    assert.ok(!files.includes("help/old-password-page/index.html"));
+    assert.match(await readFile(join(out, "help/old-password-page/index.html"), "utf8"), /This page moved to <a href="\/help\/reset-password">/u);
     assert.equal(await publicText(retained), first);
 
     await writeFile(catalog, centerCatalogJSON([centerRow(id, "/help/new-password-page")]));
@@ -7056,6 +7057,15 @@ test("A merged pull request can approve the article it changed", async () => {
     assert.match(added.summary, /Approved by merging: `inbox-changelog-1-2-0` in \[#4\]\([^)]*\)\n/);
     assert.match(site("guides/changelog-1-2-0/index.html"), /Links last longer/);
 
+    // Renaming the file in a pull request moves the article, and its old address leads to the new one.
+    await merge({ "CHANGELOG.md": null });
+    await merge({ "write.md": null, "start/write-a-note.md": "# Write a note\n\nChoose New.\n\n![Toolbar](../images/toolbar.png)\n" });
+    const renamed = await go();
+    assert.match(renamed.summary, /Approved by merging: `inbox-write` in \[#6\]/);
+    assert.match(site("guides/start/write-a-note/index.html"), /Choose New/);
+    assert.match(site("guides/write/index.html"), /content="0; url=\/help\/guides\/start\/write-a-note"/);
+    assert.match(renamed.summary, /### Still public without a file\n[^#]*inbox-changelog-1-2-0 \(CHANGELOG\.md\)/);
+
     // Two merges can reach one run. Both were reviewed.
     await merge({ "share.md": "# Share a note\n\nA link lasts 3 hours.\n" });
     await merge({ "share.md": "# Share a note\n\nA link lasts 2 hours.\n" });
@@ -7155,7 +7165,12 @@ test("A merged pull request does not approve anything it did not show", async ()
     await direct({ "draft.md": "# A draft\n\nNobody has read this text, and it is long enough to be recognized after a move.\n" });
     await go();
     await merge({ "draft.md": null, "final.md": "# A draft\n\nNobody has read this text, and it is long enough to be recognized after a move.\n" }, { squash: true });
-    assert.match(reason(await go(), "inbox-final"), /moved or renamed/);
+    assert.match(reason(await go(), "inbox-draft"), /^It is not published now, so a person decides\.$/);
+    // The same goes for a file that comes into the inbox from another folder.
+    const outside = "# Outside\n\nThis text was pushed to another folder, where Folio does not look at it.\n";
+    await direct({ "../notes/outside.md": outside });
+    await merge({ "../notes/outside.md": null, "outside.md": outside }, { squash: true });
+    assert.match(reason(await go(), "inbox-outside"), /moved or renamed/);
 
     // The site is still published when the pull requests cannot be read.
     github.refusePulls = true;
@@ -7175,6 +7190,13 @@ test("A merged pull request does not approve anything it did not show", async ()
     git("push", "--quiet", "--force", "origin", "main");
     await merge({ "share.md": note(12, picture) });
     await waits(/The history of this branch changed after the last approval/);
+    await settle();
+
+    // A direct edit under the old name does not slip through with the rename that follows it.
+    const slipped = note(12, `${picture}\nNot reviewed.\n`);
+    await direct({ "share.md": slipped });
+    await merge({ "share.md": null, "shared.md": slipped });
+    await waits(/^inbox\/shared\.md was changed in [a-f0-9]{7}, which is not from a merged pull request\.$/);
   });
 
   // A Word file and a ZIP are one opaque change in a pull request.
@@ -7220,6 +7242,247 @@ test("Only a new article uses the commit another article in its file was read at
       "1-2-0": [true, first], "1-1-0": [false, first], "1-0-0": [false, undefined],
     });
   });
+});
+
+test("An article that moved can still be opened at every address it had", async () => {
+  await withPublishDirs(async (center, out) => {
+    const read = (path, site = out) => readFile(join(site, path, "index.html"), "utf8");
+    const leadsTo = async (from, to) => {
+      const page = await read(from.slice(1));
+      assert.ok(page.includes(`<meta http-equiv="refresh" content="0; url=${to}">`), page);
+      assert.ok(page.includes(`<link rel="canonical" href="${to}">`));
+      assert.match(page, /<meta name="robots" content="noindex">/);
+    };
+    const share = (path, extra = {}) => ({ id: "share", path, title: "Share a <note>", body: "Copy the link.", ...extra });
+    const reset = {
+      id: "reset", path: "/help/reset", title: "Reset", related: ["/help/share"], document: { type: "doc", content: [linkParagraph("Share", "/help/share")] },
+    };
+    const policy = { center, out, requireApproval: true, blockOnWarnings: true };
+    const publish = async (articles, options = {}) => {
+      await writeCenterArticles(center, articles);
+      for (const { id } of articles) await approveCenterArticle({ center, id });
+      const report = await publishCenter({ ...policy, ...options });
+      assert.deepEqual(report.blockers, []);
+      assert.deepEqual(report.held, []);
+      return report;
+    };
+    assert.equal((await publish([share("/help/share"), reset])).moved, undefined);
+    const resetPage = await read("help/reset");
+    await publish([share("/help/share-a-note"), reset]);
+    const moved = await publish([share("/guides/share"), reset]);
+    assert.deepEqual(moved.moved, [
+      { id: "share", from: "/help/share", to: "/guides/share" }, { id: "share", from: "/help/share-a-note", to: "/guides/share" },
+    ]);
+    // Both go straight to the page, not from one old address to the next.
+    await leadsTo("/help/share", "/guides/share");
+    await leadsTo("/help/share-a-note", "/guides/share");
+    assert.match(await read("help/share"), /Share a &lt;note&gt;/);
+    // A link in another article still works, and a related name follows the article.
+    assert.deepEqual(moved.linkWarnings, []);
+    const linked = await read("help/reset");
+    assert.match(linked, /<a href="\/help\/share">Share<\/a>/);
+    assert.match(linked, /<li><a href="\/guides\/share">Share a &lt;note&gt;<\/a><\/li>/);
+    assert.equal(linked.replace('<li><a href="/guides/share">', '<li><a href="/help/share">'), resetPage);
+    // Search, the sitemap, and the article list name only the page itself.
+    for (const file of ["sitemap.xml", "articles.json", "search-index.js"]) {
+      const listed = (await readFile(join(out, file), "utf8")).replaceAll('href=\\"/help/share\\"', "").replaceAll('<a href=\\"/help/share\\">', "");
+      assert.doesNotMatch(listed, /share-a-note|"\/help\/share"|<loc>\/help\/share</, file);
+    }
+
+    // The approvals remember the addresses, so a new output has them too. The host's base applies to both sides.
+    const fresh = `${out}-fresh`;
+    await publish([share("/guides/share"), reset], { out: fresh, base: "/docs/" });
+    assert.match(await read("help/share", fresh), /url=\/docs\/guides\/share"/);
+
+    // A new article at an old address is the page people get.
+    const other = { id: "other", path: "/help/share", title: "Another page", body: "This is another page." };
+    const reused = await publish([share("/guides/share"), reset, other]);
+    assert.deepEqual(reused.moved.map(({ from }) => from), ["/help/share-a-note"]);
+    assert.match(await read("help/share"), /This is another page/);
+    // When that one moves on, the address follows the article that had it last.
+    await publish([share("/guides/share"), reset, { ...other, path: "/help/other" }]);
+    await leadsTo("/help/share", "/help/other");
+
+    // A list on the catalog row replaces what Folio found, for a center that came from somewhere else.
+    const catalog = JSON.parse(await readFile(join(center, "catalog.json"), "utf8"));
+    catalog.articles.find(({ id }) => id === "share").movedFrom = ["/hc/en-us/articles/42-share", "not an address"];
+    await writeFile(join(center, "catalog.json"), JSON.stringify(catalog));
+    assert.deepEqual((await publishCenter(policy)).moved.map(({ from }) => from), ["/hc/en-us/articles/42-share", "/help/share"]);
+    await leadsTo("/hc/en-us/articles/42-share", "/guides/share");
+
+    // An article that is taken down does not leave a page that leads nowhere.
+    await writeCenterArticles(center, [share("/guides/share", { publishable: false }), reset, { ...other, path: "/help/other" }]);
+    const down = await publishCenter({ ...policy, blockOnWarnings: false });
+    assert.deepEqual(down.moved.map(({ id }) => id), ["other"]);
+  });
+});
+
+test("An article published without an approval keeps its old addresses", async () => {
+  await withPublishDirs(async (center, out) => {
+    const article = (path) => ({ id: "share", path, title: "Share", body: "Copy the link." });
+    for (const path of ["/help/one", "/help/two", "/help/three"]) {
+      await writeCenterArticles(center, [article(path)]);
+      runPublishCenter(center, out);
+    }
+    const again = runPublishCenter(center, out);
+    assert.deepEqual(again.changes.files, { added: [], updated: [], removed: [] });
+    assert.deepEqual(again.moved.map(({ from, to }) => [from, to]), [["/help/one", "/help/three"], ["/help/two", "/help/three"]]);
+    // Two addresses that differ only in case are one folder on many computers.
+    await writeCenterArticles(center, [article("/help/One")]);
+    assert.deepEqual(runPublishCenter(center, out).moved.map(({ from }) => from), ["/help/three", "/help/two"]);
+  });
+});
+
+test("A reader who follows an old address reaches the page and the heading, and a wrong one offers search", async () => {
+  await withPublishDirs(async (center, out) => {
+    const article = (path) => ({
+      id: "share", path, title: "Share a note",
+      document: { type: "doc", content: [
+        { type: "heading", attrs: { level: 2, stableAnchor: "stop-sharing" }, content: [{ type: "text", text: "Stop sharing" }] },
+        ...centerParagraph("Turn off the link.").content,
+      ] },
+    });
+    await writeCenterArticles(center, [article("/help/share")]);
+    runPublishCenter(center, out, ["--base", "/docs/"]);
+    await writeCenterArticles(center, [article("/guides/share")]);
+    const checked = await publishCenter({ center, out, base: "/docs/", verifyStaged: verifyStagedSite });
+    assert.equal(checked.verification.status, "passed", JSON.stringify(checked.verification));
+
+    const server = createStagedSiteServer({ directory: out, base: "/docs/", files: await publicFiles(out) });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    const browser = await chromium.launch();
+    try {
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const page = await browser.newPage();
+      const problems = [];
+      page.on("pageerror", (error) => problems.push(error.message));
+      page.on("console", (message) => { if (message.type() === "error") problems.push(message.text()); });
+      await page.goto(`${origin}/docs/help/share`);
+      await expect(page).toHaveURL(`${origin}/docs/guides/share/`);
+      await page.goto(`${origin}/docs/help/share#stop-sharing`);
+      await expect(page).toHaveURL(/\/docs\/guides\/share\/#stop-sharing$/u);
+      await expect(page.locator(":target")).toHaveText("Stop sharing");
+      // Without scripts, the page still sends the reader on.
+      const plain = await (await browser.newContext({ javaScriptEnabled: false })).newPage();
+      await plain.goto(`${origin}/docs/help/share`);
+      await expect(plain).toHaveURL(`${origin}/docs/guides/share/`);
+
+      await page.goto(`${origin}/docs/404.html`);
+      await expect(page.locator("main h1")).toHaveText("Page not found");
+      await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex");
+      await page.locator("[data-center-search]").fill("turn off the link");
+      await page.locator("[data-center-search-results] a").first().click();
+      await expect(page).toHaveURL(/\/docs\/guides\/share/u);
+      assert.deepEqual(problems, []);
+    } finally {
+      await browser.close();
+      await new Promise((done) => server.close(done));
+    }
+  });
+});
+
+test("A renamed inbox file keeps its article, and its old address leads to the new one", async () => {
+  await withCenterFixture(async (root) => {
+    const [center, inbox] = [join(root, "center"), join(root, "inbox")];
+    const config = join(root, "folio-local.json");
+    await mkdir(center);
+    await mkdir(join(inbox, "setup"), { recursive: true });
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site", blockOnWarnings: true }));
+    const put = (file, text) => writeFile(join(inbox, file), text);
+    const move = async (from, to) => {
+      await mkdir(dirname(join(inbox, to)), { recursive: true });
+      await rename(join(inbox, from), join(inbox, to));
+    };
+    const call = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], { encoding: "utf8" });
+    const run = () => {
+      const result = call("run", config);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      return JSON.parse(result.stdout);
+    };
+    const statuses = ({ intake }) => Object.fromEntries(intake.articles.map(({ file, id, status, from }) => [file, [id, status, ...(from ? [from] : [])]]));
+    const page = (path) => readFile(join(root, "site", path, "index.html"), "utf8");
+    const share = (hours) => `# Share a note\n\nOpen the note, choose Share, and copy the link.\n\nA link lasts ${hours} hours.\n`;
+    await put("share.md", share(6));
+    await put("reset.md", "# Reset a password\n\nOpen the email. See [Share a note](share.md).\n");
+    await put("setup/install.md", "# Install the app\n\nDownload the installer and open it.\n");
+    run();
+    const ids = ["inbox-share", "inbox-reset", "inbox-setup-install"];
+    for (const id of ids) await approveCenterArticle({ center, id });
+    run();
+    const resetPage = await page("guides/reset");
+
+    // Readers keep the old page until the move is approved. The article that links to it does not need another look.
+    await move("share.md", "sharing/share-a-note.md");
+    await put("sharing/share-a-note.md", share(4));
+    const waiting = run();
+    assert.deepEqual(statuses(waiting), {
+      "reset.md": ["inbox-reset", "unchanged"], "setup/install.md": ["inbox-setup-install", "unchanged"],
+      "sharing/share-a-note.md": ["inbox-share", "moved", "share.md"],
+    });
+    assert.deepEqual(waiting.publish.held.map(({ id, path }) => [id, path]), [["inbox-share", "/guides/share"]]);
+    assert.match(await page("guides/share"), /6 hours/);
+    const review = call("review", config, "--short").stdout;
+    assert.match(review, /- Address: \/guides\/share\n\+ Address: \/guides\/sharing\/share-a-note\n/);
+    assert.match(review, /- A link lasts 6 hours\.\n\+ A link lasts 4 hours\./);
+    await approveCenterArticle({ center, id: "inbox-share" });
+    assert.equal(run().status, "complete");
+    assert.match(await page("guides/sharing/share-a-note"), /4 hours/);
+    assert.match(await page("guides/share"), /url=\/guides\/sharing\/share-a-note"/);
+    assert.equal(await page("guides/reset"), resetPage);
+
+    // The next edit and the next move are still the same article.
+    await put("sharing/share-a-note.md", share(3));
+    assert.deepEqual(statuses(run())["sharing/share-a-note.md"], ["inbox-share", "updated"]);
+    await move("sharing/share-a-note.md", "share-notes.md");
+    assert.deepEqual(statuses(run())["share-notes.md"], ["inbox-share", "moved", "sharing/share-a-note.md"]);
+    await approveCenterArticle({ center, id: "inbox-share" });
+    run();
+    for (const old of ["guides/share", "guides/sharing/share-a-note"]) assert.match(await page(old), /url=\/guides\/share-notes"/);
+
+    // A new file with the old name is a new article with an ID of its own. It takes the address once it is approved.
+    await put("share.md", "# Share a folder\n\nFolders are shared in a different way. Ask an administrator.\n");
+    assert.deepEqual(statuses(run())["share.md"], ["inbox-share-2", "added"]);
+    await approveCenterArticle({ center, id: "inbox-share-2" });
+    run();
+    assert.match(await page("guides/share"), /Ask an administrator/);
+    assert.deepEqual(statuses(run())["share.md"], ["inbox-share-2", "unchanged"]);
+
+    // The same name after another separator is the same ID, which was an error before.
+    await move("setup/install.md", "setup-install.md");
+    assert.deepEqual(statuses(run())["setup-install.md"], ["inbox-setup-install", "moved", "setup/install.md"]);
+
+    // A different text is a new article. The old page stays, and the report names it.
+    await rm(join(inbox, "reset.md"));
+    await put("passwords.md", "# Passwords\n\nA password has at least twelve characters. It expires every year, on the day you set it.\n");
+    const replaced = run();
+    assert.deepEqual(statuses(replaced)["passwords.md"], ["inbox-passwords", "added"]);
+    assert.deepEqual(replaced.intake.missing, [{ file: "reset.md", id: "inbox-reset" }]);
+    assert.match(call("review", config, "--short").stdout, /reset\.md was deleted, but the page of inbox-reset is still public\./);
+    assert.match(await page("guides/reset"), /Open the email/);
+    // Removing the row takes the page down, and it does not come back.
+    const catalog = JSON.parse(await readFile(join(center, "catalog.json"), "utf8"));
+    await writeFile(join(center, "catalog.json"), JSON.stringify({ ...catalog, articles: catalog.articles.filter(({ id }) => id !== "inbox-reset") }));
+    assert.equal(run().intake.missing, undefined);
+    run();
+    await assert.rejects(page("guides/reset"), /ENOENT/);
+  });
+});
+
+test("A file that fits two missing articles equally well stays a new article", () => {
+  const item = (file, ...lines) => ({ file, title: lines[0], document: { type: "doc", content: lines.slice(1).map((text) => centerParagraph(text).content[0]) } });
+  const match = (missing, added) => Object.fromEntries(matchMovedFiles(missing, added));
+  const stub = ["Coming soon", "This page is not written yet."];
+  assert.deepEqual(match([item("a.md", ...stub), item("b.md", ...stub)], [item("c.md", ...stub)]), {});
+  // The file name settles it when a whole folder moves.
+  assert.deepEqual(match([item("old/a.md", ...stub), item("old/b.md", ...stub)], [item("new/a.md", ...stub), item("new/b.md", ...stub)]), {
+    "new/a.md": "old/a.md", "new/b.md": "old/b.md",
+  });
+  const text = ["Share a note", "Open the note and choose Share.", "Copy the link and send it.", "A link lasts 6 hours."];
+  assert.deepEqual(match([item("a.md", ...text)], [item("b.md", ...text.slice(0, 3), "A link lasts 4 hours.")]), { "b.md": "a.md" });
+  assert.deepEqual(match([item("a.md", ...text)], [item("b.md", text[0], "Notes are private.", "Nobody else can read them.")]), {});
+  // Two new files can look like the one that is gone. The closer one is the article.
+  assert.deepEqual(match([item("a.md", ...text)], [item("b.md", ...text.slice(0, 3), "Links do not expire."), item("c.md", ...text)]), { "c.md": "a.md" });
 });
 
 test("Local workflow imports Markdown and images, publishes approved revisions, and protects edited articles", async () => {
@@ -7395,7 +7658,7 @@ test("Local browser verification blocks a staged search failure and preserves th
       return JSON.parse(result.stdout);
     };
     for (const id of samplePublishedIds) approve(id);
-    assert.deepEqual(run(0).publish.verification, { status: "passed", pages: 8, images: 1, headingLinks: 1, failures: [] });
+    assert.deepEqual(run(0).publish.verification, { status: "passed", pages: 9, images: 1, headingLinks: 1, failures: [] });
     assert.deepEqual(run(0).publish.verification, { status: "skipped", reason: "output is unchanged" });
     const before = await publicText(out);
 

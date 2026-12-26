@@ -52,7 +52,6 @@ jobs:
             await rm("dist-pages/help", { recursive: true, force: true });
             await copyFile("docs/social-preview.png", "dist-pages/social-preview.png");
             await writeFile("dist-pages/.nojekyll", "");
-            await copyFile("dist-pages/index.html", "dist-pages/404.html");
             for (const route of guidePaths) {
               const slug = route.replace(/^\/+|\/+$/g, "");
               if (slug) await copyFile("dist-pages/index.html", `dist-pages/${slug}.html`);
@@ -65,7 +64,7 @@ jobs:
       - name: Build and verify the public help center
         run: |
           node --input-type=module <<'NODE'
-          import { unlink } from "node:fs/promises";
+          import { copyFile, unlink } from "node:fs/promises";
           import { publishCenter } from "./scripts/publish-center.mjs";
           import { verifyStagedSite } from "./scripts/verify-staged-site.mjs";
 
@@ -82,6 +81,8 @@ jobs:
             throw new Error("The help center failed verification.");
           }
           await unlink(`${out}/.folio-publish-manifest`);
+          // GitHub Pages has one page for every address that does not exist. This one works from any address.
+          await copyFile(`${out}/404.html`, "dist-pages/404.html");
           NODE
 
       - name: Configure Pages

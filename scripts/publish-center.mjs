@@ -573,6 +573,7 @@ const classifyRows = async (centerRoot, articles, { approvalId, includeDrafts = 
       updated: updatedStamp(entry.row.updated),
       document: raw?.document?.value && typeof raw.document.value === "object" ? raw.document.value : { type: "doc", content: [] },
       related,
+      ...(Array.isArray(entry.row.movedFrom) ? { movedFrom: entry.row.movedFrom.map(normalizeCatalogPath).filter(Boolean) } : {}),
       publishable: raw.publishable === true,
       profile: raw.profile,
       confidence: raw.confidence,
@@ -863,7 +864,7 @@ const themeFont = (font) => (
 const renderPage = ({
   title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, siteLinks = [], crumbs = [],
   theme = DEFAULT_THEME, logoSrc = "",
-  lang = "en", description = "", canonical = "",
+  lang = "en", description = "", canonical = "", listed = true,
 }) => {
   const logo = logoSrc
     ? `<img class="site-logo" src="${escapeHTML(logoSrc)}" alt="">`
@@ -877,6 +878,7 @@ const renderPage = ({
   const layout = themeLayout(theme.layout);
   const descriptionTag = description ? `<meta name="description" content="${escapeHTML(description)}">\n` : "";
   const canonicalTag = canonical ? `<link rel="canonical" href="${escapeHTML(canonical)}">\n` : "";
+  const robots = listed ? "" : `<meta name="robots" content="noindex">\n`;
   const openGraph = [
     `<meta property="og:title" content="${escapeHTML(title)}">`,
     description ? `<meta property="og:description" content="${escapeHTML(description)}">` : "",
@@ -888,7 +890,7 @@ const renderPage = ({
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
 <title>${escapeHTML(title)}</title>
-${descriptionTag}${canonicalTag}${openGraph}
+${descriptionTag}${canonicalTag}${robots}${openGraph}
 <style>
   :root { --folio-background: ${theme.background}; --folio-text: ${theme.text}; --folio-link: ${theme.link}; --folio-font: ${themeFont(theme.font)}; }
   body { margin: 0; background: var(--folio-background); color: var(--folio-text); font: 1.05rem/1.5 var(--folio-font); }
@@ -957,6 +959,29 @@ ${main}
 </html>
 `;
 };
+
+// A static host cannot answer an old address with a redirect, so a small page sends readers on. A page refresh drops the
+// part after #, which names a heading. The script keeps it, and the link works without either.
+const MOVED_SCRIPT = `const link = document.querySelector("link[rel=canonical]");
+if (link && location.hash) location.replace(link.href + location.hash);
+`;
+const renderMoved = ({ title, siteTitle, href, scriptSrc, lang }) => `<!doctype html>
+<html lang="${escapeHTML(lang)}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
+<title>${escapeHTML(title)} · ${escapeHTML(siteTitle)}</title>
+<link rel="canonical" href="${escapeHTML(href)}">
+<meta name="robots" content="noindex">
+<script src="${escapeHTML(scriptSrc)}"></script>
+<meta http-equiv="refresh" content="0; url=${escapeHTML(href)}">
+</head>
+<body>
+<p>This page moved to <a href="${escapeHTML(href)}">${escapeHTML(title)}</a>.</p>
+</body>
+</html>
+`;
 
 const fileHash = (contents) => createHash("sha256").update(contents).digest("hex");
 
@@ -1403,7 +1428,7 @@ const parseArgs = (argv) => {
 };
 
 // Resolve links as a browser would when an article is served from its index directory.
-const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, skipped }) => {
+const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, skipped, moved }) => {
   const origin = "https://folio.invalid";
   const normalizePath = (path) => path.replace(/%[0-9a-f]{2}/giu, (encoded) => {
     const char = String.fromCharCode(Number.parseInt(encoded.slice(1), 16));
@@ -1415,6 +1440,7 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
   const pages = new Map([[addressOf(base), new Set()]]);
   for (const slug of slugFor.values()) pages.set(addressOf(categoryHref(base, slug)), new Set());
   for (const { article, anchors } of articleReferences) pages.set(addressOf(article.href), anchors);
+  for (const { href, to } of moved) pages.set(addressOf(href), pages.get(addressOf(to)));
   const assets = new Set(["search-index.js", ...Array.from(imageFiles.values(), (image) => image.file)]
     .map((file) => addressOf(siteFileHref(base, file))));
   const unpublished = new Set(skipped.filter((row) => (
@@ -1451,11 +1477,12 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
   return warnings;
 };
 
-const renderRelatedArticles = (article, context, addressable) => {
+const renderRelatedArticles = (article, context, addressable, moved) => {
   const names = relatedNames(article.related);
   if (!names.length) return "";
   const byId = new Map(addressable.map((item) => [item.id, item]));
-  const byPath = new Map(addressable.map((item) => [item.path, item]));
+  // A name that is an article's old address leads to the article.
+  const byPath = new Map([...moved.map(({ from, id }) => [from, byId.get(id)]), ...addressable.map((item) => [item.path, item])]);
   const items = [];
   const seen = new Set();
   for (const name of names) {
@@ -1506,7 +1533,7 @@ const renderPreviewFigure = (article, context) => {
 
 const renderPublicSite = ({
   published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, siteLinks = [], locale = "",
-  description = "", theme = DEFAULT_THEME, logoFile = "", addressable = [],
+  description = "", theme = DEFAULT_THEME, logoFile = "", addressable = [], moved = [],
 }) => {
   const files = new Map();
   const articleReferences = [];
@@ -1547,7 +1574,7 @@ const renderPublicSite = ({
       unresolvedRelated: [],
     };
     const articleBody = renderBlocks(publicArticleBlocks(article), context);
-    const related = renderRelatedArticles(article, context, addressable);
+    const related = renderRelatedArticles(article, context, addressable, moved);
     const body = [articleBody, related].filter(Boolean).join("\n");
     publicArticles.push({
       id: article.id,
@@ -1636,6 +1663,24 @@ ${body}`;
     description,
     canonical: homeHref,
   }));
+  add("404.html", renderPage({
+    title: `Page not found · ${siteTitle}`,
+    siteTitle,
+    main: `<h1>Page not found</h1>\n<p>This address does not have a page. Search for what you need, or start from <a href="${escapeHTML(homeHref)}">the home page</a>.</p>`,
+    searchSrc,
+    homeHref,
+    categoryLinks,
+    helpHref,
+    siteLinks,
+    theme,
+    logoSrc,
+    lang,
+    listed: false,
+  }));
+  if (moved.length) add("moved.js", MOVED_SCRIPT);
+  for (const { file, to, title } of moved) {
+    add(file, renderMoved({ title, siteTitle, href: to, scriptSrc: siteFileHref(base, "moved.js"), lang }));
+  }
   add("search-index.js", renderSearchScript(published));
   const sitemapLocs = [
     homeHref,
@@ -1681,13 +1726,36 @@ const BROKEN_REFERENCE = "a link or picture does not work";
 // Rows a person left out on purpose. They never hold anything back.
 const LEFT_OUT_ON_PURPOSE = new Set(["not publishable", "the search page has no answer yet"]);
 
+// Old addresses that nothing uses now, each with the page it leads to. An article's own list replaces what Folio found.
+const findMoved = ({ published, slugFor, addresses, base }) => {
+  // Compared without case, because two such folders are one folder on many computers.
+  const taken = new Set(["index.html", ...published.map(({ file }) => file.toLowerCase()), ...[...slugFor.values()].map((slug) => `categories/${slug}/index.html`)]);
+  const byId = new Map(published.map((article) => [article.id, article]));
+  const latest = new Map();
+  for (const { id, from } of [
+    ...addresses.filter(({ id }) => byId.has(id) && !byId.get(id).movedFrom),
+    ...published.flatMap(({ id, movedFrom = [] }) => movedFrom.map((from) => ({ id, from }))),
+  ]) latest.set(from, id);
+  const moved = [];
+  for (const [from, id] of latest) {
+    const { path, href: to, title } = byId.get(id);
+    const href = joinBase(base, from);
+    const file = fileForHref(base, href);
+    if (from === path || taken.has(file.toLowerCase())) continue;
+    taken.add(file.toLowerCase());
+    moved.push({ id, from, path, href, to, title, file });
+  }
+  return moved.toSorted((left, right) => (left.from < right.from ? -1 : 1));
+};
+
 const manifestRevision = (article, base, imageFiles) => {
   const images = collectHashes(article.document).map((hash) => imageFiles.get(hash)?.file || null);
   return fileHash(JSON.stringify([publicationRevision(article), base, images]));
 };
 
 // An approved copy in the shape the page renderer reads. Its pictures are the approved ones, not the current slots.
-const approvedCopy = (snapshot) => ({
+const approvedCopy = (snapshot, article) => ({
+  ...(article?.movedFrom ? { movedFrom: article.movedFrom } : {}),
   ...publicationContent(snapshot),
   related: relatedNames(snapshot.related),
   screenshots: snapshot.screenshots || [],
@@ -1704,7 +1772,6 @@ const readLivePages = async ({ centerRoot, outRoot, manifest, base }) => {
     const { articles: listed } = JSON.parse(await readFile(join(outRoot, "articles.json"), "utf8"));
     for (const { id, updated } of listed) dates.set(id, updated);
   }
-  let approvals;
   const readApprovals = async () => {
     const folder = join(centerRoot, ".folio-approved");
     const names = (await lstatIfPresent(folder))?.isDirectory() ? await readdir(folder) : [];
@@ -1718,6 +1785,7 @@ const readLivePages = async ({ centerRoot, outRoot, manifest, base }) => {
     }
     return snapshots;
   };
+  const approvals = await readApprovals();
   const isShown = async (copy) => {
     if (!articles.has(copy.id)) return false;
     const { files } = await copyImages(centerRoot, [copy]);
@@ -1725,14 +1793,21 @@ const readLivePages = async ({ centerRoot, outRoot, manifest, base }) => {
   };
   // Readers keep the date they see now. An approval saved by an earlier version of Folio has no date of its own.
   const dated = async (copy) => (await isShown(copy) || !copy.updated ? { ...copy, updated: dates.get(copy.id) || "" } : copy);
+  // Every address an article has had: where it was approved, and where readers could open it. The latest one is last, so
+  // when two articles have used one address, it leads to the article that had it most recently.
+  const addresses = [
+    ...approvals.toSorted((left, right) => String(left.updated || "").localeCompare(String(right.updated || ""))),
+    ...(Array.isArray(manifest?.moved) ? manifest.moved : []),
+    ...articles.values(),
+  ].map(({ id, path }) => ({ id: String(id ?? ""), from: normalizeCatalogPath(path) })).filter(({ from }) => from);
   return {
     recorded,
     has: (id) => articles.has(id),
     dated,
+    addresses,
     // The approved copy that readers see now, when Folio still has it.
     copy: async (id) => {
       if (!articles.has(id)) return null;
-      approvals ||= await readApprovals();
       for (const snapshot of approvals.filter((item) => item.id === id)) {
         const copy = approvedCopy(snapshot);
         if (await isShown(copy)) return dated(copy);
@@ -1778,7 +1853,7 @@ export const publishCenter = async ({
         reason = `${STALE_APPROVAL}: ${error.message}`;
         return null;
       });
-      if (snapshot?.id === id) hold(article, reason, await live.dated(approvedCopy(snapshot)));
+      if (snapshot?.id === id) hold(article, reason, await live.dated(approvedCopy(snapshot, article)));
       else blockers.push({ id, path, reason });
     } else if (requireApproval && approvedRevision === undefined) {
       if (live.recorded && !live.has(id)) hold(article, NO_APPROVAL);
@@ -1819,7 +1894,9 @@ export const publishCenter = async ({
         logoFile = logo.file;
       }
     }
+    const moved = findMoved({ published, slugFor, addresses: live.addresses, base: normalizedBase });
     const { files, articleReferences } = renderPublicSite({
+      moved,
       published, slugFor, imageFiles, base: normalizedBase, siteTitle, categoryDescriptions,
       helpHref: publishedLink(helpUrl, normalizedBase),
       siteLinks: siteLinks.map(({ label, url }) => ({ label, href: publishedLink(url, normalizedBase) })),
@@ -1833,10 +1910,10 @@ export const publishCenter = async ({
     });
     const leftOut = [...held.values()].filter(({ page }) => page === "left out").map(({ path }) => ({ path, reason: "not publishable" }));
     const linkWarnings = [
-      ...checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped: [...skipped, ...leftOut] }),
+      ...checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped: [...skipped, ...leftOut], moved }),
       ...articleReferences.flatMap((item) => item.unresolvedRelated),
     ];
-    return { collisions, slugFor, published, imageFiles, omittedImages, logoFile, files, articleReferences, linkWarnings };
+    return { collisions, slugFor, published, imageFiles, omittedImages, logoFile, files, articleReferences, linkWarnings, moved };
   };
   let site = await compose();
   // A changed article with a broken link or picture goes back to the page readers have. Each article is tried once.
@@ -1859,7 +1936,7 @@ export const publishCenter = async ({
     if (!changed) break;
     site = await compose();
   }
-  const { collisions, slugFor, published, imageFiles, omittedImages, logoFile, files, articleReferences, linkWarnings } = site;
+  const { collisions, slugFor, published, imageFiles, omittedImages, logoFile, files, articleReferences, linkWarnings, moved } = site;
   blockers.unshift(...collisions);
   if (blockOnWarnings && (omittedImages.length || linkWarnings.length)) {
     blockers.push({ reason: "publish policy blocks link or image warnings" });
@@ -1871,6 +1948,8 @@ export const publishCenter = async ({
     format: SITE_FORMAT,
     files: Object.fromEntries(Array.from(files, ([path, contents]) => [path, fileHash(contents)])),
     articles: manifestArticles,
+    // An article published without an approval has no other record of where it was.
+    ...(moved.length ? { moved: moved.map(({ id, from }) => ({ id, path: from })) } : {}),
   };
   const changes = comparePlan(baseline.manifest, manifest);
   const removed = changes.articles.removed.length;
@@ -1882,6 +1961,7 @@ export const publishCenter = async ({
     base: normalizedBase,
     published: published.map(({ id, path, href, file }) => ({ id, path, href, file })),
     held: [...held.values()],
+    ...(moved.length ? { moved: moved.map(({ id, from, path }) => ({ id, from, to: path })) } : {}),
     skipped,
     omittedImages,
     linkWarnings,
@@ -1921,6 +2001,7 @@ export const publishCenter = async ({
       const pages = [
         { href: normalizedBase, title: siteTitle },
         ...Array.from(slugFor, ([title, slug]) => ({ href: categoryHref(normalizedBase, slug), title })),
+        { href: siteFileHref(normalizedBase, "404.html"), title: "Page not found" },
         ...articleReferences.map(({ article, anchors, images }) => ({
           href: article.href,
           title: article.title,
@@ -1934,6 +2015,7 @@ export const publishCenter = async ({
           base: normalizedBase,
           files: [...files.keys()],
           pages,
+          moved: moved.map(({ href, to, title }) => ({ from: href, to, title })),
           searchArticle: published[0] && { title: published[0].title, href: published[0].href },
         });
         if (!["passed", "failed"].includes(report.verification?.status)) {

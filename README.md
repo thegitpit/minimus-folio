@@ -100,7 +100,7 @@ For each article you want to publish, select **Publishable for the public site**
 node scripts/publish-center.mjs --center center --out help-site
 ```
 
-`--base` defaults to `/` and prefixes published links. Use `--base /minimus-folio/` when the site is hosted on a subpath. If that base repeats the start of an article path, such as `--base /help/` with a path of `/help/save-and-export`, the page stays at `/help/save-and-export` and its file is `save-and-export/index.html` in the public directory. Serve the public directory at the base, so that its `index.html` opens at `/help/`. Folio does not publish when an article would take the address of the home page or of another article. The public directory contains `index.html`, category pages, one folder per article, copied images, `search-index.js`, `articles.json`, `sitemap.xml`, and `robots.txt`. `articles.json` lists the published articles with title, HTML body, public URL, updated time, and `draft: false`. Drafts stay out of it. Set `locale` on `catalog.json`, such as `"en"`, when the list and the HTML language should name a language. An optional `description` is the home page summary. Each article page uses its opening paragraph, and a category page uses its category description. Pages also get a canonical link and local `og:title` and `og:description` tags. Folio does not know the public host, so those links are the publish path. Page links, images, the logo, and the search script all start with the base, so they work whether or not the host adds a slash to the end of page addresses. Published pages use `connect-src 'none'` and `script-src 'self'`. There is no Open Graph image and no analytics or chat script.
+`--base` defaults to `/` and prefixes published links. Use `--base /minimus-folio/` when the site is hosted on a subpath. If that base repeats the start of an article path, such as `--base /help/` with a path of `/help/save-and-export`, the page stays at `/help/save-and-export` and its file is `save-and-export/index.html` in the public directory. Serve the public directory at the base, so that its `index.html` opens at `/help/`. Folio does not publish when an article would take the address of the home page or of another article. The public directory contains `index.html`, category pages, one folder per article, a page for each [old address](#move-an-article), `404.html`, copied images, `search-index.js`, `articles.json`, `sitemap.xml`, and `robots.txt`. `articles.json` lists the published articles with title, HTML body, public URL, updated time, and `draft: false`. Drafts stay out of it. Set `locale` on `catalog.json`, such as `"en"`, when the list and the HTML language should name a language. An optional `description` is the home page summary. Each article page uses its opening paragraph, and a category page uses its category description. Pages also get a canonical link and local `og:title` and `og:description` tags. Folio does not know the public host, so those links are the publish path. Page links, images, the logo, and the search script all start with the base, so they work whether or not the host adds a slash to the end of page addresses. Published pages use `connect-src 'none'` and `script-src 'self'`. There is no Open Graph image and no analytics or chat script.
 
 Readers can enter keywords or a question. Search ranks published articles by how many query words they match and gives titles and headings more weight than body text. When no article matches every search term, partial matches can still appear. Results show the article title, category, and a short excerpt. Search runs in the browser using the index generated at publish time.
 
@@ -119,6 +119,25 @@ A publish stops when it would remove three or more articles and more than half o
 The report lists published articles, skipped rows, omitted images, and link warnings. Rows with missing review files, mismatched IDs, or duplicate paths may be skipped. A missing image sidecar leaves that image out. The source review files and Storyblok exports remain outside the public directory.
 
 Check `linkWarnings` for missing or unpublished pages and missing headings. Each warning identifies the source, link text, and destination. Folio preserves Writer's heading anchors and checks links within the published site.
+
+### Move an article
+
+When an article gets a new address, its old address leads to the new one. That works for a renamed inbox file and for a changed `path` in `catalog.json`. Folio finds the old addresses in the approvals it keeps, so they also work in a new output directory. An article published without an approval keeps them in the published site.
+
+- Every old address goes straight to the page, and a link to a heading still reaches it. The old address is left out of search, the sitemap, and `articles.json`.
+- Links to the old address in other articles keep working, and are not link warnings.
+- When another article takes an old address, readers get that article.
+- When an article is taken down, its old addresses go with it.
+
+These are small pages, because a static host cannot answer with a redirect. A search engine can take longer to follow them.
+
+To choose the addresses yourself, list them as `movedFrom` on the article's row in `catalog.json`. That list replaces what Folio found. Use it to keep links from another help center working, or set it to `[]` to drop them all.
+
+```json
+{ "id": "share", "path": "/guides/share", "category": "Guides", "movedFrom": ["/hc/en-us/articles/42-share"] }
+```
+
+`404.html` has the search and the categories. GitHub Pages and most static hosts show it for an address that does not exist, when it is at the top of the site.
 
 ### Roll back a publish
 
@@ -341,7 +360,7 @@ node scripts/folio-local.mjs approve folio-local.json inbox-getting-started --re
 node scripts/folio-local.mjs run folio-local.json
 ```
 
-Intake gives each Markdown file a stable center ID from its path inside the inbox and stores referenced images by hash. A section marker and a local image stay on that center article. Open the center folder in Writer and choose the article labeled Inbox. A file at the top of the inbox keeps an ID from its filename, such as `inbox-getting-started`. Repeated inputs reuse the existing draft and image files. A changed inbox file that would overwrite a separate center edit is reported as a conflict. The center article stays as it is, and the other articles are still written and published. When both copies say the same thing, the conflict clears itself.
+Intake gives each Markdown file a stable center ID from its path inside the inbox and stores referenced images by hash. A section marker and a local image stay on that center article. Open the center folder in Writer and choose the article labeled Inbox. A file at the top of the inbox keeps an ID from its filename, such as `inbox-getting-started`. A renamed or moved file keeps the article it made, when at least 70% of its text is the same. The article keeps its ID and its approval history, and the new address needs an approval. Until then readers have the old page. A file with a different text becomes a new article, and the page of the old file stays public. The report lists it in `intake.missing`. To take that page down, remove its row from `catalog.json`. Repeated inputs reuse the existing draft and image files. A changed inbox file that would overwrite a separate center edit is reported as a conflict. The center article stays as it is, and the other articles are still written and published. When both copies say the same thing, the conflict clears itself.
 
 To settle a conflict, compare the two copies, then keep one.
 

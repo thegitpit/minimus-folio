@@ -2,8 +2,8 @@
 question: "What has to change for Folio to keep a help center correct and live without someone watching it?"
 date: 2026-12-25
 actors: [Claude Code]
-decision: "Build steps 1 to 3. Steps 4 to 7 are open."
-next_action: "Chris decides whether a merged change can count as approval (step 4), and when to release the version that has the GitHub Action."
+decision: "Build steps 1 to 3, and let a merged pull request count as approval. The rest of steps 4 and 5, and steps 6 and 7, are open."
+next_action: "Chris decides when to release the version that has the GitHub Action."
 ---
 
 # Can Folio be set up once and left alone?
@@ -27,14 +27,15 @@ Folio already runs unattended in one place. `.github/workflows/pages.yml` builds
 
 Steps 1 and 2 are built. They change the results of U-01 to U-08 and U-11. The table below still shows what happened at `01c6cb8`.
 
-- U-02 is only partly solved. An edit no longer blocks the other articles, but no setting lets a trusted source skip approval. That is step 4.
+- U-02 is solved for people who publish from GitHub. An edit no longer blocks the other articles, and `approveMergedChanges` lets a merged pull request approve one. On a computer, every change still needs an approval.
 - A broken link still stops the site when the page that has the link did not change, for example when another article was removed.
 - Approvals now go out one at a time, and Folio keeps one earlier build. Rollback therefore takes back less than it did.
 
 Step 3 is built. The action in `action.yml` is the package this note asked for, so nothing has to be installed. `init` writes the files, and the workflow file alone is enough to start.
 
 - It removes the laptop, the lock, the restart, and the hosting problems for people who use it. A failed run can send an email.
-- Approval no longer needs a terminal: a person pastes a line from the run summary. Every change still needs its own approval. That is step 4.
+- Approval no longer needs a terminal: a person pastes a line from the run summary. Every change needs its own approval unless `approveMergedChanges` is on.
+- With `approveMergedChanges`, a merged pull request approves the articles it changed. It is off by default. The other parts of step 4, an Approve button in Writer and approving an import as one batch on a computer, are open.
 - An article edited in both the inbox and the center still needs `reconcile` on a computer with Folio.
 - A test help center in a separate repository was published to GitHub Pages this way. Setup, approval in the browser, holding an unapproved edit, and publishing it after approval all worked. Approving one of two waiting edits was not tried there.
 - That test found two gaps. Nobody was told when an article was waiting, and the error with Pages off did not say what to do. The action now keeps an issue open while a person is needed, and names the setting to change. This is the part of step 5 that tells someone. The rest of step 5 is open.

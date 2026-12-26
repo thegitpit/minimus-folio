@@ -404,7 +404,7 @@ const publishedPassages = (body) => body
     .replace(/\s+/gu, " ").trim())
   .filter(Boolean);
 
-const collectHashes = (document) => {
+export const collectHashes = (document) => {
   const hashes = [];
   const walk = (node) => {
     if (!node || typeof node !== "object") return;

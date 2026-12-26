@@ -194,10 +194,12 @@ concurrency:
   group: help-center
   queue: max
 
-# contents saves drafts, approvals, and the site. issues says when something is waiting. The others deploy to Pages.
+# contents saves drafts, approvals, and the site. issues says when something is waiting. pull-requests is read only when
+# approveMergedChanges is on. The others deploy to Pages.
 permissions:
   contents: write
   issues: write
+  pull-requests: read
   pages: write
   id-token: write
 
@@ -244,6 +246,23 @@ Each run does the same work as [`run`](#run-the-workflow-locally), with the same
 
 To use another host, remove the `environment` block, the `upload-pages-artifact` and `deploy-pages` steps, and the `pages: true` line. Set `base` in the config if the site is not at the top of its address. Then deploy `${{ steps.folio.outputs.site }}` or the `folio-site` branch.
 
+#### Let a merged pull request approve an article
+
+Every change needs its own approval by default. If you already review changes in pull requests, set `"approveMergedChanges": true` in `folio-local.json`. Merging a pull request into the default branch then approves the articles it changed, and they are published by the same run. A new article is published too, so finish it before you merge.
+
+Folio approves only what the pull request showed. The article waits, and the run summary says why, in these cases.
+
+- Any change to its text since the last approval was pushed directly, or another change to it is still waiting.
+- It shows a picture that was last changed outside a merged pull request.
+- The file was moved or renamed, because GitHub shows that without the text.
+- The file is a Word document or a ZIP.
+- The article was edited in the center.
+- Its text changed more than 30 times since the last approval.
+
+Folio checks that the pull request was merged, not that someone else reviewed it. To require a review, protect the default branch in GitHub. Only the GitHub Action uses this setting. `run` and `watch` on a computer still wait for an approval. The approval is saved with the pull request number and the person who merged it.
+
+This needs a version of the action after `v1.2.1`. Earlier versions ignore the setting. The workflow also needs the `pull-requests: read` permission, which the file above has.
+
 ### Run the workflow locally
 
 Run the workflow commands from the source checkout with Node.js 24+ and [the dependencies installed](#build-from-source). The portable archive includes the standalone publisher. The intake, review queue, watcher, and generators run from the source checkout.
@@ -287,6 +306,7 @@ Paths are relative to the config file. Keep the inbox, center, output, and repor
 | `requireApproval` | `true` | Holds each eligible article until it is approved, including guides in a sample-center copy |
 | `blockOnWarnings` | `false` | Holds a changed article that has a link warning or a missing image. Stops the publish when the page did not change, such as when another article it links to was removed |
 | `verifySite` | `false` | Runs Chromium checks before installing a changed site |
+| `approveMergedChanges` | `false` | Lets a merged pull request approve the articles it changed. Only the [GitHub Action](#let-a-merged-pull-request-approve-an-article) uses it |
 | `patternReference` | Disabled | Use `report` to inspect the rule or `approve` to enable it and require browser verification |
 
 Stage the inbox and open the review queue.
@@ -597,7 +617,7 @@ From a clean Git commit, run `corepack pnpm package:demo` to create the archive,
 - `center-library.js`, `center-folder.js` — Center article registry, folder open and save, and the publishable mark.
 - `scripts/publish-center.mjs` — Plans publication, approves article revisions, and installs or rolls back verified public builds.
 - `scripts/folio-local.mjs`, `scripts/inbox-files.mjs`, `scripts/watch-local.mjs`, `scripts/verify-staged-site.mjs` — Markdown intake, review queue, local watcher, and Chromium verification.
-- `action.yml`, `scripts/folio-action.mjs`, `scripts/action-summary.mjs`, `scripts/github-help-center.mjs`, `scripts/init-center.mjs` — The GitHub Action that runs the workflow in a repository, its run summary, its Pages address and issue, and the `init` command that sets one up.
+- `action.yml`, `scripts/folio-action.mjs`, `scripts/action-summary.mjs`, `scripts/github-help-center.mjs`, `scripts/merged-approval.mjs`, `scripts/init-center.mjs` — The GitHub Action that runs the workflow in a repository, its run summary, its Pages address and issue, its check of merged pull requests, and the `init` command that sets one up.
 - `scripts/generate-release-notes.mjs`, `scripts/app-workflow.mjs`, `scripts/search-gaps.mjs`, `scripts/issue-export.mjs`, `scripts/desk-export.mjs`, `scripts/pattern-reference.mjs` — Generators for release-note drafts, the app workflow check, the search-gap check, a saved issue export, a Zendesk article file, and the section pattern reference.
 - `build.mjs`, `demo/`, `scripts/package-demo.mjs`, `verify.test.mjs`, `demo-path.test.mjs` — Offline bundling, local demo server, sample center, allowlist checks, archive packaging, and end-to-end Playwright verification. `build.mjs` bundles `app.js`, so imported modules ship with that file. `publish-center.mjs` is copied beside the demo and is not part of that bundle. Static files copied into `dist-demo/` still have to match `demo/package-allowlist.json`.
 

@@ -10,6 +10,7 @@ import { annotation, describeProblems, describeRun, OUTCOME, plural } from "./ac
 import { readConfig, readWaitingArticles, runLocalWorkflow } from "./folio-local.mjs";
 import { createGitHub, readPagesBase, syncWaitingIssue } from "./github-help-center.mjs";
 import { CONFIG_FILE, initHelpCenter } from "./init-center.mjs";
+import { createMergedReview } from "./merged-approval.mjs";
 import { approveCenterArticle, readCenterRevisions } from "./publish-center.mjs";
 
 const run = promisify(execFile);
@@ -53,17 +54,21 @@ const hasStagedChanges = async (git, folder) => (
   (await git(["diff", "--cached", "--quiet"], { folder, allow: [1] })).code === 1
 );
 
-// Saves drafts and approvals next to the articles. Someone may have pushed while this run was working.
-const saveCenter = async ({ git, branch, paths, message, author }) => {
+// Saves drafts and approvals next to the articles.
+const commitCenter = async ({ git, paths, message, author }) => {
   const present = [];
   for (const path of paths) if (await exists(path)) present.push(path);
   await git(["add", "--", ...present]);
-  if (!await hasStagedChanges(git)) return false;
-  await git(["commit", "--quiet", `--author=${author}`, "-m", message]);
+  if (await hasStagedChanges(git)) await git(["commit", "--quiet", `--author=${author}`, "-m", message]);
+};
+
+// Someone may have pushed while this run was working.
+const pushCenter = async ({ git, branch, head }) => {
+  if ((await git(["rev-parse", "HEAD"])).text === head) return;
   for (let attempt = 1; ; attempt += 1) {
     try {
       await git(["push", "--quiet", "origin", `HEAD:refs/heads/${branch}`]);
-      return true;
+      return;
     } catch (error) {
       if (/protected branch|GH006|GH013|rule violations|Permission to .* denied|403/iu.test(error.message)) {
         throw new Error(`Folio could not save drafts and approvals to ${branch}. Allow GitHub Actions to push to it, and give this workflow the contents: write permission.\n${error.message}`);
@@ -78,6 +83,14 @@ const saveCenter = async ({ git, branch, paths, message, author }) => {
       }
     }
   }
+};
+
+const approvalMessage = (approvals) => {
+  const lines = approvals.map(({ id, pull, mergedBy }) => (
+    pull ? `${id}, merged in #${pull}${mergedBy ? ` by ${mergedBy}` : ""}` : id
+  ));
+  if (approvals.length === 1 && !approvals[0].pull) return `Approve ${approvals[0].id}`;
+  return `Approve ${approvals.length === 1 ? approvals[0].id : `${approvals.length} help center articles`}\n\n${lines.join("\n")}`;
 };
 
 const saveSite = async ({ git, out, siteBranch, message }) => {
@@ -131,6 +144,7 @@ export const publishFromRepository = async ({
     for (const path of [config.center, config.inbox, config.out]) {
       if (path === root || !path.startsWith(root + sep)) throw new Error("Keep the center, the inbox, and the output inside this repository.");
     }
+    const head = (await git(["rev-parse", "HEAD"])).text;
     await openSiteBranch({ git, out: config.out, siteBranch });
 
     for (const line of new Set(approve.split(/[\s,]+/u).filter(Boolean))) {
@@ -143,18 +157,23 @@ export const publishFromRepository = async ({
         refused.push({ line, reason: error.message });
       }
     }
-    report = await runLocalWorkflow(configPath, { base: servedFrom || undefined, allowRemovals });
-    const actor = env.GITHUB_ACTOR && env.GITHUB_ACTOR_ID
-      ? `${env.GITHUB_ACTOR} <${env.GITHUB_ACTOR_ID}+${env.GITHUB_ACTOR}@users.noreply.github.com>` : BOT;
-    await saveCenter({
-      git,
-      branch,
-      paths: [config.center, config.inbox, configPath, join(folder, ".gitignore")],
-      message: approved.length
-        ? `Approve ${approved.length === 1 ? approved[0] : `${approved.length} help center articles\n\n${approved.join("\n")}`}`
-        : "Update help center drafts",
-      author: approved.length ? actor : BOT,
+    const paths = [config.center, config.inbox, configPath, join(folder, ".gitignore")];
+    if (approved.length) {
+      const actor = env.GITHUB_ACTOR && env.GITHUB_ACTOR_ID
+        ? `${env.GITHUB_ACTOR} <${env.GITHUB_ACTOR_ID}+${env.GITHUB_ACTOR}@users.noreply.github.com>` : BOT;
+      await commitCenter({ git, paths, message: approvalMessage(approved.map((id) => ({ id }))), author: actor });
+    }
+    report = await runLocalWorkflow(configPath, {
+      base: servedFrom || undefined,
+      allowRemovals,
+      commit: head,
+      reviewMerged: createMergedReview({
+        git, github, branch, head, repository: env.GITHUB_REPOSITORY || "", inbox: `${relative(root, config.inbox).split(sep).join("/")}/`,
+      }),
     });
+    const merged = report.merged?.approved || [];
+    await commitCenter({ git, paths, message: merged.length ? approvalMessage(merged) : "Update help center drafts", author: BOT });
+    await pushCenter({ git, branch, head });
     if (["complete", "needs-attention"].includes(report.status)) {
       const { text: source } = await git(["rev-parse", "--short=12", "HEAD"]);
       await saveSite({ git, out: config.out, siteBranch, message: `Publish the help center\n\nFrom ${branch} at ${source}.` });
@@ -172,7 +191,7 @@ export const publishFromRepository = async ({
   const repository = `${env.GITHUB_SERVER_URL || "https://github.com"}/${env.GITHUB_REPOSITORY || ""}`;
   const page = (env.GITHUB_WORKFLOW_REF || "").split("@")[0].split("/").at(-1);
   const summary = describeRun({
-    report, waiting, skipped, approved, refused, setting, workflowPage: `${repository}/actions/workflows/${page}`,
+    report, waiting, skipped, approved, refused, setting, repository, workflowPage: `${repository}/actions/workflows/${page}`,
   });
   if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, summary);
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `site=${site}\nstatus=${report.status}\n`);

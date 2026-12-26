@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `approveMergedChanges` lets a merged pull request approve the articles it changed, so they are published without a second approval. It is off by default. A change that the pull request did not show still waits, and the run summary says why. To use it with a workflow file from 1.2.0 or 1.2.1, add `pull-requests: read` under `permissions`.
+
 ## [1.2.1]
 
 Minimus Folio 1.2.1 fixes two ways a file outside a Folio folder could be read. Update if you run the portable demo or the screenshot command.

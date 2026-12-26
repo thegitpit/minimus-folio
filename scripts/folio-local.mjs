@@ -23,7 +23,7 @@ import { documentPlainText, publicationContent, SEARCH_DRAFT_STUB } from "./publ
 import { reviewChanges, reviewText, SHORT_REVISION_LENGTH, visible } from "./short-review.mjs";
 import { watchLocalWorkflow } from "./watch-local.mjs";
 import {
-  approveCenterArticle, approveLockedCenterArticle, imageExtension, PATTERN_REFERENCE_ID, publicationRevision, publishCenter, publishSitePaths,
+  approveCenterArticle, approveLockedCenterArticle, collectHashes, imageExtension, PATTERN_REFERENCE_ID, publicationRevision, publishCenter, publishSitePaths,
   readApprovedSnapshot, readCenterRevisions, readPublishedArticles, replaceCenterInput, resolveExistingParents, rollbackCenter, withLocalCenterLock,
 } from "./publish-center.mjs";
 
@@ -79,6 +79,11 @@ const articlePathFor = (relativeFile, pathPrefix) => {
   return `${pathPrefix}/${slugged.join("/")}`;
 };
 
+// Where a picture came from, for the check that a merged pull request showed it.
+const pictureSource = ({ inbox, source, src, path, hash }) => ({
+  hash, path: relative(inbox, path).split(sep).join("/"), linked: resolve(dirname(join(inbox, source)), src) !== path,
+});
+
 const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
   const parsed = parseImportedMarkdown(raw, { filename: source });
   if (!parsed.ok) throw new Error(parsed.error);
@@ -87,6 +92,7 @@ const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
   const namedCategory = categoryFromFrontMatter(parsed.category);
   setHeadingAnchors(document);
   const images = new Map();
+  const pictures = [];
   const visit = async (node) => {
     for (const mark of node.marks || []) {
       if (mark.type !== "link" || !mark.attrs?.href) continue;
@@ -125,6 +131,7 @@ const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
       if (imageExtension(bytes) === "bin") throw new Error(`Unrecognized image bytes: ${src}`);
       const hash = digest(bytes);
       images.set(hash, bytes);
+      pictures.push(pictureSource({ inbox, source, src: decoded, path, hash }));
       node.attrs = {
         ...node.attrs,
         src: "",
@@ -137,7 +144,7 @@ const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
     for (const child of node.content || []) await visit(child);
   };
   await visit(document);
-  return { document, title, images, ...identity, category: namedCategory, related: parsed.related || [] };
+  return { document, title, images, pictures, ...identity, category: namedCategory, related: parsed.related || [] };
 };
 
 const textBlock = (text) => ({ type: "paragraph", content: text ? [{ type: "text", text }] : [] });
@@ -180,11 +187,13 @@ const stageLocalImage = async (src, source, inbox) => {
   if (!info.ok) throw new Error(`${src}: ${info.reason}`);
   const bytes = await readFile(path);
   if (imageExtension(bytes) === "bin") throw new Error(`Unrecognized image bytes: ${src}`);
-  return { hash: digest(bytes), bytes, filename: basename(path), alt: "" };
+  const hash = digest(bytes);
+  return { hash, bytes, filename: basename(path), alt: "", picture: pictureSource({ inbox, source, src: decoded, path, hash }) };
 };
 
 const stageBlockImages = async (document, source, inbox) => {
   const images = new Map();
+  const pictures = [];
   const skippedImages = [];
   const visit = async (node, parent, index) => {
     if (node.type === "assetBlock" && node.attrs?.src) {
@@ -195,6 +204,7 @@ const stageBlockImages = async (document, source, inbox) => {
         return;
       }
       images.set(staged.hash, staged.bytes);
+      pictures.push(staged.picture);
       node.attrs = {
         ...node.attrs,
         src: "",
@@ -210,7 +220,7 @@ const stageBlockImages = async (document, source, inbox) => {
   };
   await visit(document, null, 0);
   if (!document.content.length) document.content.push(textBlock(""));
-  return { images, skippedImages };
+  return { images, pictures, skippedImages };
 };
 
 const prepareSavedHtml = async (source, raw, inbox) => {
@@ -388,7 +398,10 @@ const sameArticle = (left, right) => (
 );
 
 // `keep` settles a conflict on one article: { id, copy: "inbox" | "center" }.
-export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix, check = false, keep, onConflict, onInputWrite }) => {
+// `commit` is the commit the inbox came from. An article remembers it, so a later run can ask what changed since.
+export const importMarkdownInbox = async ({
+  center, inbox, category, pathPrefix, check = false, keep, commit, onConflict, onChange, onInputWrite,
+}) => {
   const catalogPath = join(center, "catalog.json");
   const catalogText = await readText(catalogPath);
   const catalog = JSON.parse(catalogText);
@@ -417,6 +430,8 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
       issues.push({ file, reason: error.message });
     }
   }
+  const changes = [];
+  const fileReceipts = new Map();
   const counts = new Map();
   for (const unit of units) counts.set(unit.path, (counts.get(unit.path) || 0) + 1);
   for (const unit of units) {
@@ -434,6 +449,9 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
       const reviewText = await readText(reviewPath);
       const previous = reviewText === null ? null : JSON.parse(reviewText);
       const receipt = previous?.inbox_source;
+      if (receipt?.commit && receipt.file === file && !(Date.parse(fileReceipts.get(file)?.updated) > Date.parse(receipt.updated))) {
+        fileReceipts.set(file, receipt);
+      }
       if ((row && !previous) || (previous && (previous.article?.local_document_id !== id || receipt?.file !== file))) {
         throw new Error(`An existing article or catalog row already uses ${id}.`);
       }
@@ -462,7 +480,11 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
           file, id, status: recovered ? "recovered" : "unchanged",
           ...(prepared.skippedImages?.length ? { skippedImages: prepared.skippedImages } : {}),
         });
-        planned.push({ row: recovered ? placedRow(receipt.updated) : row, images });
+        planned.push({
+          row: recovered ? placedRow(receipt.updated) : row,
+          images,
+          ...(commit && !receipt.commit ? { reviewPath, reviewText, review: { ...previous, inbox_source: { ...receipt, commit } } } : {}),
+        });
         continue;
       }
       const profile = profileFields(prepared.profile, prepared.confidence);
@@ -495,12 +517,18 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
           continue;
         }
         // The center copy stays, with its approval. Unless both copies agree, the next inbox edit is a conflict again.
-        const kept = { ...previous, inbox_source: { ...receipt, input, ...(same ? { revision: publicationRevision(saved) } : {}) } };
+        const { commit: _, ...source } = receipt;
+        const kept = {
+          ...previous,
+          inbox_source: { ...source, input, ...(same ? { revision: publicationRevision(saved) } : {}), ...(commit ? { commit } : {}) },
+        };
         planned.push({ row: row || placedRow(receipt.updated), reviewPath, reviewText, review: kept, images: new Map() });
         articles.push({ file, id, status: "kept" });
         continue;
       }
-      review.inbox_source = { file, input, revision: publicationRevision(incoming), updated };
+      const revision = publicationRevision(incoming);
+      review.inbox_source = { file, input, revision, updated, ...(commit ? { commit } : {}) };
+      changes.push({ id, file, revision, isNew: !previous, since: receipt?.commit, pictures: prepared.pictures || [] });
       planned.push({
         row: placedRow(updated),
         reviewPath, reviewText, review, images,
@@ -514,6 +542,8 @@ export const importMarkdownInbox = async ({ center, inbox, category, pathPrefix,
     }
   }
 
+  // A file can hold many articles. A new one was not in the file when Folio last read it.
+  for (const change of changes) onChange?.(change.isNew ? { ...change, since: fileReceipts.get(change.file)?.commit } : change);
   if (check) return { applied: false, articles, issues };
   // Settling one article leaves the rest of the inbox for the next run.
   if (keep) planned.splice(0, planned.length, ...planned.filter((item) => item.row.id === keep.id));
@@ -574,7 +604,7 @@ export const readConfig = async (path) => {
       || typeof category !== "string" || !category.trim()) {
     throw new Error("Use a root-relative pathPrefix such as /guides and a nonempty category.");
   }
-  for (const key of ["requireApproval", "blockOnWarnings", "verifySite"]) {
+  for (const key of ["requireApproval", "blockOnWarnings", "verifySite", "approveMergedChanges"]) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be true or false.`);
   }
   if (config.patternReference !== undefined && !["report", "approve"].includes(config.patternReference)) {
@@ -586,6 +616,7 @@ export const readConfig = async (path) => {
     base: config.base,
     requireApproval: config.requireApproval ?? true,
     blockOnWarnings: config.blockOnWarnings ?? false,
+    approveMergedChanges: config.approveMergedChanges ?? false,
     verifySite: config.patternReference === "approve" || config.verifySite === true,
     patternReference: config.patternReference,
   };
@@ -616,7 +647,62 @@ const decidePatternReference = async (config, reference) => {
   return { ...base, revision, decision };
 };
 
-const runConfiguredWorkflow = async (config, { intakeOnly = false, allowRemovals = false, onInputWrite } = {}) => {
+const withoutPictureFiles = (node) => {
+  if (Array.isArray(node)) return node.map(withoutPictureFiles);
+  if (!node || typeof node !== "object") return node;
+  const copy = Object.fromEntries(Object.entries(node).map(([key, value]) => [key, withoutPictureFiles(value)]));
+  if (node.type === "assetBlock") for (const key of ["contentHash", "assetId", "filename"]) delete copy.attrs?.[key];
+  return copy;
+};
+const sameWords = (left, right) => canonicalJSONString(withoutPictureFiles(publicationContent(left)))
+  === canonicalJSONString(withoutPictureFiles(publicationContent(right)));
+
+// Approves an inbox change that a merged pull request already showed to someone. It needs an article with nothing else
+// waiting, because approving it would approve that too.
+const approveMergedChanges = async ({ config, before, changes, review, onInputWrite }) => {
+  const isCurrent = (article) => article.publishable && article.approvedRevision === publicationRevision(article);
+  const earlier = new Map(before.map((article) => [article.id, article]));
+  const seen = new Set(before.filter(isCurrent).flatMap((article) => collectHashes(article.document)));
+  const current = new Map((await readCenterRevisions(config.center)).accepted.map((article) => [article.id, article]));
+  const report = { approved: [], waiting: [] };
+  const decide = async (change) => {
+    const article = current.get(change.id);
+    const last = earlier.get(change.id);
+    if (!article) return { reason: "Its catalog row or review file has a problem." };
+    if (!change.isNew) {
+      if (!last?.publishable) return { reason: "It is not published now, so a person decides." };
+      if (!isCurrent(last)) return { reason: "An earlier change to it is still waiting." };
+      if (!change.since) return { reason: "Folio does not know which commit was approved. It will from the next approval on." };
+    }
+    // The pull request showed the inbox. A picture or an edit added in the center was not in it.
+    if (publicationRevision({ ...article, screenshots: [] }) !== change.revision
+        || canonicalJSONString(article.screenshots) !== canonicalJSONString(last?.screenshots || [])) {
+      return { reason: "It has a change that was made in the center." };
+    }
+    return review({ ...change, sameWords: !change.isNew && sameWords(article, last) }, seen);
+  };
+  for (const change of changes) {
+    const { id } = change;
+    // An edit elsewhere in the same file, or one that readers would not see, leaves the approval as it was.
+    if (current.has(id) && isCurrent(current.get(id))) continue;
+    try {
+      const { policy, reason } = await decide(change);
+      if (policy) {
+        await approveLockedCenterArticle({
+          root: config.center, id, expectedRevision: publicationRevision(current.get(id)), policy, onInputWrite,
+        });
+        report.approved.push({ id, pull: policy.pull, ...(policy.mergedBy ? { mergedBy: policy.mergedBy } : {}) });
+      } else report.waiting.push({ id, reason });
+    } catch (error) {
+      report.waiting.push({ id, reason: error.message });
+    }
+  }
+  return report;
+};
+
+const runConfiguredWorkflow = async (config, {
+  intakeOnly = false, allowRemovals = false, commit, reviewMerged, onInputWrite,
+} = {}) => {
   const previousReport = await readText(config.report);
   if (previousReport !== null && JSON.parse(previousReport)?.format !== REPORT_FORMAT) {
     throw new Error(`The report path already contains an unrelated file: ${config.report}`);
@@ -632,7 +718,13 @@ const runConfiguredWorkflow = async (config, { intakeOnly = false, allowRemovals
         onInputWrite?.(path, reference.contents);
       }
     }
-    report.intake = await importMarkdownInbox({ ...config, onInputWrite });
+    const useMerged = config.approveMergedChanges && reviewMerged && !intakeOnly;
+    const before = useMerged ? (await readCenterRevisions(config.center)).accepted : null;
+    const changes = [];
+    report.intake = await importMarkdownInbox({
+      ...config, onInputWrite, ...(useMerged ? { commit, onChange: (change) => changes.push(change) } : {}),
+    });
+    if (changes.length) report.merged = await approveMergedChanges({ config, before, changes, review: reviewMerged, onInputWrite });
     if (reference) {
       const assessment = await decidePatternReference(config, reference);
       report.patternReference = assessment;

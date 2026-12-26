@@ -6475,12 +6475,15 @@ test("Local watcher notices every file that intake and publish read", async () =
       "inbox/openapi.yaml", "inbox/articles.json", "inbox/setup/.pictures/toolbar.png",
       "center/theme.json", "center/images/slots.json", `center/images/${hash}`, "center/articles/share.json", `center/.folio-approved/${hash}.json`,
     ];
+    inputs.push("app-workflow.json");
     const ignored = ["inbox/notes.json", "inbox/node_modules/readme.md", "inbox/.draft.md", "center/.folio-write-1", "center/images/readme.txt"];
     await mkdir(join(center, ".folio-approved"));
     const shutdown = new AbortController();
     let runs = 0;
+    let today = "2026-12-01";
     const watching = watchLocalWorkflow({
-      config: { center, inbox }, state: join(root, "state.json"), signal: shutdown.signal, intervalMs: 5, settleMs: 10,
+      config: { center, inbox, facts: join(root, "app-workflow.json") }, state: join(root, "state.json"), signal: shutdown.signal, intervalMs: 5, settleMs: 10,
+      today: () => today,
       run: async () => ({ status: "complete" }),
       onReport: () => { runs += 1; },
     });
@@ -6494,6 +6497,17 @@ test("Local watcher notices every file that intake and publish read", async () =
       for (const file of ignored) await writeFile(join(root, file), "changed");
       await delay(100);
       assert.equal(runs, inputs.length + 1);
+
+      // Nothing is saved on the day a picture gets old. That day still brings one run, and the days around it none.
+      await writeFile(join(center, "images/slots.json"), serializeScreenshotSlots([{ article: "share", field: "screenshot", alt: "Share", hash, checked: "2025-12-10" }]));
+      await settle(inputs.length + 2);
+      for (const [day, more] of [["2026-12-10", 0], ["2026-12-11", 1], ["2026-12-12", 0]]) {
+        const before = runs;
+        today = day;
+        if (more) await settle(before + 1);
+        await delay(60);
+        assert.equal(runs, before + more, day);
+      }
     } finally {
       shutdown.abort();
       await watching;
@@ -6739,6 +6753,10 @@ test("Init writes a help center that GitHub Actions can publish and keeps files 
     const nested = await readFile(join(mine, ".github/workflows/help-center.yml"), "utf8");
     assert.match(nested, /- "docs\/help\/inbox\/\*\*"/);
     assert.match(nested, /config: "docs\/help\/folio-local\.json"/);
+    assert.match(nested, /- "docs\/help\/app-workflow\.json"/);
+    // A picture gets old when nobody pushes. GitHub's scheduled event has no repository in it, so the job cannot ask for one.
+    assert.match(nested, /schedule:\n    - cron: "43 7 \* \* 1"\n/);
+    assert.match(nested, /\n    if: github\.event_name == 'schedule' \|\| github\.ref_name == /);
     // The README shows the same workflow for people who start without a copy of Folio.
     assert.ok((await readFile("README.md", "utf8")).includes(helpCenterWorkflow({ ref: "main" })));
     const action = await readFile("action.yml", "utf8");
@@ -6921,6 +6939,158 @@ const withGitHub = async (run) => {
     await new Promise((done) => server.close(done));
   }
 };
+
+test("Each run reports facts and pictures that went out of date", async () => {
+  await withCenterFixture(async (root) => {
+    const [center, inbox, config, list] = ["center", "inbox", "folio-local.json", "app-workflow.json"].map((name) => join(root, name));
+    await mkdir(join(center, "images"), { recursive: true });
+    await mkdir(inbox);
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([]));
+    const settings = { center: "center", inbox: "inbox", out: "site" };
+    const configure = (more = {}) => writeFile(config, JSON.stringify({ ...settings, ...more }));
+    const put = (name, text) => writeFile(join(inbox, `${name}.md`), text);
+    const share = (hours) => `# Share a note\n\nA share link stops working after ${hours} hours.\n`;
+    const call = (...args) => spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), ...args], { encoding: "utf8" });
+    const run = () => {
+      const result = call("run", config);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      return JSON.parse(result.stdout);
+    };
+    const problems = () => call("review", config, "--short").stdout;
+    const facts = (...entries) => writeFile(list, JSON.stringify({
+      version: 1, entries: entries.map(([id, statement, ...articles]) => ({ id, kind: "limit", statement, articles })),
+    }));
+    const four = "A share link stops working after 4 hours.";
+    const plans = "The Free plan keeps at most 3 open projects.";
+    await configure();
+    await put("share", share(6));
+    await put("plans", `# Plans\n\n${plans}\n`);
+
+    // Without a list or a dated picture there is nothing to check, and the report says nothing about it.
+    run();
+    for (const id of ["inbox-share", "inbox-plans"]) await approveCenterArticle({ center, id });
+    const plain = run();
+    assert.equal(plain.status, "complete");
+    assert.equal(plain.checks, undefined);
+
+    // The page is published and approved, and it is wrong.
+    await facts(["link-age", four, "inbox-share"], ["free", plans, "inbox-plans"]);
+    const wrong = run();
+    assert.equal(wrong.status, "needs-attention");
+    assert.deepEqual(wrong.checks, { facts: {
+      source: "app-workflow.json",
+      status: "outdated",
+      behind: [{
+        id: "inbox-share", fact: "link-age", statement: four, status: "outdated",
+        reason: "The article does not state this fact.", similar: "A share link stops working after 6 hours.",
+      }],
+    } });
+    const line = `inbox-share: Readers see "A share link stops working after 6 hours." The fact list says "${four}" If both are true, add the first one to the list.\n`;
+    assert.ok(problems().includes(line), problems());
+
+    // A fix that only waits for approval is listed with the approvals, not a second time as a problem.
+    await put("share", share(4));
+    const waiting = run();
+    assert.deepEqual(waiting.checks.facts.behind.map(({ id, status }) => [id, status]), [["inbox-share", "needs-approval"]]);
+    assert.equal(waiting.checks.facts.status, "needs-approval");
+    assert.doesNotMatch(problems(), /The fact list says/);
+    await approveCenterArticle({ center, id: "inbox-share" });
+    // The run that publishes the fix already sees it on the page.
+    const fixed = run();
+    assert.equal(fixed.status, "complete");
+    assert.deepEqual(fixed.checks, { facts: { source: "app-workflow.json", status: "current", behind: [] } });
+
+    // A list that cannot be used is reported, and the site is published all the same.
+    await writeFile(list, "{");
+    await put("plans", `# Plans\n\n${plans} Paid plans have no limit.\n`);
+    run();
+    await approveCenterArticle({ center, id: "inbox-plans" });
+    const broken = run();
+    assert.equal(broken.status, "needs-attention");
+    assert.deepEqual(broken.checks.facts, { source: "app-workflow.json", status: "failed", error: "The app workflow file is not valid JSON." });
+    assert.match(await readFile(join(root, "site/guides/plans/index.html"), "utf8"), /no limit/);
+    assert.match(problems(), /app-workflow\.json: The app workflow file is not valid JSON\./);
+    await configure({ facts: false });
+    assert.equal(run().checks, undefined);
+    await configure({ facts: "docs/facts.json" });
+    assert.match(run().checks.facts.error, /The config names this fact list, but it is not there/);
+    await configure({ facts: 3 });
+    assert.match(call("run", config).stderr, /Set facts to the path of your fact list/);
+    await rm(list);
+    await configure();
+
+    // A dated picture that nobody checked for a year is reported until it is captured again or marked not relevant.
+    const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+    await writeFile(join(center, "images", hash), ONE_PIXEL_PNG);
+    const picture = (checked) => writeFile(join(center, "images/slots.json"), serializeScreenshotSlots([
+      { article: "inbox-share", field: "screenshot", alt: "Share", hash, checked },
+    ]));
+    await picture("2020-03-01");
+    // The new picture itself waits for approval first.
+    assert.equal(run().checks, undefined);
+    await approveCenterArticle({ center, id: "inbox-share" });
+    const old = run();
+    assert.equal(old.status, "needs-attention");
+    assert.deepEqual(old.checks, { pictures: [{ id: "inbox-share", checked: "2020-03-01" }] });
+    assert.match(problems(), /inbox-share: A picture has not been checked since 2020-03-01\. Capture it again, or choose Not relevant in Writer\./);
+    const file = join(center, "articles/inbox-share.json");
+    const review = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(file, JSON.stringify({ ...review, dismissed: withDismissal(null, { checked: "2020-03-01" }) }));
+    assert.equal(run().status, "complete");
+    await picture("2019-03-01");
+    assert.equal(run().checks.pictures.length, 1);
+    await picture(localDate());
+    assert.equal(run().status, "complete");
+  });
+});
+
+test("The GitHub Action opens an issue for a page that went out of date and closes it when it is right", async () => {
+  await withHelpCenterRepository(async ({ mine, init, push, act, line, git, site }) => withGitHub(async (github, api) => {
+    const run = (inputs) => act({ ...api, FOLIO_OPEN_ISSUE: "true", ...inputs });
+    const save = async (files, message) => {
+      git("pull", "--quiet", "--rebase", "origin", "main");
+      for (const [file, text] of Object.entries(files)) await writeFile(join(mine, file), text);
+      push(message);
+      return run();
+    };
+    const share = (hours) => `# Share a note\n\nA share link stops working after ${hours} hours.\n`;
+    const list = (hours, article = "inbox-share") => JSON.stringify({ version: 1, entries: [
+      { id: "link-age", kind: "limit", statement: `A share link stops working after ${hours} hours.`, articles: [article] },
+    ] });
+    init();
+    await rm(join(mine, "inbox/getting-started.md"));
+    push("Set up");
+    const first = await save({ "inbox/share.md": share(6), "app-workflow.json": list(6) }, "Start");
+    // The new article is waiting, and the fact it states is not a second thing to do.
+    assert.match(github.issues[0].body, /^1 article is waiting for approval\./);
+    assert.doesNotMatch(github.issues[0].body, /problem/);
+    await run({ FOLIO_APPROVE: line(first, "inbox-share") });
+    assert.equal(github.issues[0].state, "closed");
+
+    // Only the list changed. The page is still published, and the person who changed the list hears about it.
+    const changed = await save({ "app-workflow.json": list(4) }, "Change a fact");
+    assert.equal(changed.status, 0);
+    assert.equal(changed.outputs.status, "needs-attention");
+    assert.match(site("guides/share/index.html"), /6 hours/);
+    const problem = 'inbox-share: Readers see "A share link stops working after 6 hours." The fact list says "A share link stops working after 4 hours."';
+    assert.ok(changed.summary.includes(`### Needs a person\n\n\`\`\`text\n${problem}`), changed.summary);
+    assert.equal(github.issues.length, 2);
+    assert.equal(github.issues[1].title, "Help center: 1 problem to fix");
+    assert.ok(github.issues[1].body.includes(problem));
+
+    // The weekly run finds the same thing and stays quiet.
+    const writes = github.writes.length;
+    await run();
+    assert.deepEqual(github.writes.slice(writes), ["PATCH /issues/2"]);
+    assert.equal(github.comments.length, 0);
+
+    const fix = await save({ "inbox/share.md": share(4) }, "Fix the page");
+    assert.equal(github.issues[1].title, "Help center: 1 article waiting for approval");
+    await run({ FOLIO_APPROVE: line(fix, "inbox-share") });
+    assert.equal(github.issues[1].state, "closed");
+    assert.match(site("guides/share/index.html"), /4 hours/);
+  }));
+});
 
 test("The GitHub Action keeps one issue open while a person is needed", async () => {
   await withHelpCenterRepository(async ({ mine, init, push, act, line, git }) => withGitHub(async (github, api) => {
@@ -10720,7 +10890,13 @@ test("Status reads a fact from every kind of public block", async () => {
       id, kind: "limit", statement, articles: [id === "guidance" ? id : "blocks"],
     })));
     for (const id of ["blocks", "guidance"]) assert.equal(center.approve(id).status, 0);
-    assert.equal(center.run().status, 0);
+    const run = center.run();
+    assert.equal(run.status, 0);
+    // The run that publishes the page already says so. The next one would be a week later.
+    assert.equal(run.report.status, "needs-attention");
+    assert.deepEqual(run.report.checks.facts.behind.map(({ id, status, reason }) => [id, status, reason]), [
+      ["guidance", "outdated", "The public page leaves this sentence out."],
+    ]);
     assert.equal(center.check().report.status, "complete");
     const { report } = center.status();
     assert.deepEqual(report.entries.filter((entry) => entry.status !== "current").map((entry) => entry.articles), [[{

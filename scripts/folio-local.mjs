@@ -17,6 +17,8 @@ import { exportDeskArticles } from "./desk-export.mjs";
 import { listInboxFiles } from "./inbox-files.mjs";
 import { initHelpCenter } from "./init-center.mjs";
 import { matchMovedFiles } from "./moved-files.mjs";
+import { describeChecks, findAgedPictures, summarizeFacts } from "./center-checks.mjs";
+import { localDate } from "./screenshot-slot.js";
 import { generateReleaseNotes, releaseNoteSkipsIntake, releaseNoteVersion } from "./generate-release-notes.mjs";
 import { ownsPatternReference, patternReferenceFile, patternReferenceRule, patternReferenceSource, renderPatternReference } from "./pattern-reference.mjs";
 import { canonicalJSONString } from "./canonical-json.js";
@@ -643,6 +645,8 @@ export const importMarkdownInbox = async ({
   return { applied: true, articles, issues, ...noted };
 };
 
+const FACT_LIST = "app-workflow.json";
+
 const targetPath = async (path) => join(await resolveExistingParents(dirname(path)), basename(path));
 
 export const readConfig = async (path) => {
@@ -672,8 +676,15 @@ export const readConfig = async (path) => {
   if (config.patternReference !== undefined && !["report", "approve"].includes(config.patternReference)) {
     throw new Error('Set patternReference to "report" or "approve".');
   }
+  const { facts } = config;
+  if (facts !== undefined && facts !== false && (typeof facts !== "string" || !facts.trim())) {
+    throw new Error("Set facts to the path of your fact list, or to false to leave it out of each run.");
+  }
   return {
     center, inbox, out, report, pathPrefix,
+    // The usual name is enough. A list that the config names has to be there.
+    facts: facts === false ? null : resolve(folder, facts ?? FACT_LIST),
+    factsRequired: typeof facts === "string",
     category: category.replace(/\s+/gu, " ").trim(),
     base: config.base,
     requireApproval: config.requireApproval ?? true,
@@ -762,6 +773,46 @@ const approveMergedChanges = async ({ config, before, changes, review, onInputWr
   return report;
 };
 
+const reviewQueueItem = (article) => {
+  const { id, title, path, category, publishable, approvedRevision } = article;
+  const revision = publicationRevision(article);
+  const status = !publishable ? "draft"
+    : approvedRevision === undefined ? "unapproved"
+      : approvedRevision === revision ? "approved" : "stale-approval";
+  return { id, title, path, category, revision, approvedRevision: approvedRevision ?? null, status };
+};
+
+// Compares the public pages with a fact list. `plan` is what a publish did, or what the next one would do.
+const readFactStatus = async (config, source, plan, articles) => {
+  const waiting = config.requireApproval ? ["draft", "unapproved", "stale-approval"] : ["draft", "stale-approval"];
+  const needsApproval = new Set(articles.map(reviewQueueItem).filter(({ status }) => waiting.includes(status)).map(({ id }) => id));
+  return appWorkflowStatus({ center: config.center, source, pages: await readPublishedArticles(config.out), needsApproval, plan });
+};
+
+// The checks each run makes, or null when there is nothing to check. A list that cannot be read is reported and does
+// not take the site down with it.
+const checkCenter = async (config, plan, { installed = false } = {}) => {
+  const { accepted } = await readCenterRevisions(config.center);
+  const checks = {};
+  const hasFacts = config.facts && (config.factsRequired || await lstat(config.facts).then(() => true, () => false));
+  if (hasFacts && plan.changes) {
+    // What a run just published is no longer waiting to be published.
+    const left = installed ? { ...plan, changes: { articles: { added: [], updated: [] } } } : plan;
+    try {
+      checks.facts = summarizeFacts(await readFactStatus(config, config.facts, left, accepted), config.facts);
+    } catch (error) {
+      checks.facts = {
+        source: basename(config.facts),
+        status: "failed",
+        error: error?.code === "ENOENT" && error.path === config.facts ? "The config names this fact list, but it is not there." : error.message,
+      };
+    }
+  }
+  const pictures = findAgedPictures(accepted, localDate());
+  if (pictures.length) checks.pictures = pictures;
+  return Object.keys(checks).length ? checks : null;
+};
+
 const runConfiguredWorkflow = async (config, {
   intakeOnly = false, allowRemovals = false, commit, reviewMerged, onInputWrite,
 } = {}) => {
@@ -804,8 +855,10 @@ const runConfiguredWorkflow = async (config, {
       const verifyStaged = config.verifySite ? (await import("./verify-staged-site.mjs")).verifyStagedSite : undefined;
       report.publish = await publishCenter({ ...config, allowRemovals, verifyStaged });
     }
+    const checks = intakeOnly ? null : await checkCenter(config, report.publish, { installed: !report.publish.blockers.length });
+    if (checks) report.checks = checks;
     if (intakeOnly ? report.intake.issues.length : report.publish.blockers.length) report.status = "blocked";
-    else if (report.intake.issues.length || report.publish?.held.length) report.status = "needs-attention";
+    else if (report.intake.issues.length || report.publish?.held.length || describeChecks(report.checks).length) report.status = "needs-attention";
   } catch (error) {
     report.status = "failed";
     report.error = error.message;
@@ -851,15 +904,6 @@ const watchConfiguredWorkflow = async (configPath) => {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
   }
-};
-
-const reviewQueueItem = (article) => {
-  const { id, title, path, category, publishable, approvedRevision } = article;
-  const revision = publicationRevision(article);
-  const status = !publishable ? "draft"
-    : approvedRevision === undefined ? "unapproved"
-      : approvedRevision === revision ? "approved" : "stale-approval";
-  return { id, title, path, category, revision, approvedRevision: approvedRevision ?? null, status };
 };
 
 // The approved content of an article, or the reason it cannot be compared.
@@ -920,6 +964,8 @@ export const reviewLocalWorkflow = async (configPath, id) => {
     linkWarnings: publish.linkWarnings || [],
     omittedImages: publish.omittedImages || [],
   };
+  const checks = await checkCenter(config, publish);
+  if (checks) report.checks = checks;
   if (config.patternReference) {
     report.patternReference = await decidePatternReference(config, await renderPatternReference());
   }
@@ -977,7 +1023,7 @@ export const readWaitingArticles = async (config) => {
 // The review as plain text. Without an article ID it shows what changed in each approved article and names the new ones.
 export const shortLocalReview = async (configPath, id) => {
   const config = await readConfig(configPath);
-  const [center, { inboxIssues, inboxMissing, held, publishBlockers, linkWarnings, omittedImages }] = await Promise.all([
+  const [center, { inboxIssues, inboxMissing, held, publishBlockers, linkWarnings, omittedImages, checks }] = await Promise.all([
     readCenterRevisions(config.center),
     reviewLocalWorkflow(configPath),
   ]);
@@ -1009,6 +1055,7 @@ export const shortLocalReview = async (configPath, id) => {
     ...center.skipped.map((row) => `${row.id || row.path || "catalog.json"}: ${row.reason}`),
     ...publishBlockers.filter(({ id: blocked }) => blocked === undefined).map(({ reason }) => reason),
     ...(publishBlockers.length ? describeReferences({ linkWarnings, omittedImages }) : []),
+    ...describeChecks(checks),
   ];
   if (id === undefined && problems.length) sections.push(["Other problems", ...problems]);
   return `${sections.length ? sections.map((lines) => lines.map(visible).join("\n")).join("\n\n---\n\n") : "Nothing is waiting for approval."}\n`;
@@ -1042,16 +1089,12 @@ export const reconcileInboxArticle = async (configPath, id, copy) => {
 
 export const localWorkflowStatus = async (configPath, source) => {
   const config = await readConfig(configPath);
-  const [pages, center, intake, plan] = await Promise.all([
-    readPublishedArticles(config.out),
+  const [center, intake, plan] = await Promise.all([
     readCenterRevisions(config.center),
     importMarkdownInbox({ ...config, check: true }),
     publishCenter({ ...config, check: true }),
   ]);
-  const waiting = config.requireApproval ? ["draft", "unapproved", "stale-approval"] : ["draft", "stale-approval"];
-  const needsApproval = new Set(center.accepted.map(reviewQueueItem)
-    .filter(({ status }) => waiting.includes(status)).map(({ id }) => id));
-  const report = await appWorkflowStatus({ center: config.center, source, pages, needsApproval, plan });
+  const report = await readFactStatus(config, source, plan, center.accepted);
   return { ...report, publishBlockers: plan.blockers, held: plan.held, inboxIssues: intake.issues };
 };
 

@@ -1,5 +1,6 @@
 // What a run says: the summary page, the annotations beside it, and the text other parts of the action share.
 
+import { describeChecks } from "./center-checks.mjs";
 import { describeReferences } from "./folio-local.mjs";
 import { visible } from "./short-review.mjs";
 
@@ -32,6 +33,7 @@ export const describeProblems = ({ report, skipped }) => [...new Set([
   ...(report.intake?.issues || []).map(({ file, reason }) => `${file}: ${reason}`),
   ...(report.publish?.held || []).flatMap(describeReferences),
   ...skipped.map(({ id, path, reason }) => `${id || path || "catalog.json"}: ${reason}`),
+  ...describeChecks(report.checks),
   ...(report.publish?.verification?.failures || []).map(({ page, message }) => `${page || "/"}: ${message}`),
 ])];
 

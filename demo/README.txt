@@ -160,6 +160,9 @@ setup stay out of that file.
 check-workflow reads the saved articles, so it can pass before readers see
 a change. status reads the published site and reports each fact as current,
 needs-publish, needs-approval, or outdated. It is read-only too.
+Each run makes this comparison by itself when app-workflow.json is beside
+the config. It also lists approved pictures that have not been captured for
+more than a year. The site is still published.
 A dropped searches.json lists phrases customers typed. check-searches names
 the phrases no article title or heading contains. The check is read-only.
 It does not load an analytics script. draft-searches writes an unpublished

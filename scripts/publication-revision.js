@@ -252,7 +252,7 @@ export const articleForReviewQueue = (article) => ({
 });
 
 // The oldest date a capture checked one of the article's pictures, when it is past the age limit.
-const agedPictureDate = (articleSlots, today) => {
+export const agedPictureDate = (articleSlots, today) => {
   const dates = articleSlots.map((slot) => checkedDate(slot?.checked)).filter(Boolean).sort();
   if (!dates.length) return "";
   const age = daysBetween(dates[0], today);

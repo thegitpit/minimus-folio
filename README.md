@@ -197,7 +197,11 @@ on:
       - "inbox/**"
       - "center/**"
       - "folio-local.json"
+      - "app-workflow.json"
       - ".github/workflows/help-center.yml"
+  # Once a week, so a picture that gets old is reported when nobody pushes. The time is in UTC.
+  schedule:
+    - cron: "43 7 * * 1"
   workflow_dispatch:
     inputs:
       approve:
@@ -224,7 +228,8 @@ permissions:
 
 jobs:
   publish:
-    if: github.ref_name == github.event.repository.default_branch
+    # A scheduled run is always on the default branch, and its event does not name one.
+    if: github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -258,6 +263,7 @@ Each run does the same work as [`run`](#run-the-workflow-locally), with the same
 - The published site is kept on a `folio-site` branch. Folio compares each run with it, and its history has every site you published.
 - Anyone who can run workflows in the repository can approve. An approval line names one revision. If the article changes after you read it, the line is refused.
 - While articles are waiting or a problem needs a person, Folio keeps one issue open in the repository. GitHub can email the people who watch it. Folio adds a comment only for something new, and closes the issue when nothing is waiting. If you close it yourself, it stays closed until something new is waiting. Set `open-issue: false` under `with` to turn this off.
+- Each run also reports [facts and pictures that went out of date](#what-each-run-checks), in the summary and in that issue. The workflow runs once a week for this, because a picture gets old when nobody pushes. In a public repository, GitHub turns that timer off after 60 days without activity. Turn it on again on the **Help center** page in **Actions**. A push still runs the workflow.
 - When a run is blocked or fails, the last site stays up. GitHub can email the person who started the run.
 - When most of the articles would be removed, the run is blocked. Choose **Run workflow** and select the removal option if that is what you want.
 - `pages: true` uses the address in your Pages settings, and says what to change when Pages is off. A `base` in the config replaces the address.
@@ -326,6 +332,7 @@ Paths are relative to the config file. Keep the inbox, center, output, and repor
 | `blockOnWarnings` | `false` | Holds a changed article that has a link warning or a missing image. Stops the publish when the page did not change, such as when another article it links to was removed |
 | `verifySite` | `false` | Runs Chromium checks before installing a changed site |
 | `approveMergedChanges` | `false` | Lets a merged pull request approve the articles it changed. Only the [GitHub Action](#let-a-merged-pull-request-approve-an-article) uses it |
+| `facts` | `app-workflow.json` beside the config, when it is there | The [list of facts](#check-the-app-workflow) each run compares with the public pages. Use `false` to leave it out |
 | `patternReference` | Disabled | Use `report` to inspect the rule or `approve` to enable it and require browser verification |
 
 Stage the inbox and open the review queue.
@@ -459,6 +466,17 @@ The command writes `release-notes-1.2.3.md` into the configured inbox and report
 After editing the JSON, rerun `generate-release` to update the same Markdown draft. The watcher picks up changes to the generated Markdown in the inbox. Repeating the same input leaves the file untouched. Folio protects direct edits to the generated Markdown and reports competing center edits through the intake conflict check.
 
 A release can name the same article more than once when each change has its own fact id, either in `facts` or as `fact` on an update. The article then gets one "What changed" section with a paragraph for each change.
+
+### What each run checks
+
+`run`, the watcher, and the GitHub Action look for two things that go wrong while nobody edits an article. Neither one stops the site from being published.
+
+- **A fact that changed.** When there is an [`app-workflow.json`](#check-the-app-workflow) beside the config, each public page is compared with it. A page that states something else is a problem. A page whose fix is waiting for approval is listed with the approvals instead.
+- **A picture that got old.** An approved picture from a [screenshot recipe](#publish-your-own-center) that no capture has checked for more than a year is a problem. Capture it again, or choose **Not relevant** in Writer. Other pictures have no date, so they are not checked.
+
+The report has the results under `checks`, and its `status` is `needs-attention` while there is something to fix. `review --short` lists the same problems. The watcher runs again on the day a picture gets old. A fact list that cannot be read is reported too.
+
+This needs `v1.3.0` or later. In earlier versions, only the commands below make these checks.
 
 ### Check the app workflow
 

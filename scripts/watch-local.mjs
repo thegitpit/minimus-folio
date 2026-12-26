@@ -5,7 +5,9 @@ import { join, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { canonicalJSONString } from "./canonical-json.js";
 import { listInboxFiles } from "./inbox-files.mjs";
+import { agedPictureDate } from "./publication-revision.js";
 import { replaceCenterInput, withLocalCenterLock } from "./publish-center.mjs";
+import { localDate, parseScreenshotSlots, slotIdentity } from "./screenshot-slot.js";
 
 const STATE_FORMAT = "minimus-folio-watch-state.v1";
 const IMAGE_HASH = /^[a-f0-9]{64}$/u;
@@ -49,7 +51,7 @@ const readCheckpoint = async (path) => {
   throw new Error(`Unrecognized Folio watcher state at ${path}.`);
 };
 
-const snapshotInputs = async (config, previousCache, watchedSource) => {
+const snapshotInputs = async (config, previousCache, watchedSource, today) => {
   const files = new Map();
   const cache = new Map();
   const add = async (key, path, allowLink = false) => {
@@ -85,6 +87,20 @@ const snapshotInputs = async (config, previousCache, watchedSource) => {
     await add(inboxKey(config.inbox, path), path, kind === "image");
   }
   if (watchedSource) await add("source/pattern-definitions", watchedSource);
+  if (config.facts) await add("facts", config.facts);
+  // A picture gets old without a file change. The day it does counts as one.
+  const slots = files.get("center/images/slots.json");
+  if (slots) {
+    const signature = `${slots} ${today}`;
+    let { hash } = previousCache.get("aged pictures") || {};
+    if (previousCache.get("aged pictures")?.signature !== signature) {
+      const text = await ifPresent(() => readFile(join(config.center, "images", "slots.json"), "utf8"));
+      const aged = parseScreenshotSlots(text).slots.filter((slot) => agedPictureDate([slot], today)).map(slotIdentity);
+      hash = aged.length ? digest(aged.join("\n")) : null;
+    }
+    cache.set("aged pictures", { signature, hash });
+    if (hash) files.set("aged pictures", hash);
+  }
   return { files, cache };
 };
 
@@ -92,7 +108,7 @@ const snapshotInputs = async (config, previousCache, watchedSource) => {
 const isSettled = (status) => status === "complete" || status === "needs-attention";
 
 export const watchLocalWorkflow = async ({
-  config, state, signal, run, onReport, onNotice, watchedSource,
+  config, state, signal, run, onReport, onNotice, watchedSource, today = localDate,
   intervalMs = 200, settleMs = 750, busyNoticeMs = 5000, errorDelayMs = 5000, retryMs = 60_000, maxRetryMs = 1_800_000,
 }) => {
   const fingerprint = (files) => digest(canonicalJSONString([config, Object.fromEntries(files)]));
@@ -113,7 +129,7 @@ export const watchLocalWorkflow = async ({
     onNotice?.(text);
   };
   const observe = async () => {
-    const snapshot = await snapshotInputs(config, cache, watchedSource);
+    const snapshot = await snapshotInputs(config, cache, watchedSource, today());
     cache = snapshot.cache;
     return { files: snapshot.files, fingerprint: fingerprint(snapshot.files) };
   };

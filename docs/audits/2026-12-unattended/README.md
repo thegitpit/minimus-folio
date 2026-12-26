@@ -2,7 +2,7 @@
 question: "What has to change for Folio to keep a help center correct and live without someone watching it?"
 date: 2026-12-25
 actors: [Claude Code]
-decision: "Build steps 1 to 3, and let a merged pull request count as approval. Keep old links working (part of step 6). The rest of steps 4 to 7 is open."
+decision: "Build steps 1 to 3, and let a merged pull request count as approval. Keep old links working (part of step 6). Check facts and pictures in every run (part of step 5). The rest of steps 4 to 7 is open."
 next_action: "Chris decides when to release the version that has the GitHub Action."
 ---
 
@@ -46,6 +46,13 @@ Moved articles, from step 6, are done. This changes the results of U-09 and U-10
 - The report lists a page whose file was deleted. It does not take the page down.
 - The site has a `404.html` with search.
 - Still open in step 6: full addresses in the sitemap, a next step when a search finds nothing, and the look of the default page.
+
+Each run checks facts and pictures, from step 5. This changes the result of U-12.
+
+- `run`, the watcher, and the GitHub Action compare the public pages with `app-workflow.json` and list approved pictures past the age limit. The findings are in the report, the short review, the run summary, and the GitHub issue.
+- The GitHub workflow has a weekly timer, because time passes without a push. GitHub turns that timer off in a public repository after 60 days without activity, so a quiet public help center still depends on someone turning it on again.
+- Only a picture from a screenshot recipe has a date. A picture in the inbox is never reported as old.
+- Still open in step 5: the search list, a review date for articles, and opening Writer on a summary.
 
 ## What was tested
 

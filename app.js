@@ -116,6 +116,7 @@ import {
 import {
   createDemoStorage,
   demoStorageKey,
+  DEMO_STORAGE_KINDS,
   WRITER_DEMO_STORAGE_PREFIX,
 } from "./runtime-boundary.js";
 
@@ -2061,6 +2062,7 @@ import {
     updateSaveState();
     updatePreviewStaleness();
     updateHistoryButtons();
+    if (resetFromArticlesDialog) refreshCustomDraftsUI();
     if (resetFromArticlesDialog && articlesResetConfirmation) {
       if (articlesResetSaveState) articlesResetSaveState.textContent = `Current save state: ${saveState.textContent}.`;
       articlesResetConfirmation.hidden = false;
@@ -3093,7 +3095,38 @@ import {
     showToast(`Duplicated "${baseTitle}" into a new draft.${draftLimitNotice(dropped)}`);
   };
 
+  const hasWrittenContent = (node) => Boolean(node?.text?.trim())
+    || Boolean(node?.type && !["doc", "paragraph", "text", "hardBreak"].includes(node.type))
+    || (node?.content || []).some(hasWrittenContent);
+  // Blank article keeps one draft of its own, outside the stored list.
+  const blankArticleEntry = () => {
+    const { title, document: content } = readDraftDocumentForDuplicate("scratch");
+    if (!hasStoredDraftFor("scratch") && !failedSaves.has("scratch")) return null;
+    if (!title.trim() && !hasWrittenContent(content)) return null;
+    const summary = readDraftSummary(draftSummaryStorage);
+    const updatedAt = savedTimes.get("scratch") || (summary?.document_id === "scratch" ? summary.saved_at : "");
+    return { id: "scratch", title, updatedAt, canAddToCenter: false };
+  };
+  const deleteBlankArticle = async () => {
+    const label = blankArticleEntry()?.title.trim() || "Untitled article";
+    if (!window.confirm(`Delete saved draft "${label}" from this browser?`)) return;
+    for (const kind of DEMO_STORAGE_KINDS) demoStorage?.removeItem(demoStorageKey("scratch", kind));
+    forgetUnsavedCopy("scratch");
+    if (currentDocumentId === "scratch") {
+      await switchDocument("existing", { hydrateWriter: true, closeArticles: false });
+    }
+    // Leaving the draft keeps a copy in memory, so forget it afterwards.
+    documentStates.delete("scratch");
+    savedTimes.delete("scratch");
+    refreshCustomDraftsUI();
+    showToast(`Deleted "${label}".`);
+  };
+
   const deleteCustomDraft = async (id) => {
+    if (id === "scratch") {
+      await deleteBlankArticle();
+      return;
+    }
     if (!isCustomDraftId(id)) return;
     const label = articleConfigs[id]?.title || "Untitled article";
     if (!window.confirm(`Delete saved draft "${label}" from this browser?`)) return;
@@ -3124,6 +3157,16 @@ import {
         : readUnsavedCopy(id)?.title ?? documentStates.get(id)?.title ?? articleConfigs[id].title;
       drafts.unshift({ id, title, createdAt: now, updatedAt: now });
     }
+    const blank = blankArticleEntry();
+    if (blank) {
+      const time = Date.parse(blank.updatedAt) || 0;
+      const later = drafts.findIndex((entry) => Date.parse(entry.updatedAt) <= time);
+      drafts.splice(later < 0 ? drafts.length : later, 0, blank);
+    }
+    const blankNote = document.querySelector("[data-blank-article-note]");
+    if (blankNote) blankNote.textContent = blank ? blank.title.trim() || "Untitled article" : "Empty document";
+    const blankButton = document.querySelector('[data-action="create-from-scratch"]');
+    if (blankButton) blankButton.textContent = blank ? "Continue writing" : "Start writing";
     renderCustomDraftsSection({
       container: customDraftsContainer,
       drafts: drafts.map((entry) => (failedSaves.has(entry.id) ? { ...entry, unsaved: true } : entry)),
@@ -6152,8 +6195,7 @@ import {
     const id = readDraftSummary(draftSummaryStorage)?.document_id;
     if (!articleConfigs[id] || !(isCustomDraftId(id) || id === "scratch" || templateDocument(id))) return null;
     const { title, document: content } = readDraftDocumentForDuplicate(id);
-    const written = (node) => Boolean(node?.text?.trim()) || (node?.content || []).some(written);
-    return content && (title.trim() || written(content)) ? id : null;
+    return content && (title.trim() || hasWrittenContent(content)) ? id : null;
   };
   // Restore the requested document before a launch action reads or changes it.
   // Initial local-image hydration must finish before switching document slots.

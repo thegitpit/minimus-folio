@@ -3212,6 +3212,77 @@ test("Import refuses an HTML report and a file that is not text", () => {
   assert.equal(parseImportedDraftFile("Plain notes", { filename: "notes.txt" }).ok, true);
 });
 
+test("Browser drafts: a saved Blank article is listed in My drafts", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.goto(`http://127.0.0.1:${server.address().port}`);
+  const editor = page.locator("[data-writer-editor] .ProseMirror");
+  const title = page.locator("[data-writer-title]");
+  const saved = () => expect(page.locator("[data-save-state]").first()).toHaveAttribute("data-state", "saved");
+  const openList = () => page.locator('[data-action="articles"]:visible').click();
+  const card = page.locator('[data-custom-draft-card="scratch"]');
+  const starter = page.locator('article:has([data-action="create-from-scratch"])');
+  const showStarters = () => page.locator("details", { has: starter }).evaluate((node) => { node.open = true; });
+
+  await openList();
+  await expect(card).toHaveCount(0);
+  await showStarters();
+  await expect(starter).toContainText("Empty document");
+  await starter.getByRole("button", { name: "Start writing" }).click();
+  await openList();
+  await expect(card).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await title.fill("Pier 4 opening hours");
+  await editor.fill("Open at six.");
+  await saved();
+  await page.goto(`http://127.0.0.1:${server.address().port}/?draft=existing`);
+  await openList();
+  await expect(card.getByRole("heading")).toHaveText("Pier 4 opening hours");
+  await expect(card.locator("[data-add-to-center]")).toHaveCount(0);
+  await showStarters();
+  await expect(starter).toContainText("Pier 4 opening hours");
+  await expect(starter).not.toContainText("Empty document");
+  await expect(starter.getByRole("button")).toHaveText("Continue writing");
+
+  await card.locator("[data-duplicate-custom-draft]").click();
+  await expect(title).toHaveText("Pier 4 opening hours (copy)");
+  await expect(editor).toHaveText("Open at six.");
+  await openList();
+  await card.locator("[data-open-custom-draft]").click();
+  await expect(title).toHaveText("Pier 4 opening hours");
+  await expect(editor).toHaveText("Open at six.");
+
+  // Deleting it empties the slot, also when it is open, and leaves the copy.
+  await openList();
+  await card.locator("[data-delete-custom-draft]").click();
+  await expect(card).toHaveCount(0);
+  await expect(page.locator("[data-custom-draft-card]")).toHaveCount(1);
+  await showStarters();
+  await expect(starter).toContainText("Empty document");
+  assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.includes(".scratch."))), []);
+  await starter.getByRole("button", { name: "Start writing" }).click();
+  await expect(title).toHaveText("");
+  await expect(editor).toHaveText("");
+
+  // Resetting it from the list takes it off the list.
+  await editor.fill("Written again");
+  await saved();
+  await openList();
+  await expect(card.getByRole("heading")).toHaveText("Untitled article");
+  await page.locator('[data-action="reset"]:visible').first().click();
+  await expect(card).toHaveCount(0);
+  assert.deepEqual(errors, []);
+});
+
 test("Browser drafts: edits survive a reload when storage is full", async (t) => {
   const server = createDemoServer(root);
   await new Promise((done) => server.listen(0, "127.0.0.1", done));

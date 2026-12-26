@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A saved **Blank article** is listed in **My drafts** under its title, and can be opened, duplicated, or deleted there. Its card under **More starting points** shows the title and says **Continue writing**. Before, the draft was saved but not listed, and the card said "Empty document".
+
 ## [1.3.1]
 
 Minimus Folio 1.3.1 fixes two ways a draft could be lost or damaged, and a false message about a locked center. Published help centers do not change.

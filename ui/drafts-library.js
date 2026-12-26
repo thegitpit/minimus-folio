@@ -82,7 +82,7 @@ export const renderCustomDraftsSection = ({
     delBtn.setAttribute("aria-label", `Delete draft ${draft.title || "Untitled article"}`);
     delBtn.addEventListener("click", () => onDelete(draft.id));
 
-    actions.append(openBtn, dupBtn, addBtn, delBtn);
+    actions.append(openBtn, dupBtn, ...(draft.canAddToCenter === false ? [] : [addBtn]), delBtn);
     card.append(eyebrow, heading, meta, actions);
     grid.append(card);
   });

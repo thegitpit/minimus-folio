@@ -178,7 +178,7 @@ const contentProjection = ({ id, title, document, notes, publishable }) => ({
   publishable: publishable === true,
 });
 
-const reviewFingerprint = (parts) => contentFingerprint(contentProjection(parts));
+export const reviewFingerprint = (parts) => contentFingerprint(contentProjection(parts));
 
 const hashCatalogRow = (row) => sha256(canonicalJSONString(row));
 
@@ -674,6 +674,55 @@ const replaceCatalogRow = (catalog, id, row) => {
 const confirmMessageFor = (title, id) =>
   `The folder copy of "${title || id}" differs from the copy in this browser. Load the folder copy, or keep the browser copy?`;
 
+const openedArticle = async ({ port, id, row, review, browserCopy, imageStore }) => {
+  const notes = review.imported.reviewNotes;
+  const folderParts = {
+    id,
+    title: review.imported.title,
+    document: review.imported.document,
+    notes,
+    publishable: review.publishable === true,
+  };
+  const needsConfirm = Boolean(browserCopy) && reviewFingerprint(folderParts) !== reviewFingerprint({
+    id: browserCopy.id || id,
+    title: browserCopy.title,
+    document: browserCopy.document,
+    notes: browserCopy.notes,
+    publishable: browserCopy.publishable === true,
+  });
+  return {
+    id,
+    title: review.imported.title,
+    document: review.imported.document,
+    notes,
+    publishable: review.publishable,
+    metadata: centerReviewMetadata(review.raw),
+    fingerprint: reviewFingerprint(folderParts),
+    reviewHash: review.reviewHash,
+    catalogRowHash: await hashCatalogRow(row),
+    catalogRow: row,
+    images: await hydrateImages(port, review.imported.document, imageStore),
+    needsConfirm,
+    confirmMessage: needsConfirm ? confirmMessageFor(review.imported.title, id) : "",
+  };
+};
+
+// Reads one article again, because the folder and the browser copy can both have changed
+// since the folder was opened.
+export const readCenterArticle = async ({ filesystem, id, browserCopy = null, imageStore } = {}) => {
+  const unread = { ok: false, error: "This article could not be read from the folder. Open the center folder again." };
+  try {
+    const catalogFile = await readCatalogFile(filesystem);
+    const row = catalogFile.ok ? catalogFile.articles.find((item) => item && item.id === id) : null;
+    if (!row) return unread;
+    const review = await readReviewFile(filesystem, id);
+    if (!review.ok || review.imported.documentId !== id) return unread;
+    return { ok: true, article: await openedArticle({ port: filesystem, id, row, review, browserCopy, imageStore }) };
+  } catch {
+    return unread;
+  }
+};
+
 export const openCenterFolder = async ({ filesystem, files, browserCopies = {}, imageStore } = {}) => {
   const port = filesystem || (files ? memoryFilesystem(files) : null);
   if (!port) return { ok: false, error: "Choose a center folder to open.", articles: [], skipped: [] };
@@ -717,37 +766,7 @@ export const openCenterFolder = async ({ filesystem, files, browserCopies = {}, 
       skippedRows.push(skipped(id, "id-mismatch", path));
       continue;
     }
-    const notes = review.imported.reviewNotes;
-    const browserCopy = browserCopies?.[id];
-    const folderParts = {
-      id,
-      title: review.imported.title,
-      document: review.imported.document,
-      notes,
-      publishable: review.publishable === true,
-    };
-    const needsConfirm = Boolean(browserCopy) && reviewFingerprint(folderParts) !== reviewFingerprint({
-      id: browserCopy.id || id,
-      title: browserCopy.title,
-      document: browserCopy.document,
-      notes: browserCopy.notes,
-      publishable: browserCopy.publishable === true,
-    });
-    loaded.push({
-      id,
-      title: review.imported.title,
-      document: review.imported.document,
-      notes,
-      publishable: review.publishable,
-      metadata: centerReviewMetadata(review.raw),
-      fingerprint: reviewFingerprint(folderParts),
-      reviewHash: review.reviewHash,
-      catalogRowHash: await hashCatalogRow(row),
-      catalogRow: row,
-      images: await hydrateImages(port, review.imported.document, imageStore),
-      needsConfirm,
-      confirmMessage: needsConfirm ? confirmMessageFor(review.imported.title, id) : "",
-    });
+    loaded.push(await openedArticle({ port, id, row, review, browserCopy: browserCopies?.[id], imageStore }));
   }
 
   let names = [];

@@ -87,6 +87,8 @@ import {
   saveCenterGalleryImage,
   prepareCenterFolderDownload,
   readCenterTheme,
+  readCenterArticle,
+  reviewFingerprint,
   resolveCenterOpen,
   saveCenterArticle,
   saveCenterDismissal,
@@ -3237,6 +3239,9 @@ import {
   centerArticlesSection.append(centerArticlesHeading, centerArticlesList);
   document.querySelector("[data-custom-drafts-section]")?.after(centerArticlesSection);
   const pendingCenterArticles = new Map();
+  // The browser copy of each article when it last matched the folder. Writer fills in default
+  // attributes, so comparing the two files directly would report edits nobody made.
+  const matchedCenterCopies = new Map();
   const centerImageStore = { get: (hash) => getWriterLocalImageBytes(hash) };
   const centerFolderInput = document.createElement("input");
   centerFolderInput.type = "file";
@@ -3415,6 +3420,20 @@ import {
     return true;
   };
 
+  const labelCenterChoice = (button, article) => {
+    const label = article.title || article.id;
+    const fromInbox = article.metadata?.inbox_source?.file;
+    button.textContent = article.needsConfirm
+      ? `${label} (folder differs)`
+      : (fromInbox ? `${label} · Inbox` : label);
+  };
+  const updateCenterChoice = (article) => {
+    if (!pendingCenterArticles.has(article.id)) return;
+    pendingCenterArticles.set(article.id, article);
+    const button = centerArticlesList.querySelector(`[data-center-choice="${CSS.escape(article.id)}"]`);
+    if (button) labelCenterChoice(button, article);
+  };
+
   const renderCenterChoices = (articles) => {
     centerArticlesList.replaceChildren();
     pendingCenterArticles.clear();
@@ -3424,11 +3443,9 @@ import {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "quiet-button";
-      const label = article.title || article.id;
+      button.dataset.centerChoice = article.id;
+      labelCenterChoice(button, article);
       const fromInbox = article.metadata?.inbox_source?.file;
-      button.textContent = article.needsConfirm
-        ? `${label} (folder differs)`
-        : (fromInbox ? `${label} · Inbox` : label);
       if (fromInbox) button.dataset.inboxArticle = article.id;
       button.addEventListener("click", () => { void acceptPendingCenterArticle(article.id); });
       centerArticlesList.append(button);
@@ -3436,9 +3453,24 @@ import {
   };
 
   const acceptPendingCenterArticle = async (id) => {
-    const article = pendingCenterArticles.get(id);
-    if (!article) return;
+    const folder = centerFolderContext;
+    if (!folder || !pendingCenterArticles.has(id)) return;
+    flushAutoSave();
     const browserCopy = browserCenterCopy(id);
+    const read = await readCenterArticle({
+      filesystem: folder.themeFilesystem,
+      id,
+      browserCopy,
+      imageStore: centerImageStore,
+    });
+    if (folder !== centerFolderContext) return;
+    if (!read.ok) {
+      showImportError(read.error);
+      return;
+    }
+    const { article } = read;
+    if (browserCopy && matchedCenterCopies.get(id) === reviewFingerprint(browserCopy)) article.needsConfirm = false;
+    updateCenterChoice(article);
     const choice = article.needsConfirm
       ? (window.confirm(article.confirmMessage) ? "load-folder" : "keep-browser")
       : undefined;
@@ -3477,6 +3509,8 @@ import {
     }
     const applied = await applyCenterArticle({ ...article, ...resolved });
     if (!applied) return;
+    matchedCenterCopies.set(id, reviewFingerprint(browserCenterCopy(id)));
+    updateCenterChoice({ ...article, needsConfirm: false });
     const skipped = articlesImportFeedback && !articlesImportFeedback.hidden ? ` ${articlesImportFeedback.textContent}` : "";
     showToast(`Opened ${resolved.title || id} from the ${centerFolderContext?.folderName || "center"} folder.${skipped}`);
   };
@@ -3784,6 +3818,7 @@ import {
       return;
     }
     centerFolderSessions.clear();
+    matchedCenterCopies.clear();
     revokeScreenshotUrls(centerFolderContext);
     const figures = await screenshotFiguresForFolder(opened.filesystem || filesystem);
     centerFolderContext = {
@@ -4068,7 +4103,9 @@ import {
         }
         if (result.applied === "folder" && !result.wrote) {
           if (!stillOpen()) return;
-          await applyCenterArticle(result);
+          if (await applyCenterArticle(result)) {
+            matchedCenterCopies.set(input.id, reviewFingerprint(browserCenterCopy(input.id)));
+          }
           showToast("Loaded the folder copy. Unsaved browser edits were dropped.");
           return;
         }
@@ -4084,6 +4121,9 @@ import {
             catalogRow: result.catalogRow,
             metadata: result.metadata,
           });
+          matchedCenterCopies.set(input.id, reviewFingerprint(input));
+          const choice = pendingCenterArticles.get(input.id);
+          if (choice) updateCenterChoice({ ...choice, title: input.title, needsConfirm: false });
           const stored = folder.queueArticles?.find((article) => article.id === input.id);
           if (stored) {
             stored.document = input.document;

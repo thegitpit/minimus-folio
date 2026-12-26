@@ -50,7 +50,7 @@ The editor opens **Create and save your first draft**. On your own computer, or 
 
 - The guide you are reading, **Create and save your first draft**
 - **How-to article**, plus five article goals: **Fix a problem**, **Explain an idea**, **Lay out the details**, **Get someone started**, and **Announce a change**
-- **Blank article**
+- **Blank article**, which is also listed in **My drafts** once it is saved
 - **Use reusable sections and Preview**, which walks through adding a warning and checking the layout
 - **Check Article Health and export a review bundle**, which explains findings, checkpoints, and downloads
 

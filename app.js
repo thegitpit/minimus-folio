@@ -332,7 +332,11 @@ import {
   const articleSettings = document.querySelector("[data-article-settings]");
   const articleSettingsButton = document.querySelector('[data-action="derived-details"]');
   const changelogUpdates = [{
-    version: FOLIO_PROTOTYPE_VERSION, title: "Move articles without breaking links",
+    version: FOLIO_PROTOTYPE_VERSION, title: "Keep edits when storage is full",
+    summary: "Edits that did not fit in this browser's storage come back after a reload and are saved once there is room. Importing an HTML review report is refused instead of making a draft full of code.",
+    label: "Release",
+  }, {
+    version: "1.3.0", title: "Move articles without breaking links",
     summary: "The old address of a moved article leads to the new one, and a wrong address shows a page with search. Choosing a help center article again shows its current text, and Folio asks before it replaces your edits. Each run checks published pages against your list of facts. A merged pull request can count as the approval.",
     label: "Release",
   }, {

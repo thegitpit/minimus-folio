@@ -7,86 +7,122 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0]
+
+Minimus Folio 1.2 can publish a help center from a GitHub repository, holds back one article instead of the whole site when something needs a person, and keeps both versions when two tabs edit the same draft.
+
+### Before you upgrade
+
+- A site published by 1.1 can be updated in place. The first publish with 1.2 lists every page file as updated. Articles and approvals do not change.
+- `run` now reports `needs-attention` with exit status 0 when an article is held. A script that looks in `blockers` for `approval is stale` should read `held`.
+- Approvals can go out as separate publishes, and Folio keeps one earlier build. Rollback takes back only the latest publish.
+- If a crash of 1.1 left `.folio-local-lock` in a center, remove it by hand after confirming that no Folio command is running.
+- `status` needs a site published by 1.2. Publish once before you use it.
+
+### Writer
+
 - Two tabs on the same draft no longer overwrite each other. A tab without edits shows what the other tab saved. When both tabs have edits, the later one continues as its own draft in **My drafts**, with "(edited in another tab)" in the title. Before, the last save silently replaced the other tab's text.
+- Drafts in **My drafts** can be marked ready and downloaded as a review file. Before, Article Health blocked every one of them with "Protected source baseline unavailable", including the draft behind **Write my own article**. A draft with protected content from another system is still blocked, because Folio has no original to check it against.
+- Folio reopens your own draft when it was the last thing you saved. The starter guide stays under **Choose an article**. An empty draft is not reopened.
+- The demo opens with a four-step path: fix a mistake in the starter guide, see what changed, preview the article, and open a finished help center. The steps can be closed or started over.
+- The four steps remember where you left off, and stay closed once you close them. **Start over** or resetting the starter guide brings them back.
+- The starter guide is shorter, and **Choose an article** shows three starters with the rest under **More starting points**.
+- The hosted demo no longer asks who is starting a draft, unless a center folder is open. A copy on your own computer still asks.
+- Writer links to minimus.digital from the header and from the end of the four steps, and says who made Folio in both places. The sample help center says so in its header.
+- A click on **Review** or **Preview** just after an edit is no longer lost in browsers built on WebKit, such as Safari. Before, clicking **Preview** straight after changing the title did nothing.
+- Pressing **Preview the article** with a keyboard moves on to the next step instead of losing your place, and the article title no longer carries a label that headings do not support.
+- On a phone, the line that says a draft is marked ready no longer covers the time it was saved. The spoken name of the numbered list button now starts with the words on it.
+- Revision compare lists your changes before the labeled sample.
+- The first Revision compare stays empty until the draft changes or a checkpoint is saved. Sample comparison data on the starter guide keeps its own origin, and shortened excerpts are marked.
+- Lay out the details, and an OpenAPI draft, use a reference profile. Article Health asks for a heading with facts under it, and the task-article checks stay quiet. A How-to in Preview shows the typed steps, and an empty How-to field can be opened from its blocker.
+- The HTML review file and the ZIP image handoff wait for a clear Article Health gate, and the disabled button says why.
+- Media earns space and Clean handoff say they did not run, and why, when the draft has no image or no link. A check that did not run is not labeled Needs a person.
+- Navigation procedure’s Screenshot field opens the image gallery, with Choose file next to the drop note, and asks for alt text when a new figure is inserted.
+- A new Writer draft asks once who is starting it, and a new inbox article records Inbox and the filename. Both are a decision note titled Started by.
+- The portable demo includes the published sample help center at `/help/`.
+- The live demo deploys only after the full verification suite passes.
+- The app interface uses local Archivo 500 and 700, with Atkinson Hyperlegible Next as the fallback. The portable demo ships those font files and the Archivo license.
+- Aligned the README, portable demo instructions, in-app guides, and sample help center with the v1.1 publishing workflow, including local automation and rollback.
+
+### Publish from GitHub
+
 - A help center can be published from a GitHub repository with GitHub Actions. Push Markdown, read what changed in the run summary, and approve it by pasting a line into **Run workflow**. The last site stays up when a run fails. The site is kept on a `folio-site` branch.
 - While articles are waiting or a problem needs a person, the action keeps one issue open in the repository, so GitHub can email the people who watch it. The issue closes when nothing is waiting.
 - `approveMergedChanges` lets a merged pull request approve the articles it changed, so they are published without a second approval. It is off by default. A change that the pull request did not show still waits, and the run summary says why.
 - When GitHub Pages is off, or is set to deploy from a branch, the run says which setting to change and links to it.
 - `init` writes the config, an empty center, a first article, and the workflow file, and keeps files that are already there.
 - The workflow commands run without installing any packages, except for the browser check and screenshots.
+
+### The published site
+
 - An article that needs a person holds back only its own page. Readers keep the last approved copy, and the other approved articles are published. Before, one stale approval, inbox conflict, or broken link stopped the whole site. The report lists these articles in `held`, and `run` reports `needs-attention` with exit status 0. `blockers` is now only for problems that stop the whole publish. A script that looked there for `approval is stale` should read `held`.
-- `reconcile` shows both copies of an article that was edited in the inbox and in the center, and keeps the one you name. A conflict also clears itself when both copies say the same thing.
-- The watcher notices every file that intake and publish read. Before, it missed Markdown in subfolders, every other inbox format, `theme.json`, and `images/slots.json`.
-- The watcher tries a blocked or failed run again, and keeps running when a folder is out of reach for a while. Before, an approved change could wait until another file changed.
-- `.folio-local-lock` records the process that made it. A lock left by a crash is cleared. Before, the watcher kept running, did nothing, and printed nothing.
-- Publish keeps `CNAME`, `.nojekyll`, and `.git` in the output, ignores `.DS_Store`, and names a file it cannot replace.
 - Publish stops before it removes three or more articles and more than half of the site. `--allow-removals` lets it continue.
-- **Get help** in the sample help center opens an email to hello@minimus.digital. Before, it led to an empty list on GitHub, where asking a question needs an account.
-- Drafts in **My drafts** can be marked ready and downloaded as a review file. Before, Article Health blocked every one of them with "Protected source baseline unavailable", including the draft behind **Write my own article**. A draft with protected content from another system is still blocked, because Folio has no original to check it against.
-- Folio reopens your own draft when it was the last thing you saved. The starter guide stays under **Choose an article**. An empty draft is not reopened.
-- The four steps remember where you left off, and stay closed once you close them. **Start over** or resetting the starter guide brings them back.
-- The hosted demo no longer asks who is starting a draft, unless a center folder is open. A copy on your own computer still asks.
-- Writer links to minimus.digital from the header and from the end of the four steps, and says who made Folio in both places. The sample help center says so in its header.
-- An optional `siteLinks` list in `catalog.json` adds links to the header of a published help center. The sample center uses it for the live demo and minimus.digital. A center without it publishes the same pages as before.
-- Pressing **Preview the article** with a keyboard moves on to the next step instead of losing your place, and the article title no longer carries a label that headings do not support.
-- On a phone, the line that says a draft is marked ready no longer covers the time it was saved. The spoken name of the numbered list button now starts with the words on it.
+- Publish keeps `CNAME`, `.nojekyll`, and `.git` in the output, ignores `.DS_Store`, and names a file it cannot replace.
 - A help center can be published at the base its article paths already start with, such as `--base /help/` with an article at `/help/save`. The page keeps that address, and its file is now `save/index.html` in the public directory, where the link points. Before, the file was `help/save/index.html` and the link did not reach it. Article paths and approvals do not change. The next publish moves those files, and rollback brings the earlier ones back.
 - Publish stops when an article would take the address of the home page or of another article, and names the articles.
 - Search, pictures, and the logo load on every published page, including on hosts that do not add a slash to the end of page addresses. Before, those hosts showed them only on the home page. The first publish after this change lists every page file as updated. No article changes, and approvals stay current.
-- `review --short` prints what changed in each article as plain text, with the command that approves it. It covers everything an approval covers, including tables, code, link destinations, pictures, and block settings. The JSON report is unchanged.
-- `approve --revision` accepts the first 12 or more characters of the revision ID. It still refuses an article that changed after the review.
-- `status` compares each app workflow fact with the published site. It reports `current`, `needs-publish`, `needs-approval`, or `outdated`, and quotes the sentence readers still see. `check-workflow` reads the saved articles, so it can pass before a change is approved and published.
-- Generated release notes no longer carry Folio's name into another help center. The title is "Release notes for 1.2.3" and the inbox file is `release-notes-1.2.3.md`. A `folio-release-` file that is already in the inbox keeps its name and public address, and its title changes the next time it is generated.
-- A changed fact replaces the earlier sentence in an article instead of adding a second one that contradicts it. An app workflow entry or a release fact can name the earlier sentence in `replaces`, and Folio records each sentence it drafts so later changes do not need it. `draft-workflow` quotes a similar sentence it was not told about and stops before it writes.
-- `check-workflow` reports an article that still states an earlier version of a fact, or a similar sentence that may be out of date. Before, an article with both sentences passed.
-- `draft-workflow` can draft several changed facts for the same article in one release. Each fact is replaced in place, or added as its own paragraph under one "What changed" section. Before, a second fact on the same article stopped the whole draft. A release JSON can do the same when each change has its own fact id. Two shipped issues still cannot name the same article.
-- A fact marked Not relevant stays out of later releases when only one article states it. Before, only a fact shared by two or more articles did.
-- The demo opens with a four-step path: fix a mistake in the starter guide, see what changed, preview the article, and open a finished help center. The steps can be closed or started over.
-- The starter guide is shorter, and **Choose an article** shows three starters with the rest under **More starting points**.
-- Revision compare lists your changes before the labeled sample.
-- The portable demo includes the published sample help center at `/help/`.
-- The live demo deploys only after the full verification suite passes.
-- The app interface uses local Archivo 500 and 700, with Atkinson Hyperlegible Next as the fallback. The portable demo ships those font files and the Archivo license.
-- `capture-screenshot.mjs` opens every page with the same settings: en-US, UTC, light colors, reduced motion, 1440×960 at scale 1, no caret, and animations stopped. It compares each capture with the slot's current picture. When no pixel moved by more than 32 in any color channel, the slot keeps its old image and the approval stays current. The report says `new`, `changed`, or `unchanged` and counts the changed pixels. The first run after this change can report every slot as changed once.
-- Each capture records a `checked` date on the slot. The date is not part of the approved revision. Review lists an approved article whose picture has not been checked for more than a year. Not relevant hides that row until the picture is captured again.
-- `draft-issues` can match a shipped issue title to one article title or heading when the export does not name articles. No match, or more than one match, is skipped. Naming `articles` still updates those ids. The command does not call GitHub or Linear.
-- Review lists an unpublished search draft and names the phrase. The row has no Not relevant button. Publish leaves that page off the site while the body still says it does not have an answer yet.
-- Opening a center article compares it with the last approved revision when that snapshot is in the folder. A picture-only change does not read as a rewritten paragraph. The sample guide keeps its own comparison. An existing comparison snapshot is left in place.
-- `export-desk` writes `zendesk-articles.json` for approved articles. The file has a title, an HTML body, and `draft: false`. Folio does not log in and does not push. HubSpot is not written, because its HTML allowlist is not published.
-- `draft-searches` writes an unpublished article for each search phrase that no title or heading contains. The body says the page does not have an answer yet. An edited draft is left in place. The article is not approved.
-- `draft-issues` reads a saved GitHub or Linear export and writes an unapproved release draft for each shipped issue that names center articles. The command does not call GitHub or Linear. A token or a password stops it before it writes. Open issues and pull requests are skipped.
-- `check-searches` reads a dropped list of search phrases and names the ones no article title or heading contains. The check is read-only. It does not load an analytics script.
-- A review row says words, picture, or both. A missing image says picture missing. The row names the old alt text and the new alt text, and it does not print the image hash. Choosing the row still opens that article.
-- A screenshot recipe can list slots. `capture-screenshot.mjs` writes a PNG for each one and leaves the approved revision as it was. A failed slot is reported and the other slots are still written. A password on the recipe stops the command before it writes.
-- `draft-workflow` turns a stale app-workflow sentence into an unapproved release draft. The check stays read-only. A missing article stops the command. Review names the fact id. Publish keeps the previous page until that revision is approved.
-- Review lists an article again when a release adds a change to it after the row was marked Not relevant. Before, an earlier mark on a shared fact, an inbox file, or a picture hid the new change. An inbox or picture row marked by an earlier version can come back once when the article also has a release change.
-- Review can mark a waiting article not relevant. The same inbox file or release sentence stays out until it changes or the row is restored. Dismissing does not approve the article, and the public page stays as it was.
-- When a center folder is open, Review lists each publishable article whose approval is missing or stale. The row names the inbox file, the release, or Screenshot when the picture is what changed. Choosing the row opens that article. Publish keeps the previous page until that revision is approved.
-- When a center folder is open, the image gallery lists the images in that folder, with the alt text stored on an article. A file you choose is written into `images/` by its hash. The article’s approved revision stays as it was.
-- `capture-screenshot.mjs` opens one local page in Chromium and writes a PNG into a screenshot slot. The recipe names the article, the step or screenshot field, the alt text, and a page on this machine. The approved revision stays as it was. The editor does not gain a capture button.
-- A screenshot slot in `images/slots.json` names the article and the step or screenshot field, the alt text, and an image hash under `images/`. The preview figure shows that image. A missing image stays an empty figure labeled Screenshot. New or changed image bytes do not approve the revision.
+- An optional `siteLinks` list in `catalog.json` adds links to the header of a published help center. The sample center uses it for the live demo and minimus.digital. A center without it publishes the same pages as before.
+- **Get help** in the sample help center opens an email to hello@minimus.digital. Before, it led to an empty list on GitHub, where asking a question needs an account.
 - An article can name related articles by catalog path or center id. The published page links to them. A missing target and an unpublished target stay in `linkWarnings`.
-- An app workflow JSON file lists the steps, defaults, and limits an app uses, and the article ids that state each one. `check-workflow` reports the listed articles that do not contain the current sentence. The check is read-only. A shared release fact still updates the named articles. Screenshots, analytics, and host setup stay out of the file.
-- Markdown front matter can set `profile`, `category`, and `job`. The catalog category follows that file instead of one config string. A reference stays a reference. `explanation` is stored as the reference profile, so task checks stay off. `tutorial` is kept as the lesson job. An unknown profile stays a product article. The catalog row records the job. A support article whose confidence is still work in progress is left out of the public site even when the file says publishable.
 - A published page uses the catalog `locale` as its language. It also gets a short description, a canonical link, and local `og:title` and `og:description` tags. The site includes `sitemap.xml` and `robots.txt`. Pages still use `connect-src 'none'`.
-- A release JSON can name one fact that updates every article that shares it. A later release of that fact has to name each of those articles. Intake does not create another center article from the generated release Markdown when the release command already created the note. A facts-only release still writes its Markdown and does not create that note. Intake does not add that file as a center article, including a file written before a refused follow-up.
-- One inbox file edited in the center after import is reported as a conflict and left unchanged. The other inbox files in that run are still written.
+- The published site includes `articles.json`, a list of public articles with title, HTML body, URL, and updated time. Drafts and review notes stay out. `catalog.json` may set `locale`.
 - A center folder can include `theme.json` with hex colors, a serif or sans font, and a logo that is already an image in the folder. The published page uses those values. The article HTML stays the same. A missing or unreadable theme file keeps the cream page.
 - Choose an article can edit that theme. Open a center folder and use Published page to save hex colors, serif or sans, and an optional logo hash. A color that is not hex stays at the built-in color. A logo that is not an image in the folder is left empty. Republish to see the page.
 - `theme.json` can set `layout` to `stack`, `sidebar`, or `preview`. Stack is the single column. Sidebar places the category links beside the article. Preview shows the article, the related-articles section, and an empty figure labeled Screenshot. The section lists the related articles that article names, and the heading stays when the list is empty. Writer Preview shows that layout after the theme is saved. Any other layout name stays stack. Unknown keys and raw CSS stay out. The article HTML does not change.
-- A release JSON can name an existing article to update and a new article to create. The update adds one section and leaves the rest of the article in place. New drafts stay unpublished, and a reference or how-to profile can be set on them.
-- Lay out the details, and an OpenAPI draft, use a reference profile. Article Health asks for a heading with facts under it, and the task-article checks stay quiet. A How-to in Preview shows the typed steps, and an empty How-to field can be opened from its blocker.
-- Intake reads a Confluence HTML export, an OpenAPI file, a saved Zendesk article backup, and a changelog. Draft Zendesk articles stay out. A changelog becomes one draft per heading. OpenAPI becomes one draft per operation.
+
+### Review and approve
+
+- `review --short` prints what changed in each article as plain text, with the command that approves it. It covers everything an approval covers, including tables, code, link destinations, pictures, and block settings. The JSON report is unchanged.
+- `approve --revision` accepts the first 12 or more characters of the revision ID. It still refuses an article that changed after the review.
+- When a center folder is open, Review lists each publishable article whose approval is missing or stale. The row names the inbox file, the release, or Screenshot when the picture is what changed. Choosing the row opens that article. Publish keeps the previous page until that revision is approved.
+- A review row says words, picture, or both. A missing image says picture missing. The row names the old alt text and the new alt text, and it does not print the image hash. Choosing the row still opens that article.
+- Review can mark a waiting article not relevant. The same inbox file or release sentence stays out until it changes or the row is restored. Dismissing does not approve the article, and the public page stays as it was.
+- Review lists an article again when a release adds a change to it after the row was marked Not relevant. Before, an earlier mark on a shared fact, an inbox file, or a picture hid the new change. An inbox or picture row marked by an earlier version can come back once when the article also has a release change.
+- A fact marked Not relevant stays out of later releases when only one article states it. Before, only a fact shared by two or more articles did.
+- Opening a center article compares it with the last approved revision when that snapshot is in the folder. A picture-only change does not read as a rewritten paragraph. The sample guide keeps its own comparison. An existing comparison snapshot is left in place.
+- Review lists an unpublished search draft and names the phrase. The row has no Not relevant button. Publish leaves that page off the site while the body still says it does not have an answer yet.
 - When Article Health is clear, Review names Open center folder, Publishable for the public site, and Save center article. An inbox article is labeled Inbox in Choose an article.
-- Intake accepts a saved Zendesk article, a Word file, and a solved ticket. Remote images are left out. A support draft asks for Issue and Resolution, and only Validated can be marked publishable.
+
+### Run the workflow locally
+
+- `reconcile` shows both copies of an article that was edited in the inbox and in the center, and keeps the one you name. A conflict also clears itself when both copies say the same thing.
+- One inbox file edited in the center after import is reported as a conflict and left unchanged. The other inbox files in that run are still written.
+- The watcher notices every file that intake and publish read. Before, it missed Markdown in subfolders, every other inbox format, `theme.json`, and `images/slots.json`.
+- The watcher tries a blocked or failed run again, and keeps running when a folder is out of reach for a while. Before, an approved change could wait until another file changed.
+- `.folio-local-lock` records the process that made it. A lock left by a crash is cleared. Before, the watcher kept running, did nothing, and printed nothing.
+
+### Bring content in and out
+
 - Markdown intake walks subfolders. A docs tree keeps its path, front-matter title, and images relative to each file. Hidden folders and `node_modules` are skipped.
-- The published site includes `articles.json`, a list of public articles with title, HTML body, URL, and updated time. Drafts and review notes stay out. `catalog.json` may set `locale`.
-- Aligned the README, portable demo instructions, in-app guides, and sample help center with the v1.1 publishing workflow, including local automation and rollback.
-- A new Writer draft asks once who is starting it, and a new inbox article records Inbox and the filename. Both are a decision note titled Started by.
-- Navigation procedure’s Screenshot field opens the image gallery, with Choose file next to the drop note, and asks for alt text when a new figure is inserted.
-- The HTML review file and the ZIP image handoff wait for a clear Article Health gate, and the disabled button says why.
-- Media earns space and Clean handoff say they did not run, and why, when the draft has no image or no link. A check that did not run is not labeled Needs a person.
-- The first Revision compare stays empty until the draft changes or a checkpoint is saved. Sample comparison data on the starter guide keeps its own origin, and shortened excerpts are marked.
+- Markdown front matter can set `profile`, `category`, and `job`. The catalog category follows that file instead of one config string. A reference stays a reference. `explanation` is stored as the reference profile, so task checks stay off. `tutorial` is kept as the lesson job. An unknown profile stays a product article. The catalog row records the job. A support article whose confidence is still work in progress is left out of the public site even when the file says publishable.
+- Intake reads a Confluence HTML export, an OpenAPI file, a saved Zendesk article backup, and a changelog. Draft Zendesk articles stay out. A changelog becomes one draft per heading. OpenAPI becomes one draft per operation.
+- Intake accepts a saved Zendesk article, a Word file, and a solved ticket. Remote images are left out. A support draft asks for Issue and Resolution, and only Validated can be marked publishable.
+- `export-desk` writes `zendesk-articles.json` for approved articles. The file has a title, an HTML body, and `draft: false`. Folio does not log in and does not push. HubSpot is not written, because its HTML allowlist is not published.
+
+### Keep facts current after a release
+
+- An app workflow JSON file lists the steps, defaults, and limits an app uses, and the article ids that state each one. `check-workflow` reports the listed articles that do not contain the current sentence. The check is read-only. A shared release fact still updates the named articles. Screenshots, analytics, and host setup stay out of the file.
+- `status` compares each app workflow fact with the published site. It reports `current`, `needs-publish`, `needs-approval`, or `outdated`, and quotes the sentence readers still see. `check-workflow` reads the saved articles, so it can pass before a change is approved and published.
+- `check-workflow` reports an article that still states an earlier version of a fact, or a similar sentence that may be out of date. Before, an article with both sentences passed.
+- `draft-workflow` turns a stale app-workflow sentence into an unapproved release draft. The check stays read-only. A missing article stops the command. Review names the fact id. Publish keeps the previous page until that revision is approved.
+- A changed fact replaces the earlier sentence in an article instead of adding a second one that contradicts it. An app workflow entry or a release fact can name the earlier sentence in `replaces`, and Folio records each sentence it drafts so later changes do not need it. `draft-workflow` quotes a similar sentence it was not told about and stops before it writes.
+- `draft-workflow` can draft several changed facts for the same article in one release. Each fact is replaced in place, or added as its own paragraph under one "What changed" section. Before, a second fact on the same article stopped the whole draft. A release JSON can do the same when each change has its own fact id. Two shipped issues still cannot name the same article.
+- A release JSON can name one fact that updates every article that shares it. A later release of that fact has to name each of those articles. Intake does not create another center article from the generated release Markdown when the release command already created the note. A facts-only release still writes its Markdown and does not create that note. Intake does not add that file as a center article, including a file written before a refused follow-up.
+- A release JSON can name an existing article to update and a new article to create. The update adds one section and leaves the rest of the article in place. New drafts stay unpublished, and a reference or how-to profile can be set on them.
+- Generated release notes no longer carry Folio's name into another help center. The title is "Release notes for 1.2.3" and the inbox file is `release-notes-1.2.3.md`. A `folio-release-` file that is already in the inbox keeps its name and public address, and its title changes the next time it is generated.
+- `draft-issues` reads a saved GitHub or Linear export and writes an unapproved release draft for each shipped issue that names center articles. The command does not call GitHub or Linear. A token or a password stops it before it writes. Open issues and pull requests are skipped.
+- `draft-issues` can match a shipped issue title to one article title or heading when the export does not name articles. No match, or more than one match, is skipped. Naming `articles` still updates those ids. The command does not call GitHub or Linear.
+- `check-searches` reads a dropped list of search phrases and names the ones no article title or heading contains. The check is read-only. It does not load an analytics script.
+- `draft-searches` writes an unpublished article for each search phrase that no title or heading contains. The body says the page does not have an answer yet. An edited draft is left in place. The article is not approved.
+
+### Screenshots
+
+- A screenshot slot in `images/slots.json` names the article and the step or screenshot field, the alt text, and an image hash under `images/`. The preview figure shows that image. A missing image stays an empty figure labeled Screenshot. New or changed image bytes do not approve the revision.
+- `capture-screenshot.mjs` opens one local page in Chromium and writes a PNG into a screenshot slot. The recipe names the article, the step or screenshot field, the alt text, and a page on this machine. The approved revision stays as it was. The editor does not gain a capture button.
+- A screenshot recipe can list slots. `capture-screenshot.mjs` writes a PNG for each one and leaves the approved revision as it was. A failed slot is reported and the other slots are still written. A password on the recipe stops the command before it writes.
+- `capture-screenshot.mjs` opens every page with the same settings: en-US, UTC, light colors, reduced motion, 1440×960 at scale 1, no caret, and animations stopped. It compares each capture with the slot's current picture. When no pixel moved by more than 32 in any color channel, the slot keeps its old image and the approval stays current. The report says `new`, `changed`, or `unchanged` and counts the changed pixels. The first run after this change can report every slot as changed once.
+- Each capture records a `checked` date on the slot. The date is not part of the approved revision. Review lists an approved article whose picture has not been checked for more than a year. Not relevant hides that row until the picture is captured again.
+- When a center folder is open, the image gallery lists the images in that folder, with the alt text stored on an article. A file you choose is written into `images/` by its hash. The article’s approved revision stays as it was.
 
 ## [1.1.0]
 
@@ -112,6 +148,7 @@ Initial public release of **Minimus Folio** (*Publish governed documentation pip
 - **Portable exports & round-trip import**: Export HTML review reports, JSON review packages, ZIP bundles with staged images, Markdown with section markers, and Storyblok Richtext v2 or Blok JSON; re-import JSON, Markdown, and Storyblok files up to 2 MB.
 - **Shared help center & static publish**: Open and write back a shared folder (`catalog.json`, `articles/<id>.json`, `images/<sha256>`) and run `publish-center.mjs` to generate a standalone static help site with client-side search (`search-index.js`).
 
-[Unreleased]: https://github.com/thegitpit/minimus-folio/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/thegitpit/minimus-folio/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/thegitpit/minimus-folio/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/thegitpit/minimus-folio/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/thegitpit/minimus-folio/releases/tag/v1.0.0

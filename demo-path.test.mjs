@@ -10,6 +10,9 @@ import { PRACTICE_MISTAKE, guides } from "./guides.js";
 const SITE = "https://minimus.digital/folio/";
 const root = resolve(process.env.DEMO_ROOT || "dist-demo");
 const shots = resolve(".artifacts/demo-path");
+// A CI runner has no graphics card. WebKit then spends seconds compiling shaders before it paints a new
+// kind of surface, and a click waits for that paint. Drawing on the CPU skips most of the compiling.
+const launch = (engine) => engine.launch({ env: { ...process.env, WEBKIT_SKIA_ENABLE_CPU_RENDERING: "1" } });
 const { createDemoServer } = await import(pathToFileURL(resolve(root, "serve.mjs")).href);
 const sizes = {
   desktop: { viewport: { width: 1440, height: 900 } },
@@ -34,7 +37,7 @@ describe("Demo path", { concurrency: 3 }, () => {
   for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) {
     // CI installs every browser. A checkout without one reports a skip, not a pass.
     test(name, async (t) => {
-      const browser = await engine.launch().catch((error) => {
+      const browser = await launch(engine).catch((error) => {
         if (process.env.CI || !error.message.includes("Executable doesn't exist")) throw error;
         return null;
       });
@@ -140,7 +143,7 @@ describe("Your own article", { concurrency: 3 }, () => {
 
   for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) {
     test(name, async (t) => {
-      const browser = await engine.launch().catch((error) => {
+      const browser = await launch(engine).catch((error) => {
         if (process.env.CI || !error.message.includes("Executable doesn't exist")) throw error;
         return null;
       });
@@ -165,6 +168,14 @@ describe("Your own article", { concurrency: 3 }, () => {
         await page.goto(address);
         await expect(editor).toBeVisible();
       };
+      // The blur behind a dialog is the slowest of those shaders, and WebKit starts over for each new address.
+      // Draw it once there, so the first click inside a dialog does not have to wait for it.
+      const drawBlur = () => page.evaluate(async () => {
+        const dialog = document.querySelector("[data-articles-dialog]");
+        dialog.showModal();
+        for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame);
+        dialog.close();
+      });
       const choose = async (action) => {
         await page.locator('[data-action="articles"]:visible').click();
         await page.locator(`[data-action="${action}"]:visible`).click();
@@ -172,6 +183,7 @@ describe("Your own article", { concurrency: 3 }, () => {
       const finish = async () => {
         await expect(saved).toHaveText("Saved in this browser");
         await page.locator('[data-surface="review"]:visible').click();
+        await expect(review).toBeVisible();
         const file = review.locator("[data-review-bundle-download]");
         await expect(file).toBeEnabled();
         const [download] = await Promise.all([page.waitForEvent("download"), file.click()]);
@@ -181,6 +193,7 @@ describe("Your own article", { concurrency: 3 }, () => {
       };
 
       await open(hosted);
+      await drawBlur();
       await page.evaluate(() => localStorage.setItem("folio.demo.guides.demo-path.v1",
         JSON.stringify({ compared: true, previewed: true, published: true })));
       await page.reload();
@@ -257,8 +270,26 @@ describe("Your own article", { concurrency: 3 }, () => {
 
       // A copy on this computer still asks who is starting, for people who share a center.
       await open(origin);
+      await drawBlur();
       await choose("new-custom-draft");
       await expect(page.locator("[data-started-by]")).toBeVisible();
+
+      // WebKit drops a click when the pressed label is replaced before the release.
+      // The check that follows an edit updates Review, and leaving the title updates Preview.
+      const button = page.locator('[data-surface="review"]:visible');
+      await button.hover();
+      await page.mouse.down();
+      const checked = button.evaluate((node) => new Promise((done) => {
+        new MutationObserver(() => done()).observe(node, { attributeFilter: ["title"] });
+      }));
+      await title.fill("Reset your password");
+      await checked;
+      await page.mouse.up();
+      await expect(review).toBeVisible();
+      await review.getByRole("button", { name: "Keep editing" }).click();
+      await title.fill("Reset a password");
+      await page.locator("[data-preview-action-label]").click();
+      await expect(page.locator('[data-surface="preview"]')).toHaveAttribute("aria-pressed", "true");
       assert.deepEqual(problems, []);
     });
   }

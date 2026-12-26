@@ -294,7 +294,11 @@ import {
   const articleSettings = document.querySelector("[data-article-settings]");
   const articleSettingsButton = document.querySelector('[data-action="derived-details"]');
   const changelogUpdates = [{
-    version: FOLIO_PROTOTYPE_VERSION, title: "Review and publish help center updates",
+    version: FOLIO_PROTOTYPE_VERSION, title: "Publish from GitHub, and keep every version",
+    summary: "Publish a help center from a GitHub repository and approve changes there. An article that needs a person holds back only its own page. When two tabs edit the same draft, both versions are kept.",
+    label: "Release",
+  }, {
+    version: "1.1.0", title: "Review and publish help center updates",
     summary: "Review the proposed changes, approve a specific revision, and verify the staged site before publishing. Roll back to the previous build when needed. Try the bundled Folio Help Center and search its guides by keyword or question.",
     label: "Release",
   }];
@@ -1243,9 +1247,7 @@ import {
     const previewButton = document.querySelector('[data-surface="preview"]');
     if (previewButton) {
       previewButton.dataset.previewState = state;
-      const actionLabel = "Preview";
-      previewButton.querySelector("[data-preview-action-label]").textContent = actionLabel;
-      previewButton.setAttribute("aria-label", state === "stale" ? "Preview (stale)" : actionLabel);
+      previewButton.setAttribute("aria-label", state === "stale" ? "Preview (stale)" : "Preview");
     }
     if (pageFrame) pageFrame.dataset.previewState = state;
     if (previewStaleMark) previewStaleMark.hidden = state !== "stale";
@@ -2721,25 +2723,31 @@ import {
     reviewDialog.querySelector("[data-review-ready-note]").before(folderSteps);
   }
 
+  // WebKit drops a click when the pressed text node is replaced before the release, and the health
+  // check can run between the two. Change the text inside the node instead.
+  const setButtonText = (element, text) => {
+    if (element.childNodes.length === 1 && element.firstChild.nodeType === Node.TEXT_NODE) element.firstChild.data = text;
+    else element.textContent = text;
+  };
+
   const updateReviewUI = (health = healthReportMemo?.value) => {
     const counted = (count, noun, plural = `${noun}s`) => `${count} ${count === 1 ? noun : plural}`;
     const comments = openCommentCount();
     const truth = projectReviewTruth({ articleHealth: health, openComments: comments });
     const decisions = workflow.activity.filter((entry) => entry.kind === "decision").length;
-    reviewButton.textContent = "Review";
     reviewButton.dataset.status = workflow.reviewStatus;
     reviewButton.dataset.attention = String(truth.attention_count);
     const reviewName = health ? reviewAttentionLabel(truth) : "Review article · checks pending";
     reviewButton.title = reviewName;
     reviewButton.setAttribute("aria-label", reviewName);
     if (reviewDialog) {
-      reviewDialog.querySelector("[data-review-issues]").textContent = !health ? "Checking" : reviewFindingsLabel(truth);
+      setButtonText(reviewDialog.querySelector("[data-review-issues]"), !health ? "Checking" : reviewFindingsLabel(truth));
       const secondary = reviewDialog.querySelector("[data-review-health-secondary]");
-      secondary.textContent = !health ? "Article health is checking this draft." : !truth.health_available ? "Article health unavailable; handoff blocked." : "Blockers, warnings, and suggestions";
-      reviewDialog.querySelector("[data-review-comments]").textContent = workflow.suggestion.status === "open"
+      setButtonText(secondary, !health ? "Article health is checking this draft." : !truth.health_available ? "Article health unavailable; handoff blocked." : "Blockers, warnings, and suggestions");
+      setButtonText(reviewDialog.querySelector("[data-review-comments]"), workflow.suggestion.status === "open"
         ? `${counted(comments, "open comment")} · Example suggestion`
-        : counted(comments, "open comment");
-      reviewDialog.querySelector("[data-review-activity]").textContent = counted(workflow.activity.length, "activity entry", "activity entries");
+        : counted(comments, "open comment"));
+      setButtonText(reviewDialog.querySelector("[data-review-activity]"), counted(workflow.activity.length, "activity entry", "activity entries"));
       const readyTime = workflow.reviewStatus === "ready" && workflow.readyMarkedAt
         ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(workflow.readyMarkedAt))
         : null;
@@ -2755,10 +2763,10 @@ import {
       }
       reviewDialog.querySelector("[data-review-save-state]").textContent = saveState.textContent;
       updateSaveClock();
-      reviewDialog.querySelector("[data-review-revision-reference]").textContent = revisionReferenceLabel();
+      setButtonText(reviewDialog.querySelector("[data-review-revision-reference]"), revisionReferenceLabel());
       const markReady = reviewDialog.querySelector('[data-action="mark-ready"]');
       const alreadyReady = workflow.reviewStatus === "ready";
-      markReady.textContent = alreadyReady ? "Marked ready" : "Ready for review";
+      setButtonText(markReady, alreadyReady ? "Marked ready" : "Ready for review");
       markReady.disabled = alreadyReady;
       markReady.dataset.status = alreadyReady ? "ready" : "draft";
       const publishableRow = reviewDialog.querySelector("[data-review-publishable]");

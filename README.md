@@ -70,7 +70,7 @@ The HTML review report summarizes changes, names each section kind, including se
 
 ### Try the Minimus Folio Help Center
 
-The sample center has five guides on drafting, publishing, approving, automating, and rolling back, plus a Writer toolbar screenshot and an unpublished draft for practicing editorial review. Builds from this checkout include all five guides. The v1.1.0 download includes the original three guides and supports the same publishing commands. [Sample center catalog](demo/sample-center/catalog.json)
+The sample center has five guides on drafting, publishing, approving, automating, and rolling back, plus a Writer toolbar screenshot and an unpublished draft for practicing editorial review. The download and builds from this checkout include all five guides. [Sample center catalog](demo/sample-center/catalog.json)
 
 1. From the portable demo folder, copy `sample-center` to `my-center`. From a source checkout, use `demo/sample-center` as the folder to copy.
 2. Open the copy through **Choose an article → Open center folder**. Open **Publish a help center from Minimus Folio**, edit the opening paragraph, then choose **Save center article**. For read-only folders, follow the download prompt to place the replacement files.
@@ -231,7 +231,7 @@ jobs:
 
 From a source checkout, `node scripts/folio-local.mjs init my-help --title "Acme Help"` writes the config, an empty center, a first article, and the workflow file. It keeps any file that is already there. Inside another repository it puts the workflow file at the top and points it at your folder.
 
-`minimus-folio@main` follows every change to Folio. To choose when an update arrives, use a commit ID or a release after 1.1.0. `init` writes the commit ID of your copy.
+`minimus-folio@main` follows every change to Folio. To choose when an update arrives, use a commit ID or a release tag, starting with `v1.2.0`. `init` writes the commit ID of your copy.
 
 Each run does the same work as [`run`](#run-the-workflow-locally), with the same settings.
 

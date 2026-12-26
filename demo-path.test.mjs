@@ -1,4 +1,4 @@
-// The two-minute demo: fix a mistake, see the change, preview it, open the finished help center.
+// The demo: fix a mistake, see the change, preview it, review it, download the review file.
 import { strict as assert } from "node:assert";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -45,7 +45,7 @@ describe("Demo path", { concurrency: 3 }, () => {
       t.after(() => browser.close());
       for (const [size, options] of Object.entries(sizes)) {
         await t.test(size, async () => {
-          const context = await browser.newContext({ serviceWorkers: "block", ...options });
+          const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: true, ...options });
           const problems = [];
           context.on("page", (page) => {
             page.on("pageerror", (error) => problems.push(error.message));
@@ -63,7 +63,7 @@ describe("Demo path", { concurrency: 3 }, () => {
           const shot = (step) => page.screenshot({ path: resolve(shots, `${name}-${size}-${step}.png`) });
 
           await page.goto(origin);
-          await expect(path).toContainText("Step 1 of 4");
+          await expect(path).toContainText("Step 1 of 5");
           await expect(editor).toContainText(PRACTICE_MISTAKE);
           await expect(next).toBeInViewport();
           await shot("1-fix");
@@ -71,7 +71,7 @@ describe("Demo path", { concurrency: 3 }, () => {
           await next.click();
           await expect.poll(() => page.evaluate(() => getSelection().toString())).toBe(PRACTICE_MISTAKE);
           await page.keyboard.type("as you type");
-          await expect(path).toContainText("Step 2 of 4");
+          await expect(path).toContainText("Step 2 of 5");
           await expect(editor.locator(":scope > p").first()).toContainText("Folio saves your draft as you type.");
           await shot("2-compare");
 
@@ -82,29 +82,43 @@ describe("Demo path", { concurrency: 3 }, () => {
           await shot("2-compared");
           await drawer.locator('[data-action="close-drawer"]:visible').first().click();
 
-          await expect(path).toContainText("Step 3 of 4");
+          await expect(path).toContainText("Step 3 of 5");
           await next.focus();
           await page.keyboard.press("Enter");
           const corrected = page.locator("[data-article-canvas]").getByText("Folio saves your draft as you type.");
           await expect(corrected).toBeInViewport();
           await shot("3-preview");
 
-          await expect(path).toContainText("Step 4 of 4");
+          await expect(path).toContainText("Step 4 of 5");
           await expect(page.locator("[data-mapping-receipt]")).toBeHidden();
-          // The preview button is gone, so the keyboard moves on to the link that replaced it.
-          await expect(path.locator("[data-demo-path-link]")).toBeFocused();
+          await expect(next).toBeFocused();
+          await next.click();
+          const review = page.locator("[data-review-dialog]");
+          await expect(review).toBeVisible();
+          await expect(review).toContainText("Download review file");
+          await shot("4-review");
+          await review.getByRole("button", { name: "Keep editing" }).click();
+
+          await expect(path).toContainText("Step 5 of 5");
+          await expect(path.getByRole("link", { name: "See a published example" })).toBeVisible();
+          const [download] = await Promise.all([
+            page.waitForEvent("download"),
+            next.click(),
+          ]);
+          assert.match(download.suggestedFilename(), /\.html$/u);
+          await expect(path).toContainText("That is Folio, made by Chris Iacofano.");
+          await expect(path.getByRole("link", { name: "Back to minimus.digital" })).toHaveAttribute("href", SITE);
+          await shot("5-done");
+
           const [help] = await Promise.all([
             context.waitForEvent("page"),
-            path.getByRole("link", { name: "Open the help center" }).click(),
+            path.getByRole("link", { name: "See a published example" }).click(),
           ]);
           await expect(help).toHaveURL(`${origin}/help/save-a-draft/`);
           await expect(help.locator("h1").first()).toBeVisible();
           await expect(help.locator('input[type="search"]')).toBeVisible();
           await help.screenshot({ path: resolve(shots, `${name}-${size}-4-help.png`) });
           await help.close();
-          await expect(path).toContainText("That is Folio, made by Chris Iacofano.");
-          await expect(path.getByRole("link", { name: "Back to minimus.digital" })).toHaveAttribute("href", SITE);
-          await shot("5-done");
 
           // The correction and the finished steps survive a reload. Start over brings the mistake back.
           await page.reload();
@@ -112,7 +126,7 @@ describe("Demo path", { concurrency: 3 }, () => {
           await expect(editor).not.toContainText(PRACTICE_MISTAKE);
           page.once("dialog", (dialog) => dialog.accept());
           await path.getByRole("button", { name: "Start over" }).click();
-          await expect(path).toContainText("Step 1 of 4");
+          await expect(path).toContainText("Step 1 of 5");
           await next.click();
           await expect(editor).toBeVisible();
           await expect(editor).toContainText(PRACTICE_MISTAKE);
@@ -195,7 +209,7 @@ describe("Your own article", { concurrency: 3 }, () => {
       await open(hosted);
       await drawBlur();
       await page.evaluate(() => localStorage.setItem("folio.demo.guides.demo-path.v1",
-        JSON.stringify({ compared: true, previewed: true, published: true })));
+        JSON.stringify({ compared: true, previewed: true, reviewed: true, downloaded: true })));
       await page.reload();
       const next = page.locator("[data-demo-path-next]");
       await next.click();

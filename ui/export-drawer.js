@@ -239,6 +239,7 @@ export const createExportController = ({
   isHealthReportDirty,
   clipboardWrite,
   showToast,
+  onReviewFileDownloaded = () => {},
   sourceRevision,
   catalogDigest,
   toolbarPngBase64,
@@ -681,11 +682,13 @@ export const createExportController = ({
       reviewBundleControl.disabled = true;
       reviewBundleHint.textContent = downloadReason;
       showToast(downloadReason);
-      return;
+      return false;
     }
     const { filename, blob } = await readableReviewFile();
     downloadBlob(blob, filename);
     showToast(`Downloaded ${filename}. Local review evidence only.`);
+    onReviewFileDownloaded();
+    return true;
   };
 
   const currentArticleMarkdown = () => compileArticleMarkdown({

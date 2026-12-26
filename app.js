@@ -1589,11 +1589,16 @@ import {
 
   // The guided path covers the starter guide only. This browser remembers how far it got.
   const demoPath = document.querySelector("[data-demo-path]");
-  const demoPathSeen = { compared: false, previewed: false, published: false };
+  const demoPathSeen = { compared: false, previewed: false, reviewed: false, downloaded: false };
   let demoPathDismissed = false;
   try {
     const stored = JSON.parse(draftSummaryStorage?.getItem(DEMO_PATH_KEY) || "{}");
     for (const milestone of Object.keys(demoPathSeen)) demoPathSeen[milestone] = stored?.[milestone] === true;
+    // An earlier path finished by opening the sample help center.
+    if (stored?.published === true) {
+      demoPathSeen.reviewed = true;
+      demoPathSeen.downloaded = true;
+    }
     demoPathDismissed = stored?.dismissed === true;
   } catch {
     // The steps start over when their progress cannot be read.
@@ -1606,17 +1611,19 @@ import {
     }
   };
   const demoPathSteps = {
-    fix: ["Step 1 of 4 · Fix the mistake.", "The first sentence says drafts save when you close the page. They save as you type. Correct it.", "Show me the mistake"],
-    compare: ["Step 2 of 4 · See what changed.", "Your edit is saved. Compare it with the article you started from.", "See what changed"],
-    preview: ["Step 3 of 4 · Read it as a customer.", "Preview shows the article the way a reader sees it.", "Preview the article"],
-    publish: ["Step 4 of 4 · See a finished help center.", "Folio publishes articles like this one as a searchable site. Your own edit stays in this browser.", ""],
-    done: ["That is Folio, made by Chris Iacofano.", "You fixed an article, checked the change, and saw where it goes.", "Write my own article"],
+    fix: ["Step 1 of 5 · Fix the mistake.", "The first sentence says drafts save when you close the page. They save as you type. Correct it.", "Show me the mistake"],
+    compare: ["Step 2 of 5 · See what changed.", "Your edit is saved. Compare it with the article you started from.", "See what changed"],
+    preview: ["Step 3 of 5 · Read it as a customer.", "Preview shows the article the way a reader sees it.", "Preview the article"],
+    review: ["Step 4 of 5 · Review this article.", "Review shows what changed and whether this article is ready to share.", "Review this article"],
+    download: ["Step 5 of 5 · Download your review file.", "The review file is this article, ready to send. Nothing is uploaded.", "Download the review file"],
+    done: ["That is Folio, made by Chris Iacofano.", "You fixed an article, checked the change, and downloaded a review file of it.", "Write my own article"],
   };
   const demoPathStep = () => {
     if (!writerEditor || writerEditor.state.doc.textContent.includes(PRACTICE_MISTAKE)) return "fix";
     if (!demoPathSeen.compared) return "compare";
     if (!demoPathSeen.previewed) return "preview";
-    return demoPathSeen.published ? "done" : "publish";
+    if (!demoPathSeen.reviewed) return "review";
+    return demoPathSeen.downloaded ? "done" : "download";
   };
   const updateDemoPath = () => {
     if (!demoPath) return;
@@ -1633,7 +1640,7 @@ import {
     next.hidden = !label;
     const link = demoPath.querySelector("[data-demo-path-link]");
     link.href = appRoute("/help/save-a-draft/");
-    link.hidden = step !== "publish";
+    link.hidden = step !== "download" && step !== "done";
     demoPath.querySelector("[data-demo-path-home]").hidden = step !== "done";
     demoPath.querySelector("[data-demo-path-reset]").hidden = step !== "done";
     // The pressed control may have just been hidden. Keep the keyboard on the next one.
@@ -1641,6 +1648,8 @@ import {
   };
   const markDemoPath = (milestone) => {
     if (currentDocumentId !== "existing" || demoPathStep() === "fix") return;
+    if (milestone === "reviewed" && !demoPathSeen.previewed) return;
+    if (milestone === "downloaded" && !demoPathSeen.reviewed) return;
     demoPathSeen[milestone] = true;
     saveDemoPath();
     updateDemoPath();
@@ -1661,9 +1670,13 @@ import {
     if (step === "compare") openReviewDestination("revision-compare", () => showRevisionCompare());
     if (step === "compare") markDemoPath("compared");
     if (step === "preview") setSurface("preview");
+    if (step === "review") {
+      openReviewDialog();
+      markDemoPath("reviewed");
+    }
+    if (step === "download") void downloadDemoReviewFile();
     if (step === "done") void createNewCustomDraft();
   };
-  demoPath?.querySelector("[data-demo-path-link]").addEventListener("click", () => markDemoPath("published"));
 
   const setSavingState = () => {
     saveState.textContent = "Unsaved · saving…";
@@ -2675,6 +2688,7 @@ import {
     prepareImageHandoff,
     downloadLocalReceipt,
     prepareReviewFileControl,
+    downloadReadableReviewBundle,
   } = createExportController({
     drawerBody,
     reviewDialog,
@@ -2704,6 +2718,7 @@ import {
     sourceRevision: __SOURCE_REVISION__,
     catalogDigest: __CATALOG_DIGEST__,
     toolbarPngBase64: __TOOLBAR_PNG__,
+    onReviewFileDownloaded: () => markDemoPath("downloaded"),
   });
 
   const { showStoryblokExport } = createStoryblokDrawer({
@@ -2983,6 +2998,18 @@ import {
     reviewDialog.showModal();
     void prepareReviewFileControl();
     reviewButton.setAttribute("aria-expanded", "true");
+    markDemoPath("reviewed");
+  };
+
+  const downloadDemoReviewFile = async () => {
+    openReviewDialog();
+    await prepareReviewFileControl();
+    const button = reviewDialog.querySelector("[data-review-bundle-download]");
+    if (!button || button.disabled) return;
+    if (await downloadReadableReviewBundle()) {
+      markDemoPath("downloaded");
+      reviewDialog.close();
+    }
   };
 
   const openReviewDestination = (action, open) => {

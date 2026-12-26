@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On a phone, the Preview notice and the open Menu stay off the article title.
 - Tab stays inside **Add link** and **Section** until you close them.
 - A sample center article can be checked and downloaded for review. Before, Article Health blocked it with **Protected source baseline unavailable**.
+- The demo continues after Preview: review this article, then download its review file. **See a published example** still opens the sample help center. Before, the last step opened that sample page and said the visitor's own edit stays in this browser.
 
 ## [1.3.1]
 

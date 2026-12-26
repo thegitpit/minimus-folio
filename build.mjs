@@ -54,7 +54,7 @@ await cp("demo/sample-center", out + "/sample-center", {
   recursive: true,
   filter: (source) => !/[\\/]sample-center[\\/]pages(?:[\\/]|$)/u.test(source),
 });
-// The last step of the demo path opens this finished help center.
+// The demo can open this finished help center as a published example.
 const help = await publishCenter({ center: "demo/sample-center", out: out + "/help", base: "/help/", blockOnWarnings: true });
 if (help.blockers?.length || !help.published.length) throw Error("The sample help center did not publish.");
 await rm(out + "/help/.folio-publish-manifest");

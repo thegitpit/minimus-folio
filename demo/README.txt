@@ -8,10 +8,11 @@ Open a terminal in this folder and run the following with Node.js 24+.
 
 Open http://127.0.0.1:4173/ and keep the terminal running. Pass --port <number>
 (for example, "node serve.mjs --port 8080") if port 4173 is already in use.
-The demo runs offline. The four steps are tested in Chromium, Firefox, and WebKit.
+The demo runs offline. The demo steps are tested in Chromium, Firefox, and WebKit.
 
-Follow the four steps at the top: correct the first sentence, see what changed,
-preview the article, and open the finished help center at /help/. Wait for
+Follow the steps at the top: correct the first sentence, see what changed,
+preview the article, review it, and download its review file. See a published
+example opens the sample help center at /help/. Wait for
 "Saved in this browser" and reload to see your edit persist. If your own draft
 was the last thing you saved, it opens next time. A new draft asks once who is
 starting it and saves that name as a decision note titled "Started by". Select Preview to read your draft, or Review to compare

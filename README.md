@@ -36,11 +36,11 @@ Open a sample guide, draft with reusable sections, and preview the page. Export 
 
 3. Open [Minimus Folio](http://127.0.0.1:4173/) and keep the terminal running. Pass `--port <number>` (for example, `node serve.mjs --port 8080`) if port `4173` is already in use.
 
-The portable demo runs offline with Node.js 24+. The four-step path is tested in Chromium, Firefox, and WebKit. You can also [build the demo from source](#build-from-source).
+The portable demo runs offline with Node.js 24+. The demo path is tested in Chromium, Firefox, and WebKit. You can also [build the demo from source](#build-from-source).
 
 ## Try it with a sample draft
 
-The editor opens **Create and save your first draft**. On your own computer, or with a center folder open, a new draft asks once who is starting it and saves that as a decision note titled **Started by**. The hosted demo does not ask. The steps at the top take about two minutes: correct the first sentence, see what changed, preview the article, and open a finished help center. Close them at any time. They stay closed until you reset that guide. Wait for **Saved in this browser** and reload to see your edit persist. If your own draft was the last thing you saved, Folio opens that draft next time. In **Review**, **Revision compare** stays empty until you change the draft or save a checkpoint. The starter guide also shows labeled sample comparison data, with its own origin rather than the time you opened the page. Download a review file after Article Health is clear.
+The editor opens **Create and save your first draft**. On your own computer, or with a center folder open, a new draft asks once who is starting it and saves that as a decision note titled **Started by**. The hosted demo does not ask. The steps at the top: correct the first sentence, see what changed, preview the article, review it, and download its review file. **See a published example** opens the sample help center. Close the steps at any time. They stay closed until you reset that guide. Wait for **Saved in this browser** and reload to see your edit persist. If your own draft was the last thing you saved, Folio opens that draft next time. In **Review**, **Revision compare** stays empty until you change the draft or save a checkpoint. The starter guide also shows labeled sample comparison data, with its own origin rather than the time you opened the page. Download a review file after Article Health is clear.
 
 ![Revision compare in Edits in place shows the original and edited opening paragraph](docs/revision-compare.png)
 

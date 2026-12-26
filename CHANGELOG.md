@@ -7,13 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0]
+
+Minimus Folio 1.3 keeps old links working when an article moves, fixes a bug that could discard edits to a help center article, checks facts and pictures in every run, and can treat a merged pull request as the approval.
+
+### Before you upgrade
+
+- A site published by 1.2 can be updated in place. The next publish adds `404.html`, and a page for each old address found in the approvals. Rollback takes them away again.
+- A center with `app-workflow.json` beside its config is checked from the next run. A run that finds something ends as `needs-attention` instead of `complete`, still with exit status 0. The site is published either way. Set `facts` to `false` in the config to leave the list out.
+- A GitHub workflow file you already have keeps working. The weekly run and merged pull request approval need additions to it, which the notes below list.
+- The merged pull request setting is off until you turn it on. When it is on, merging a new article publishes it.
+
+### What changed
+
+- Choosing a help center article again shows the text that is in the folder now. Before, it brought back the text from when the folder was opened, over anything saved or edited since, without a warning. If the browser copy has edits that are not in the folder, Folio asks which one to keep.
+- When an article gets a new address, its old address leads to it. Before, a changed address left a broken link, and a renamed inbox file became a second article while the old page stayed public. A renamed file now keeps its article, its ID, and its approval history. Add `movedFrom` to a row in `catalog.json` to list old addresses yourself, such as those of another help center.
+- A deleted inbox file whose page is still public is listed in `intake.missing`, in the short review, and in the GitHub run summary.
+- A published help center has a `404.html` with search. The next publish adds that file, and a page for each old address found in the approvals.
+- A wrong address on the live demo shows a page with search. Before, it showed the editor without its styles.
 - Each run compares the public pages with the facts in `app-workflow.json`, when that file is beside the config, and looks for approved pictures that no capture has checked for more than a year. Before, `run` could report `complete` while a page contradicted the list. What it finds is under `checks` in the report, in `review --short`, and in the GitHub run summary and issue. The site is still published. The `status` of such a run is `needs-attention`. Set `facts` in the config to use another file, or to `false` to leave the list out.
 - The GitHub workflow runs once a week, because a picture gets old when nobody pushes. To add this to a workflow file you already have, copy the `schedule` block, the `app-workflow.json` path, and the `if` line from the README.
-- When an article gets a new address, its old address leads to it. Before, a changed address left a broken link, and a renamed inbox file became a second article while the old page stayed public. A renamed file now keeps its article, its ID, and its approval history. Add `movedFrom` to a row in `catalog.json` to list old addresses yourself, such as those of another help center.
-- A published help center has a `404.html` with search. The next publish adds that file, and a page for each old address found in the approvals.
-- A deleted inbox file whose page is still public is listed in `intake.missing`, in the short review, and in the GitHub run summary.
-- A wrong address on the live demo shows a page with search. Before, it showed the editor without its styles.
-- Choosing a help center article again shows the text that is in the folder now. Before, it brought back the text from when the folder was opened, over anything saved or edited since, without a warning. If the browser copy has edits that are not in the folder, Folio asks which one to keep.
 - `approveMergedChanges` lets a merged pull request approve the articles it changed, so they are published without a second approval. It is off by default. A change that the pull request did not show still waits, and the run summary says why. To use it with a workflow file from 1.2.0 or 1.2.1, add `pull-requests: read` under `permissions`.
 
 ## [1.2.1]
@@ -165,7 +178,8 @@ Initial public release of **Minimus Folio** (*Publish governed documentation pip
 - **Portable exports & round-trip import**: Export HTML review reports, JSON review packages, ZIP bundles with staged images, Markdown with section markers, and Storyblok Richtext v2 or Blok JSON; re-import JSON, Markdown, and Storyblok files up to 2 MB.
 - **Shared help center & static publish**: Open and write back a shared folder (`catalog.json`, `articles/<id>.json`, `images/<sha256>`) and run `publish-center.mjs` to generate a standalone static help site with client-side search (`search-index.js`).
 
-[Unreleased]: https://github.com/thegitpit/minimus-folio/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/thegitpit/minimus-folio/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/thegitpit/minimus-folio/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/thegitpit/minimus-folio/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/thegitpit/minimus-folio/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/thegitpit/minimus-folio/compare/v1.0.0...v1.1.0

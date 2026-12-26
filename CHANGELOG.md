@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1]
+
+Minimus Folio 1.3.1 fixes two ways a draft could be lost or damaged. Published help centers do not change.
+
 - When this browser's storage is full, edits that could not be saved come back after a reload, and Folio saves them once there is room. It asks before you leave the page. Before, a reload brought back the older text and said it was saved.
 - Importing an HTML review report, or a file that is not text such as a ZIP, is refused with a reason. Before, it became a draft full of code.
 
@@ -181,7 +185,8 @@ Initial public release of **Minimus Folio** (*Publish governed documentation pip
 - **Portable exports & round-trip import**: Export HTML review reports, JSON review packages, ZIP bundles with staged images, Markdown with section markers, and Storyblok Richtext v2 or Blok JSON; re-import JSON, Markdown, and Storyblok files up to 2 MB.
 - **Shared help center & static publish**: Open and write back a shared folder (`catalog.json`, `articles/<id>.json`, `images/<sha256>`) and run `publish-center.mjs` to generate a standalone static help site with client-side search (`search-index.js`).
 
-[Unreleased]: https://github.com/thegitpit/minimus-folio/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/thegitpit/minimus-folio/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/thegitpit/minimus-folio/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/thegitpit/minimus-folio/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/thegitpit/minimus-folio/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/thegitpit/minimus-folio/compare/v1.1.0...v1.2.0

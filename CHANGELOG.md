@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- A saved **Blank article** is listed in **My drafts** under its title, and can be opened, duplicated, or deleted there. Its card under **More starting points** shows the title and says **Continue writing**. Before, the draft was saved but not listed, and the card said "Empty document".
+- A saved **Blank article**, and an edited **How-to article** or article goal, is listed in **My drafts** under its title, and can be opened, duplicated, or deleted there. Its card under **Templates and starters** shows the title and says **Continue writing**. Before, these drafts were saved but not listed.
 
 ## [1.3.1]
 

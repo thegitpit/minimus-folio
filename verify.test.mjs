@@ -3099,6 +3099,105 @@ test("Browser drafts: two tabs on one draft never drop saved text", async (t) =>
   assert.deepEqual(errors, []);
 });
 
+test("Browser center folder: choosing an article again never brings back old text", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    // Substitute the browser-owned folder for the native picker dialog only.
+    window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("Test center");
+    FileSystemFileHandle.prototype.move = undefined;
+  });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const prompts = [];
+  let accept = false;
+  page.on("dialog", (dialog) => {
+    prompts.push(dialog.message());
+    return accept ? dialog.accept() : dialog.dismiss();
+  });
+  await page.goto(`http://127.0.0.1:${server.address().port}`);
+  const ids = ["billing-help", "reset-password"];
+  const writeFolderFile = (path, text) => page.evaluate(async ({ path, text }) => {
+    const parts = path.split("/");
+    let folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Test center", { create: true });
+    for (const name of parts.slice(0, -1)) folder = await folder.getDirectoryHandle(name, { create: true });
+    const writable = await (await folder.getFileHandle(parts.at(-1), { create: true })).createWritable();
+    await writable.write(text);
+    await writable.close();
+  }, { path, text });
+  await writeFolderFile("catalog.json", centerCatalogJSON(ids.map((id) => centerRow(id, `/help/${id}`))));
+  for (const id of ids) await writeFolderFile(`articles/${id}.json`, centerReviewJSON({ id, title: id, body: "Before" }));
+  const editor = page.locator("[data-writer-editor] .ProseMirror");
+  const title = page.locator("[data-writer-title]");
+  const toast = page.locator("[data-toast]");
+  const openList = () => page.locator('[data-action="articles"]:visible').click();
+  const choose = async (id) => {
+    await openList();
+    await page.locator("[data-center-articles]").getByRole("button", { name: id }).click();
+    await expect(title).toHaveText(id);
+  };
+  const saveToFolder = async () => {
+    await openList();
+    await page.getByRole("button", { name: "Save center article", exact: true }).click();
+    await expect(toast).toContainText("to the Test center folder.");
+    await page.keyboard.press("Escape");
+  };
+  await openList();
+  await page.getByRole("button", { name: "Open center folder", exact: true }).click();
+  await page.locator("[data-center-articles]").getByRole("button", { name: "reset-password" }).click();
+  await expect(editor).toHaveText("Before");
+
+  // An article nobody changed opens again without a question.
+  await choose("billing-help");
+  await choose("reset-password");
+  assert.deepEqual(prompts, []);
+
+  // Saved to the folder: the saved text comes back.
+  await editor.fill("Saved to the folder");
+  await saveToFolder();
+  await choose("billing-help");
+  await choose("reset-password");
+  await expect(editor).toHaveText("Saved to the folder");
+  assert.deepEqual(prompts, []);
+
+  // Edited but not saved to the folder: Folio asks, and Cancel keeps the edit.
+  await editor.fill("Only in this browser");
+  await choose("billing-help");
+  await choose("reset-password");
+  await expect(toast).toHaveText("Kept the browser copy.");
+  await expect(editor).toHaveText("Only in this browser");
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /differs from the copy in this browser/u);
+  accept = true;
+  await choose("reset-password");
+  await expect(editor).toHaveText("Saved to the folder");
+  assert.equal(prompts.length, 2);
+
+  // Changed in the folder by someone else, with no edits here: the newer file opens.
+  await writeFolderFile("articles/reset-password.json", centerReviewJSON({ id: "reset-password", title: "reset-password", body: "From a colleague" }));
+  await choose("reset-password");
+  await expect(editor).toHaveText("From a colleague");
+  assert.equal(prompts.length, 2);
+  await expect(page.locator("[data-center-articles]")).not.toContainText("folder differs");
+
+  // Removed from the folder: the browser copy stays open.
+  await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Test center");
+    await (await folder.getDirectoryHandle("articles")).removeEntry("billing-help.json");
+  });
+  await openList();
+  await page.locator("[data-center-articles]").getByRole("button", { name: "billing-help" }).click();
+  await expect(toast).toContainText("could not be read from the folder");
+  await expect(title).toHaveText("reset-password");
+  assert.deepEqual(errors, []);
+});
+
 test("Center folder: open hydrates a sidecar when the image store is empty", async () => {
   const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
   const document = {

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A published help center has a `404.html` with search. The next publish adds that file, and a page for each old address found in the approvals.
 - A deleted inbox file whose page is still public is listed in `intake.missing`, in the short review, and in the GitHub run summary.
 - A wrong address on the live demo shows a page with search. Before, it showed the editor without its styles.
+- Choosing a help center article again shows the text that is in the folder now. Before, it brought back the text from when the folder was opened, over anything saved or edited since, without a warning. If the browser copy has edits that are not in the folder, Folio asks which one to keep.
 - `approveMergedChanges` lets a merged pull request approve the articles it changed, so they are published without a second approval. It is off by default. A change that the pull request did not show still waits, and the run summary says why. To use it with a workflow file from 1.2.0 or 1.2.1, add `pull-requests: read` under `permissions`.
 
 ## [1.2.1]

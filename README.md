@@ -273,7 +273,7 @@ Folio approves only what the pull request showed. The article waits, and the run
 
 - Any change to its text since the last approval was pushed directly, or another change to it is still waiting.
 - It shows a picture that was last changed outside a merged pull request.
-- The file was moved or renamed, because GitHub shows that without the text.
+- Its file was moved or renamed, because GitHub shows that without the text. A published article is the exception: when its own file is renamed, the rest of its text is already approved, so merging approves the new address too.
 - The file is a Word document or a ZIP.
 - The article was edited in the center.
 - Its text changed more than 30 times since the last approval.

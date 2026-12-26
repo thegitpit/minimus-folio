@@ -7197,6 +7197,36 @@ test("A merged pull request does not approve anything it did not show", async ()
     await direct({ "share.md": slipped });
     await merge({ "share.md": null, "shared.md": slipped });
     await waits(/^inbox\/shared\.md was changed in [a-f0-9]{7}, which is not from a merged pull request\.$/);
+    await settle();
+
+    // Neither does a file from another folder that takes the article's place. GitHub shows that as a name too.
+    const swapped = note(12, `${picture}\nSwapped in.\n`);
+    await direct({ "../notes/swapped.md": swapped });
+    await merge({ "shared.md": null, "../notes/swapped.md": null, "swapped.md": swapped });
+    await waits(/^inbox\/swapped\.md was moved from notes\/swapped\.md, so the pull request did not show all of its text\.$/);
+    await settle();
+
+    // Or one that takes its name, after a run without it.
+    await merge({ "swapped.md": null });
+    await go();
+    const returned = note(12, `${picture}\nReturned.\n`);
+    await direct({ "../notes/returned.md": returned });
+    await merge({ "../notes/returned.md": null, "swapped.md": returned });
+    await waits(/^inbox\/swapped\.md was moved from notes\/returned\.md, so/);
+    await settle();
+
+    // Or an edit under a name that the article had only between two runs.
+    await merge({ "swapped.md": null, "between.md": returned });
+    const between = note(12, `${picture}\nBetween.\n`);
+    await direct({ "between.md": between });
+    await merge({ "between.md": null, "last.md": between });
+    await waits(/^inbox\/last\.md was moved from inbox\/between\.md, so/);
+    await settle();
+
+    // A rename that a merged pull request shows next to the change is approved.
+    await merge({ "last.md": null, "share.md": note(11, `${picture}\nBetween.\n`) });
+    assert.match((await go()).summary, /Approved by merging: `inbox-share`/);
+    assert.match(site("guides/share/index.html"), /11 hours/);
   });
 
   // A Word file and a ZIP are one opaque change in a pull request.

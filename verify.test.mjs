@@ -3283,6 +3283,77 @@ test("Browser drafts: a saved Blank article is listed in My drafts", async (t) =
   assert.deepEqual(errors, []);
 });
 
+test("Browser drafts: edited templates are listed in My drafts", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("dialog", (dialog) => dialog.accept());
+  const editor = page.locator("[data-writer-editor] .ProseMirror");
+  const title = page.locator("[data-writer-title]");
+  const cards = page.locator("[data-custom-draft-card]");
+  const card = (id) => page.locator(`[data-custom-draft-card="${id}"]`);
+  const starter = (id) => page.locator(`article:has([data-action="create-from-template"][data-document-id="${id}"])`);
+  const openList = () => page.locator('[data-action="articles"]:visible').click();
+  const saved = () => expect(page.locator("[data-save-state]").first()).toHaveAttribute("data-state", "saved");
+  const templates = ["new", "fix-a-problem", "explain-an-idea", "lay-out-the-details", "get-someone-started", "announce-a-change"];
+
+  // Opening a template, or saving it without a change, does not make it a draft.
+  for (const id of templates) {
+    await page.goto(`${origin}/?draft=${id === "new" ? "template" : id}`);
+    await expect(editor).toBeVisible();
+    await title.focus();
+    await title.blur();
+    await saved();
+  }
+  await openList();
+  await expect(cards).toHaveCount(0);
+  await expect(starter("new")).toContainText("4 sections");
+  await page.keyboard.press("Escape");
+
+  // An edited title is enough, and so is edited text.
+  for (const id of templates) {
+    await page.goto(`${origin}/?draft=${id === "new" ? "template" : id}`);
+    if (id === "fix-a-problem") {
+      await editor.locator("p").first().click();
+      await page.keyboard.type("Edited text. ");
+    } else await title.fill(`My ${id}`);
+    await saved();
+  }
+  await page.goto(`${origin}/?draft=existing`);
+  await openList();
+  await expect(cards).toHaveCount(templates.length);
+  await expect(card("new").getByRole("heading")).toHaveText("My new");
+  await expect(card("new").locator("[data-add-to-center]")).toHaveCount(0);
+  await expect(starter("new")).toContainText("My new");
+  await expect(starter("new").getByRole("button")).toHaveText("Continue writing");
+
+  await card("fix-a-problem").locator("[data-duplicate-custom-draft]").click();
+  await expect(editor).toContainText("Edited text.");
+  await openList();
+  await card("new").locator("[data-open-custom-draft]").click();
+  await expect(title).toHaveText("My new");
+
+  // Deleting one brings the template back, also when it is open.
+  await openList();
+  await card("new").locator("[data-delete-custom-draft]").click();
+  await expect(card("new")).toHaveCount(0);
+  await expect(starter("new")).toContainText("4 sections");
+  await starter("new").getByRole("button", { name: "Use template" }).click();
+  await expect(title).toHaveText("Untitled how-to article");
+  await openList();
+  await expect(card("new")).toHaveCount(0);
+  await expect(card("explain-an-idea")).toHaveCount(1);
+  assert.deepEqual(errors, []);
+});
+
 test("Browser drafts: edits survive a reload when storage is full", async (t) => {
   const server = createDemoServer(root);
   await new Promise((done) => server.listen(0, "127.0.0.1", done));

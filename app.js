@@ -3098,33 +3098,54 @@ import {
   const hasWrittenContent = (node) => Boolean(node?.text?.trim())
     || Boolean(node?.type && !["doc", "paragraph", "text", "hardBreak"].includes(node.type))
     || (node?.content || []).some(hasWrittenContent);
-  // Blank article keeps one draft of its own, outside the stored list.
-  const blankArticleEntry = () => {
-    const { title, document: content } = readDraftDocumentForDuplicate("scratch");
-    if (!hasStoredDraftFor("scratch") && !failedSaves.has("scratch")) return null;
-    if (!title.trim() && !hasWrittenContent(content)) return null;
-    const summary = readDraftSummary(draftSummaryStorage);
-    const updatedAt = savedTimes.get("scratch") || (summary?.document_id === "scratch" ? summary.saved_at : "");
-    return { id: "scratch", title, updatedAt, canAddToCenter: false };
+  // Blank article and each template keep one draft of their own, outside the stored list.
+  const STARTER_DRAFT_IDS = ["scratch", ...TEMPLATE_DOCUMENT_IDS];
+  const differsFromTemplate = (id, title, content) => {
+    if (title !== articleConfigs[id].title) return true;
+    const original = readRevisionSnapshot(id, "baseline").record?.document;
+    // Without the original there is nothing to compare with, so show the draft.
+    return !original || contentFingerprint(normalizedRevisionDocument(content)) !== contentFingerprint(original);
   };
-  const deleteBlankArticle = async () => {
-    const label = blankArticleEntry()?.title.trim() || "Untitled article";
+  const starterDraftEntry = (id) => {
+    if (!hasStoredDraftFor(id) && !failedSaves.has(id)) return null;
+    const { title, document: content } = readDraftDocumentForDuplicate(id);
+    if (!content) return null;
+    const written = templateDocument(id) ? differsFromTemplate(id, title, content) : title.trim() || hasWrittenContent(content);
+    if (!written) return null;
+    const summary = readDraftSummary(draftSummaryStorage);
+    const updatedAt = savedTimes.get(id) || (summary?.document_id === id ? summary.saved_at : "");
+    return { id, title, updatedAt, canAddToCenter: false };
+  };
+  const deleteStarterDraft = async (id) => {
+    const label = starterDraftEntry(id)?.title.trim() || "Untitled article";
     if (!window.confirm(`Delete saved draft "${label}" from this browser?`)) return;
-    for (const kind of DEMO_STORAGE_KINDS) demoStorage?.removeItem(demoStorageKey("scratch", kind));
-    forgetUnsavedCopy("scratch");
-    if (currentDocumentId === "scratch") {
+    for (const kind of DEMO_STORAGE_KINDS) demoStorage?.removeItem(demoStorageKey(id, kind));
+    forgetUnsavedCopy(id);
+    if (currentDocumentId === id) {
       await switchDocument("existing", { hydrateWriter: true, closeArticles: false });
     }
     // Leaving the draft keeps a copy in memory, so forget it afterwards.
-    documentStates.delete("scratch");
-    savedTimes.delete("scratch");
+    documentStates.delete(id);
+    savedTimes.delete(id);
+    invalidateRevisionBaselineCache(id);
     refreshCustomDraftsUI();
     showToast(`Deleted "${label}".`);
   };
+  const labelStarterCard = (id, entry) => {
+    const button = document.querySelector(id === "scratch"
+      ? '[data-action="create-from-scratch"]'
+      : `[data-action="create-from-template"][data-document-id="${id}"]`);
+    const note = button?.closest("article")?.querySelector(".entry-card__meta span:last-child");
+    if (!note) return;
+    button.dataset.startLabel ??= button.textContent;
+    note.dataset.startLabel ??= note.textContent;
+    button.textContent = entry ? "Continue writing" : button.dataset.startLabel;
+    note.textContent = entry ? entry.title.trim() || "Untitled article" : note.dataset.startLabel;
+  };
 
   const deleteCustomDraft = async (id) => {
-    if (id === "scratch") {
-      await deleteBlankArticle();
+    if (STARTER_DRAFT_IDS.includes(id)) {
+      await deleteStarterDraft(id);
       return;
     }
     if (!isCustomDraftId(id)) return;
@@ -3157,16 +3178,14 @@ import {
         : readUnsavedCopy(id)?.title ?? documentStates.get(id)?.title ?? articleConfigs[id].title;
       drafts.unshift({ id, title, createdAt: now, updatedAt: now });
     }
-    const blank = blankArticleEntry();
-    if (blank) {
-      const time = Date.parse(blank.updatedAt) || 0;
-      const later = drafts.findIndex((entry) => Date.parse(entry.updatedAt) <= time);
-      drafts.splice(later < 0 ? drafts.length : later, 0, blank);
+    for (const id of STARTER_DRAFT_IDS) {
+      const entry = starterDraftEntry(id);
+      labelStarterCard(id, entry);
+      if (!entry) continue;
+      const time = Date.parse(entry.updatedAt) || 0;
+      const later = drafts.findIndex((draft) => (Date.parse(draft.updatedAt) || 0) <= time);
+      drafts.splice(later < 0 ? drafts.length : later, 0, entry);
     }
-    const blankNote = document.querySelector("[data-blank-article-note]");
-    if (blankNote) blankNote.textContent = blank ? blank.title.trim() || "Untitled article" : "Empty document";
-    const blankButton = document.querySelector('[data-action="create-from-scratch"]');
-    if (blankButton) blankButton.textContent = blank ? "Continue writing" : "Start writing";
     renderCustomDraftsSection({
       container: customDraftsContainer,
       drafts: drafts.map((entry) => (failedSaves.has(entry.id) ? { ...entry, unsaved: true } : entry)),

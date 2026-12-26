@@ -46,11 +46,11 @@ The editor opens **Create and save your first draft**. On your own computer, or 
 
 **Choose an article** opens **My drafts** first. **New blank draft**, **New support draft**, and **Duplicate current** keep extra copies in this browser. A support draft starts with Issue, Environment, Resolution, and Cause. It can be marked publishable only when its confidence is Validated. **Lay out the details** starts a reference article. Article Health asks for a heading with facts under it, and it does not apply the task-article checks. An OpenAPI file in the inbox becomes reference drafts. The library keeps the 50 newest and names any older draft it removes. The open draft stays. **Import draft (.json, .md)** reads Minimus Folio JSON, Tiptap JSON, Markdown (`.md` or `.markdown`), or Storyblok JSON. Files larger than 2 MB are refused. A Minimus Folio JSON file can replace the starter or My drafts entry it was saved from, after you confirm. Comments and decision notes in that JSON come back with the draft. Markdown, Storyblok JSON, Tiptap JSON, and any other file open as a new draft in My drafts.
 
-**Templates and starters** keeps a separate draft for each of these. Some are under **More starting points**:
+**Templates and starters** keeps a separate draft for each of these. Some are under **More starting points**. Once you edit a template, an article goal, or **Blank article**, it is also listed in **My drafts**:
 
 - The guide you are reading, **Create and save your first draft**
 - **How-to article**, plus five article goals: **Fix a problem**, **Explain an idea**, **Lay out the details**, **Get someone started**, and **Announce a change**
-- **Blank article**, which is also listed in **My drafts** once it is saved
+- **Blank article**
 - **Use reusable sections and Preview**, which walks through adding a warning and checking the layout
 - **Check Article Health and export a review bundle**, which explains findings, checkpoints, and downloads
 

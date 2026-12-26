@@ -135,7 +135,8 @@ https://github.com/thegitpit/minimus-folio/blob/main/README.md#publish-from-gith
 The source checkout includes the local inbox, JSON review queue, watcher,
 Chromium verification, release-note drafts, and section pattern reference.
 A screenshot recipe can write PNGs of pages on this machine into center
-slots. A list names each slot. A password stops the command before it
+slots. An HTML file has to be in the recipe's folder or the center folder.
+A list names each slot. A password stops the command before it
 writes. That command does not approve the revision, and it is not in
 this portable demo. The sample list is screenshots.json. Every capture
 uses the same browser settings. When the page looks the same, the slot

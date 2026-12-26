@@ -231,6 +231,36 @@ test("Static portable archive publishes from a symlinked extraction path", async
   assert.equal(await readFile(join(output, "search-index.js"), "utf8"), search);
 });
 
+test("Demo server refuses a link that leaves its folder", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-demo-links-"));
+  const site = join(temporary, "site");
+  const outside = join(temporary, "site-private");
+  await mkdir(join(site, "guide"), { recursive: true });
+  await mkdir(outside);
+  await writeFile(join(site, "guide", "index.html"), "GUIDE");
+  await writeFile(join(outside, "index.html"), "PRIVATE");
+  await symlink(join(outside, "index.html"), join(site, "leak.txt"));
+  await symlink(outside, join(site, "leak"), "dir");
+  await symlink(join(site, "guide"), join(site, "alias"), "dir");
+  await symlink(site, join(temporary, "site-link"), "dir");
+  // The folder itself can be opened through a link.
+  const server = createDemoServer({ packageRoot: join(temporary, "site-link") });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(async () => {
+    await new Promise((done) => server.close(done));
+    await rm(temporary, { recursive: true, force: true });
+  });
+  const get = async (path) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`);
+    return [response.status, await response.text()];
+  };
+  assert.deepEqual(await get("/guide/"), [200, "GUIDE"]);
+  assert.deepEqual(await get("/alias/"), [200, "GUIDE"]);
+  for (const path of ["/leak.txt", "/leak/", "/leak/index.html"]) {
+    assert.deepEqual(await get(path), [404, "Not found"], path);
+  }
+});
+
 test("Local review data keeps protected source payloads in the browser", () => {
   const managed = {
     type: "managedBlock",
@@ -10603,6 +10633,42 @@ test("A published page links to related articles and warns when a target is miss
     const narrowed = await readFile(join(out, "help/cash/index.html"), "utf8");
     assert.match(narrowed, /<a href="\/docs\/help\/modes">Cash mode<\/a>/);
     assert.equal(narrowed.includes("Which mode to open"), false);
+  });
+});
+
+test("A screenshot recipe cannot photograph a file outside its folders", async () => {
+  await withPublishDirs(async (center) => {
+    const id = "reset-password";
+    const temporary = await mkdtemp(join(tmpdir(), "folio-recipe-"));
+    try {
+      await writeFile(join(center, "articles", `${id}.json`), captureArticleJSON(id, id));
+      await writeFile(join(center, "catalog.json"), centerCatalogJSON([centerRow(id, `/help/${id}`)]));
+      await writeFile(join(center, "center.html"), "<h1>Center page</h1>");
+      const recipes = join(temporary, "recipes");
+      await mkdir(recipes);
+      const recipe = join(recipes, "screenshot.json");
+      await writeFile(join(recipes, "page.html"), "<h1>Recipe page</h1>");
+      await writeFile(join(recipes, "notes.txt"), "PRIVATE");
+      await writeFile(join(temporary, "private.txt"), "PRIVATE");
+      await writeFile(join(temporary, "outside.html"), "PRIVATE");
+      await symlink(join(temporary, "private.txt"), join(recipes, "text-link.html"));
+      await symlink(join(temporary, "outside.html"), join(recipes, "page-link.html"));
+      const capture = async (page) => {
+        await writeFile(recipe, JSON.stringify({ article: id, field: "screenshot", alt: "Page", page }));
+        return captureScreenshot({ center, recipe });
+      };
+      for (const page of [join(temporary, "private.txt"), "../private.txt", "notes.txt", "text-link.html", "missing.html", "."]) {
+        await assert.rejects(capture(page), /must be an HTML file/u, page);
+      }
+      for (const page of [join(temporary, "outside.html"), "../outside.html", "page-link.html"]) {
+        await assert.rejects(capture(page), /recipe's folder or the center folder/u, page);
+      }
+      assert.deepEqual(await readdir(join(center, "images")), []);
+      assert.match((await capture("page.html")).hash, /^[a-f0-9]{64}$/u);
+      assert.match((await capture(join(center, "center.html"))).hash, /^[a-f0-9]{64}$/u);
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
   });
 });
 

@@ -29,6 +29,7 @@ Minimus Folio 1.2 can publish a help center from a GitHub repository, holds back
 - The starter guide is shorter, and **Choose an article** shows three starters with the rest under **More starting points**.
 - The hosted demo no longer asks who is starting a draft, unless a center folder is open. A copy on your own computer still asks.
 - Writer links to minimus.digital from the header and from the end of the four steps, and says who made Folio in both places. The sample help center says so in its header.
+- A click on **Review** or **Preview** just after an edit is no longer lost in browsers built on WebKit, such as Safari. Before, clicking **Preview** straight after changing the title did nothing.
 - Pressing **Preview the article** with a keyboard moves on to the next step instead of losing your place, and the article title no longer carries a label that headings do not support.
 - On a phone, the line that says a draft is marked ready no longer covers the time it was saved. The spoken name of the numbered list button now starts with the words on it.
 - Revision compare lists your changes before the labeled sample.

@@ -280,7 +280,7 @@ Folio approves only what the pull request showed. The article waits, and the run
 
 Folio checks that the pull request was merged, not that someone else reviewed it. To require a review, protect the default branch in GitHub. Only the GitHub Action uses this setting. `run` and `watch` on a computer still wait for an approval. The approval is saved with the pull request number and the person who merged it.
 
-This needs a version of the action after `v1.2.1`. Earlier versions ignore the setting. The workflow also needs the `pull-requests: read` permission, which the file above has.
+This needs `v1.3.0` or later of the action. Earlier versions ignore the setting. The workflow also needs the `pull-requests: read` permission, which the file above has.
 
 ### Run the workflow locally
 

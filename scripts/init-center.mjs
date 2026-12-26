@@ -33,7 +33,11 @@ on:
       - ${quoted(`${folder}inbox/**`)}
       - ${quoted(`${folder}center/**`)}
       - ${quoted(`${folder}${CONFIG_FILE}`)}
+      - ${quoted(`${folder}app-workflow.json`)}
       - ${quoted(WORKFLOW_FILE)}
+  # Once a week, so a picture that gets old is reported when nobody pushes. The time is in UTC.
+  schedule:
+    - cron: "43 7 * * 1"
   workflow_dispatch:
     inputs:
       approve:
@@ -60,7 +64,8 @@ permissions:
 
 jobs:
   publish:
-    if: github.ref_name == github.event.repository.default_branch
+    # A scheduled run is always on the default branch, and its event does not name one.
+    if: github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:

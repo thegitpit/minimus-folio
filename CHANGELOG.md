@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Each run compares the public pages with the facts in `app-workflow.json`, when that file is beside the config, and looks for approved pictures that no capture has checked for more than a year. Before, `run` could report `complete` while a page contradicted the list. What it finds is under `checks` in the report, in `review --short`, and in the GitHub run summary and issue. The site is still published. The `status` of such a run is `needs-attention`. Set `facts` in the config to use another file, or to `false` to leave the list out.
+- The GitHub workflow runs once a week, because a picture gets old when nobody pushes. To add this to a workflow file you already have, copy the `schedule` block, the `app-workflow.json` path, and the `if` line from the README.
 - When an article gets a new address, its old address leads to it. Before, a changed address left a broken link, and a renamed inbox file became a second article while the old page stayed public. A renamed file now keeps its article, its ID, and its approval history. Add `movedFrom` to a row in `catalog.json` to list old addresses yourself, such as those of another help center.
 - A published help center has a `404.html` with search. The next publish adds that file, and a page for each old address found in the approvals.
 - A deleted inbox file whose page is still public is listed in `intake.missing`, in the short review, and in the GitHub run summary.

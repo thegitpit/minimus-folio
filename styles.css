@@ -5384,8 +5384,15 @@ textarea:focus-visible,
   }
 
   .mapping-receipt {
-    top: 82px;
+    position: static;
+    top: auto;
+    left: auto;
+    z-index: auto;
+    width: auto;
+    transform: none;
     grid-template-columns: auto minmax(0, 1fr);
+    margin-bottom: var(--space-3);
+    box-shadow: none;
   }
 
   .mapping-receipt > button {
@@ -6156,15 +6163,14 @@ textarea:focus-visible,
   }
 
   .folio-topbar__more {
-    position: static;
-    display: block;
-    grid-column: 3;
-    grid-row: 1;
+    display: contents;
     pointer-events: auto;
   }
 
   .folio-topbar__more > .folio-topbar__more-trigger {
     display: inline-flex;
+    grid-column: 3;
+    grid-row: 1;
     min-width: 44px;
     min-height: var(--control-h-touch);
     align-items: center;
@@ -6186,13 +6192,11 @@ textarea:focus-visible,
   }
 
   .folio-topbar__more-panel {
-    position: absolute;
-    z-index: 60;
-    top: calc(100% + 1px);
-    right: var(--space-2);
-    left: var(--space-2);
+    position: static;
+    z-index: auto;
     display: grid;
-    grid-column: auto;
+    grid-column: 1 / -1;
+    grid-row: 2;
     grid-template-columns: minmax(0, 1fr);
     max-height: calc(100vh - 72px);
     gap: var(--space-3);

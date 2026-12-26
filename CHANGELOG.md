@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - A saved **Blank article**, and an edited **How-to article** or article goal, is listed in **My drafts** under its title, and can be opened, duplicated, or deleted there. Its card under **Templates and starters** shows the title and says **Continue writing**. Before, these drafts were saved but not listed.
+- Help search ranks an article that contains the typed phrase above one that only shares a word. Before, `Saved in this browser` put **Check and approve a help center update** first.
+- On a phone, the Preview notice and the open Menu stay off the article title.
+- Tab stays inside **Add link** and **Section** until you close them.
+- A sample center article can be checked and downloaded for review. Before, Article Health blocked it with **Protected source baseline unavailable**.
 
 ## [1.3.1]
 

@@ -225,6 +225,9 @@ test("Static portable archive publishes from a symlinked extraction path", async
   const search = await readFile(join(output, "search-index.js"), "utf8");
   const { folioSearch } = vm.runInNewContext(`${search}\nglobalThis`);
   assert.equal(folioSearch("how do I check for broken links").matches[0].href, "/help/check-a-publish");
+  const savedPhrase = folioSearch("Saved in this browser");
+  assert.equal(savedPhrase.matches[0].title, "Save a draft in Minimus Folio");
+  assert.match(savedPhrase.matches[0].excerpt, /Saved in this browser/);
   const newer = publisher("--center", join(alias, "sample-center"), "--base", "/manual/");
   assert.equal(newer.status, 0, newer.stderr);
   const rollback = publisher("--rollback");
@@ -6328,6 +6331,7 @@ test("The portable Minimus Folio Help Center can be edited, published, browsed, 
       ["Where do I see publish blockers?", checkTitle],
       ["How do I roll back a publish?", "Roll back a help center publish"],
       ["How do I generate release notes?", "Run the local publishing workflow"],
+      ["Saved in this browser", draftTitle],
     ];
     for (const [query, title] of queries) {
       await search.fill(query);
@@ -12281,4 +12285,113 @@ test("Review lists an approved article whose picture was not checked in a year",
   assert.equal((await queue("2025-10-01", dismissed))[0].dismissed, false);
   assert.equal(proposalDismissed(dismissed, { checked: "2025-10-01" }), false);
   assert.equal(withDismissal(dismissed, aged[0].proposal, true), null);
+});
+
+const boxesOverlap = (a, b) => !(
+  a.y + a.height <= b.y || b.y + b.height <= a.y || a.x + a.width <= b.x || b.x + b.width <= a.x
+);
+
+test("Phone Preview and Menu leave the article title visible", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await page.goto(origin);
+  const closeDemo = page.getByRole("button", { name: "Close the demo steps" });
+  if (await closeDemo.isVisible()) await closeDemo.click();
+  await page.locator('[data-surface="preview"]').click();
+  const receipt = page.locator("[data-mapping-receipt]");
+  await expect(receipt).toBeVisible();
+  const previewTitle = page.locator("[data-article-title]");
+  await expect(previewTitle).toBeVisible();
+  const receiptBox = await receipt.boundingBox();
+  const previewTitleBox = await previewTitle.boundingBox();
+  assert.ok(receiptBox && previewTitleBox, "Preview receipt and title should both be measurable");
+  assert.equal(boxesOverlap(receiptBox, previewTitleBox), false);
+  await page.locator('[data-surface="write"]').click();
+  const menu = page.getByRole("button", { name: "Menu: Minimus Folio navigation and status" });
+  if ((await menu.getAttribute("aria-expanded")) !== "true") await menu.click();
+  await expect(page.locator("[data-mobile-header-panel]")).toBeVisible();
+  const menuBox = await page.locator("[data-mobile-header-panel]").boundingBox();
+  const writerTitleBox = await page.locator("[data-writer-title]").boundingBox();
+  assert.ok(menuBox && writerTitleBox, "Menu and title should both be measurable");
+  assert.equal(boxesOverlap(menuBox, writerTitleBox), false);
+});
+
+test("Tab stays inside Add link and Section until they close", async (t) => {
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.goto(origin);
+  const editor = page.locator("[data-writer-editor] .ProseMirror");
+  await editor.locator(":scope > p").first().click();
+  await page.keyboard.press("Home");
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.up("Shift");
+  await page.keyboard.press("Control+K");
+  const linkEditor = page.locator("[data-link-editor]");
+  await expect(linkEditor).toBeVisible();
+  for (let step = 0; step < 8; step += 1) {
+    await page.keyboard.press("Tab");
+    assert.equal(await linkEditor.evaluate((node) => node.contains(document.activeElement)), true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(linkEditor).toBeHidden();
+  await page.locator('[data-action="insert-pattern"]').click();
+  const drawer = page.locator("[data-drawer]");
+  await expect(drawer).toBeVisible();
+  for (let step = 0; step < 16; step += 1) {
+    await page.keyboard.press("Tab");
+    assert.equal(await drawer.evaluate((node) => node.contains(document.activeElement)), true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+});
+
+test("A sample center article can download a review file", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "minimus-folio-sample-center-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  await cp(resolve("demo/sample-center"), folder, { recursive: true });
+  const server = createDemoServer(root);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await new Promise((done) => server.close(done));
+  });
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    window.showDirectoryPicker = async () => { throw new DOMException("Permission denied", "NotAllowedError"); };
+  });
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.goto(origin);
+  await page.locator('[data-action="articles"]:visible').click();
+  await page.getByRole("button", { name: "Open center folder", exact: true }).click();
+  await expect(page.locator("[data-toast]")).toContainText("Try Open center folder read-only.");
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Open center folder read-only", exact: true }).click();
+  await (await chooser).setFiles(folder);
+  await page.getByRole("button", { name: "Publish a help center from Minimus Folio", exact: true }).click();
+  await expect(page.locator("[data-writer-title]")).toHaveText("Publish a help center from Minimus Folio");
+  await page.locator('[data-surface="review"]').click();
+  const download = page.locator("[data-review-bundle-download]");
+  await expect(download).toBeEnabled({ timeout: 10000 });
+  await expect(download).not.toContainText("must be fixed before this download");
+  await page.locator('[data-action="issues"]').click();
+  await expect(page.locator("[data-drawer]")).not.toContainText("Protected source baseline unavailable");
 });

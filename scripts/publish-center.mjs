@@ -739,6 +739,7 @@ const searchClient = (index, noMatchMessage) => {
   const words = (text) => (text.match(wordPattern) || [])
     .map(normalize).filter((word) => word && !commonWords.has(word)).map(term);
   const titleKey = (title) => normalize(title).replace(/\s+/gu, " ").trim();
+  const phraseKey = (value) => titleKey(value);
   const wordSet = (text) => new Set(words(text));
   const searchable = index.map(({ title, href, category, headings, passages }) => ({
     title, href, category,
@@ -747,12 +748,23 @@ const searchClient = (index, noMatchMessage) => {
     headingWords: wordSet(headings.join(" ")),
     categoryWords: wordSet(category),
     bodyWords: wordSet(passages.join(" ")),
+    phraseText: phraseKey([title, ...headings, ...passages].join(" ")),
     passages,
   }));
 
-  const excerptFor = (passages, terms) => {
+  const excerptFor = (passages, terms, phrase) => {
     let best = { passage: passages[0] || "", hits: 0, offset: 0 };
-    for (const passage of passages) {
+    let phraseFound = false;
+    if (phrase) {
+      for (const passage of passages) {
+        const at = phraseKey(passage).indexOf(phrase);
+        if (at === -1) continue;
+        best = { passage, hits: terms.size || 1, offset: Math.min(at, passage.length) };
+        phraseFound = true;
+        break;
+      }
+    }
+    for (const passage of phraseFound ? [] : passages) {
       const matches = Array.from(passage.matchAll(wordPattern)).filter(([word]) => terms.has(term(normalize(word))));
       const hits = new Set(matches.map(([word]) => term(normalize(word)))).size;
       if (hits > best.hits) best = { passage, hits, offset: matches[0].index };
@@ -772,6 +784,7 @@ const searchClient = (index, noMatchMessage) => {
     if (!text) return { matches: [], message: "" };
     const terms = new Set(words(text));
     const exactTitle = titleKey(text);
+    const phrase = phraseKey(text);
     const ranked = [];
     for (const article of searchable) {
       let coverage = 0;
@@ -785,14 +798,17 @@ const searchClient = (index, noMatchMessage) => {
         score += weight;
       }
       const exact = article.normalizedTitle === exactTitle;
-      if (exact || (terms.size && coverage >= Math.ceil(terms.size / 2))) ranked.push({ article, exact, coverage, score });
+      const phraseMatch = Boolean(phrase) && article.phraseText.includes(phrase);
+      if (exact || phraseMatch || (terms.size && coverage >= Math.ceil(terms.size / 2))) {
+        ranked.push({ article, exact, phrase: phraseMatch, coverage, score });
+      }
     }
-    ranked.sort((a, b) => Number(b.exact) - Number(a.exact) || b.coverage - a.coverage || b.score - a.score);
-    const hasFullMatch = ranked.some(({ exact, coverage }) => exact || coverage === terms.size);
+    ranked.sort((a, b) => Number(b.exact) - Number(a.exact) || Number(b.phrase) - Number(a.phrase) || b.coverage - a.coverage || b.score - a.score);
+    const hasFullMatch = ranked.some(({ exact, phrase: phraseMatch, coverage }) => exact || phraseMatch || coverage === terms.size);
     const matches = ranked
-      .filter(({ exact, coverage }) => !hasFullMatch || exact || coverage === terms.size)
+      .filter(({ exact, phrase: phraseMatch, coverage }) => !hasFullMatch || exact || phraseMatch || coverage === terms.size)
       .map(({ article: { title, href, category, passages } }) => ({
-        title, href, category, excerpt: excerptFor(passages, terms),
+        title, href, category, excerpt: excerptFor(passages, terms, phrase),
       }));
     return { matches, message: matches.length ? "" : noMatchMessage };
   };

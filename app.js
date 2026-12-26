@@ -905,13 +905,15 @@ import {
     if (selection === "baseline") {
       const approved = readRevisionSnapshot(currentDocumentId, "baseline");
       if (approved.record?.source_kind === "approved") return "Since the last approved revision";
+      if (isCenterArticleId(currentDocumentId)) return "Since the folder copy";
     }
-    return selection === "checkpoint" || isBlankLikeDocument(currentDocumentId)
+    return selection === "checkpoint" || (isBlankLikeDocument(currentDocumentId) && !isCenterArticleId(currentDocumentId))
       ? "Since your checkpoint"
       : templateDocument(currentDocumentId) ? "Since the initial template" : "Since the starting guide";
   };
   const revisionSourceLabel = (documentId) => templateDocument(documentId)
     ? "Initial template"
+    : isCenterArticleId(documentId) ? "Folder copy"
     : "Starting guide";
   const normalizedRevisionDocument = (documentValue) =>
     persistableWriterDocumentJSON(documentValue);
@@ -1009,6 +1011,32 @@ import {
       revisionStorageUnavailable.delete(documentId);
       return true;
     } catch {
+      return false;
+    }
+  };
+
+  let openingCenterArticle = false;
+  const ensureCenterRevisionBaseline = (documentId, documentValue, title) => {
+    if (!isCenterArticleId(documentId) || !documentValue) return false;
+    seedApprovedRevisionBaseline(documentId);
+    try {
+      if (!demoStorage) throw new Error("Demo storage is unavailable.");
+      const key = revisionBaselineStorageKey(documentId);
+      if (demoStorage.getItem(key) === null) {
+        demoStorage.setItem(key, JSON.stringify(revisionSnapshotRecord({
+          documentId,
+          documentValue,
+          title,
+        })));
+        invalidateRevisionBaselineCache(documentId);
+        revisionStorageUnavailable.delete(documentId);
+      }
+      if (documentId === currentDocumentId && demoStorage.getItem(key) !== null) {
+        revisionBaselineSelection = "baseline";
+      }
+      return demoStorage.getItem(key) !== null;
+    } catch {
+      revisionStorageUnavailable.add(documentId);
       return false;
     }
   };
@@ -3512,7 +3540,12 @@ import {
         showToast("A center image could not be stored in this browser.");
       }
     }
-    await switchDocument(article.id, { hydrateWriter: true, forceFreshState: true });
+    openingCenterArticle = true;
+    try {
+      await switchDocument(article.id, { hydrateWriter: true, forceFreshState: true });
+    } finally {
+      openingCenterArticle = false;
+    }
     if (article.title) {
       currentTitle = article.title;
       writerTitle.textContent = currentTitle;
@@ -3520,6 +3553,7 @@ import {
       updateArticleChrome(article.id, currentTitle);
     }
     if (article.document) mountWriter(await hydrateLocalWriterDocument(article.document));
+    if (writerEditor) ensureCenterRevisionBaseline(article.id, writerDocumentJSON(), currentTitle);
     storeArticleProfile(article.id, article.metadata?.profile === SUPPORT_PROFILE ? {
       profile: SUPPORT_PROFILE,
       confidence: article.metadata.confidence,
@@ -5324,6 +5358,9 @@ import {
       if (writerInitialJSON) {
         ensureRevisionBaseline(documentId, JSON.parse(writerInitialJSON), articleConfigs[documentId].title);
       }
+      if (!openingCenterArticle && isCenterArticleId(documentId) && writerEditor) {
+        ensureCenterRevisionBaseline(documentId, writerDocumentJSON(), currentTitle);
+      }
       updateArticleChrome(documentId, state.title);
       applyDocumentGenerations(state);
       const { unsaved } = state;
@@ -5406,6 +5443,35 @@ import {
 
   const modalDialogs = [managedDialog, articlesDialog, reviewDialog, assetInspector].filter(Boolean);
   const modalOpen = () => modalDialogs.some((dialog) => dialog.open);
+  const overlayFocusable = (root) => [...root.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])')]
+    .filter((node) => node instanceof HTMLElement && !node.closest("[hidden]") && node.getAttribute("aria-hidden") !== "true" && node.getClientRects().length > 0);
+  const trapOverlayTab = (event, root) => {
+    if (event.key !== "Tab" || !root || root.hidden) return false;
+    const nodes = overlayFocusable(root);
+    if (!nodes.length) {
+      event.preventDefault();
+      return true;
+    }
+    const first = nodes[0];
+    const last = nodes[nodes.length - 1];
+    const active = document.activeElement;
+    if (!root.contains(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return true;
+    }
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+      return true;
+    }
+    if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+      return true;
+    }
+    return false;
+  };
   const setMobileHeaderDisclosure = (open, { restoreFocus = false } = {}) => {
     if (!mobileHeaderPanel || !mobileHeaderTrigger) return;
     mobileHeaderPanel.hidden = !open;
@@ -5453,6 +5519,10 @@ import {
   }, true);
 
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Tab" && !modalOpen()) {
+      if (!linkEditor.hidden && trapOverlayTab(event, linkEditor)) return;
+      if (!drawer.hidden && trapOverlayTab(event, drawer)) return;
+    }
     if (event.key === "Escape" && changelogPopover && !changelogPopover.hidden) {
       event.preventDefault();
       closeChangelog({ restoreFocus: true });

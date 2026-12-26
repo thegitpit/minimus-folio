@@ -6684,6 +6684,30 @@ test("Local watcher notices every file that intake and publish read", async () =
   });
 });
 
+test("A lock released while its owner is being read is not reported as an unknown lock", async () => {
+  await withCenterFixture(async (center) => {
+    // Many short holders make some of them read the owner just after the lock is gone.
+    const until = Date.now() + 1500;
+    const messages = new Set();
+    let ran = 0;
+    await Promise.all(Array.from({ length: 12 }, async () => {
+      while (Date.now() < until) {
+        try {
+          await withLocalCenterLock(center, async () => { ran += 1; });
+        } catch (error) {
+          assert.equal(error.code, "FOLIO_CENTER_BUSY");
+          messages.add(error.message);
+        }
+      }
+    }));
+    assert.ok(ran > 10);
+    assert.deepEqual([...messages].filter((text) => /does not say/u.test(text)), []);
+    // A lock file that names no owner is still left alone.
+    await writeFile(join(center, ".folio-local-lock"), "");
+    await assert.rejects(withLocalCenterLock(center, async () => {}), /does not say which process made it/u);
+  });
+});
+
 test("Local watcher tries an unfinished run again, and says when it is waiting", async () => {
   await withCenterFixture(async (root) => {
     const center = join(root, "center");

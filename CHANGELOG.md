@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.3.1]
 
-Minimus Folio 1.3.1 fixes two ways a draft could be lost or damaged. Published help centers do not change.
+Minimus Folio 1.3.1 fixes two ways a draft could be lost or damaged, and a false message about a locked center. Published help centers do not change.
 
 - When this browser's storage is full, edits that could not be saved come back after a reload, and Folio saves them once there is room. It asks before you leave the page. Before, a reload brought back the older text and said it was saved.
+- A command that starts just as another one finishes no longer stops with a message to remove a lock that is already gone. The watcher no longer shows that message either.
 - Importing an HTML review report, or a file that is not text such as a ZIP, is refused with a reason. Before, it became a draft full of code.
 
 ## [1.3.0]

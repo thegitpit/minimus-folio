@@ -1,7 +1,7 @@
 import { guidePaths } from "./routes.mjs";
 import { createServer } from "node:http";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { dirname, extname, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -52,8 +52,12 @@ export const createDemoServer = ({ packageRoot = root } = {}) => createServer(as
   try {
     // Published help center links name a folder, so serve the page inside it.
     const file = (await stat(path)).isDirectory() ? resolve(path, "index.html") : path;
-    if (!(await stat(file)).isFile()) throw new Error("not_file");
-    const body = await readFile(file);
+    // A link inside the folder can point anywhere, so check where the file really is.
+    const realFile = await realpath(file);
+    const inside = relative(await realpath(packageRoot), realFile);
+    if (!inside || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw new Error("outside_package");
+    if (!(await stat(realFile)).isFile()) throw new Error("not_file");
+    const body = await readFile(realFile);
     response.writeHead(200, { ...headers, "Content-Type": mimeTypes[extname(file).toLowerCase()] || "application/octet-stream" });
     response.end(request.method === "HEAD" ? undefined : body);
   } catch {

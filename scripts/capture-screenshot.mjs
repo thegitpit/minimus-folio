@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { lstat, readFile, realpath, rename, mkdir, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { lstat, readFile, realpath, rename, mkdir, stat, writeFile } from "node:fs/promises";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "@playwright/test";
 import { readScreenshotSlots, saveScreenshotSlot } from "../center-folder.js";
@@ -288,17 +288,28 @@ const pictureChange = async (browser, previous, png) => {
   };
 };
 
-const pageUrl = async (recipe) => {
+const isInside = (folder, file) => {
+  const path = relative(folder, file);
+  return Boolean(path) && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+};
+
+// The picture can be published, so a recipe may name only an HTML page kept with it or in the
+// center. The real path is checked, because a link can point anywhere.
+const pageUrl = async (recipe, folders) => {
   if (recipe.url) return { url: recipe.url, close: async () => {} };
-  let bytes;
+  let file;
   try {
-    bytes = await readFile(recipe.file);
+    file = await realpath(recipe.file);
   } catch (error) {
-    if (error?.code === "ENOENT" || error?.code === "EISDIR") {
-      throw new Error("The screenshot page must be an HTML file on this machine.");
-    }
-    throw error;
+    if (!["ENOENT", "ENOTDIR"].includes(error?.code)) throw error;
   }
+  if (!file || ![".html", ".htm"].includes(extname(file).toLowerCase()) || !(await stat(file)).isFile()) {
+    throw new Error("The screenshot page must be an HTML file on this machine.");
+  }
+  if (!folders.some((folder) => isInside(folder, file))) {
+    throw new Error("The screenshot page must be in the recipe's folder or the center folder. For a page anywhere else, serve it and use its http://127.0.0.1 address.");
+  }
+  const bytes = await readFile(file);
   if (bytes.byteLength > MAX_PAGE_BYTES) throw new Error("The screenshot page is larger than 2 MB.");
   const server = await servePage(bytes);
   return server;
@@ -316,7 +327,7 @@ const resolveCenter = async (center) => {
   return root;
 };
 
-const captureParsed = async ({ root, parsed, browser }) => {
+const captureParsed = async ({ root, recipeFolder, parsed, browser }) => {
   const reviewPath = join(root, "articles", `${parsed.slot.article}.json`);
   let reviewBefore;
   try {
@@ -325,7 +336,7 @@ const captureParsed = async ({ root, parsed, browser }) => {
     if (error?.code === "ENOENT") throw new Error(`The center has no article ${parsed.slot.article}.`);
     throw error;
   }
-  const opened = await pageUrl(parsed);
+  const opened = await pageUrl(parsed, [recipeFolder, root]);
   let png;
   try {
     png = await capturePng(opened.url, browser);
@@ -375,10 +386,11 @@ export const captureScreenshot = async ({ center, recipe }) => {
   const batch = readCaptureBatch(recipeText, { recipeDirectory: dirname(recipePath) });
   if (!batch.ok) throw new Error(batch.error);
   const root = await resolveCenter(center);
+  const recipeFolder = await realpath(dirname(recipePath));
   if (!batch.list) {
     const browser = await chromium.launch();
     try {
-      return await captureParsed({ root, parsed: batch.items[0], browser });
+      return await captureParsed({ root, recipeFolder, parsed: batch.items[0], browser });
     } finally {
       await browser.close();
     }
@@ -394,7 +406,7 @@ export const captureScreenshot = async ({ center, recipe }) => {
         continue;
       }
       try {
-        slots.push(await captureParsed({ root, parsed: item, browser }));
+        slots.push(await captureParsed({ root, recipeFolder, parsed: item, browser }));
       } catch (error) {
         failures.push({
           article: item.slot.article,

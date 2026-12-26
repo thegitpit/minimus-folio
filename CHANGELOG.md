@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - `approveMergedChanges` lets a merged pull request approve the articles it changed, so they are published without a second approval. It is off by default. A change that the pull request did not show still waits, and the run summary says why. To use it with a workflow file from 1.2.0, add `pull-requests: read` under `permissions`.
+- `serve.mjs` no longer returns a file outside the demo folder when a link inside the folder points to it.
+- `capture-screenshot.mjs` takes a picture only of an HTML page in the recipe's folder or the center folder. Before, a recipe could name any file on the computer, such as `/etc/passwd`, and its text was saved as a picture in the center. For a page kept anywhere else, serve it and use its `http://127.0.0.1` address.
 
 ## [1.2.0]
 

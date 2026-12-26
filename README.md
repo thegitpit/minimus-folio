@@ -476,6 +476,8 @@ A release can name the same article more than once when each change has its own 
 
 The report has the results under `checks`, and its `status` is `needs-attention` while there is something to fix. `review --short` lists the same problems. The watcher runs again on the day a picture gets old. A fact list that cannot be read is reported too.
 
+This needs `v1.3.0` or later. In earlier versions, only the commands below make these checks.
+
 ### Check the app workflow
 
 Save `app-workflow.json` as the list of what the app does. Folio reads that file and the center. Each entry is a step, a default, or a limit, plus the article ids that state it. The statement is one sentence of at least 20 characters, ending in `.`, `?`, or `!`.

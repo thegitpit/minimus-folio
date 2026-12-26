@@ -1007,13 +1007,15 @@ const CENTER_LOCK = ".folio-local-lock";
 const LOCK_TOKEN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const heldLocks = new Set();
 
+// Returns undefined when there is no lock, and null when a lock does not say who made it.
 const readLockOwner = async (path) => {
   try {
     const owner = JSON.parse(await readFile(path, "utf8"));
     return LOCK_TOKEN.test(owner?.token) && Number.isInteger(owner.pid) && owner.pid > 0 ? owner : null;
   } catch (error) {
     // Earlier versions of Folio left an empty directory, which does not say who made it.
-    if (error?.code === "ENOENT" || error?.code === "EISDIR" || error instanceof SyntaxError) return null;
+    if (error?.code === "ENOENT") return undefined;
+    if (error?.code === "EISDIR" || error instanceof SyntaxError) return null;
     throw error;
   }
 };
@@ -1079,18 +1081,26 @@ const clearAbandonedLock = async (lock, owner) => {
 };
 
 const takeLock = async (lock) => {
-  const token = await linkLock(lock);
-  if (token) return { token };
-  const owner = await readLockOwner(lock);
-  if (!lockIsAbandoned(owner)) return { owner };
-  if (await clearAbandonedLock(lock, owner)) {
-    const reclaimed = await linkLock(lock);
-    if (reclaimed) return { token: reclaimed, cleared: owner };
+  let owner;
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const token = await linkLock(lock);
+    if (token) return { token };
+    owner = await readLockOwner(lock);
+    if (lockIsAbandoned(owner)) {
+      if (await clearAbandonedLock(lock, owner)) {
+        const reclaimed = await linkLock(lock);
+        if (reclaimed) return { token: reclaimed, cleared: owner };
+      }
+      owner = await readLockOwner(lock);
+    }
+    // A lock that was released while it was being read is free to take.
+    if (owner !== undefined) return { owner };
   }
-  return { owner: await readLockOwner(lock) };
+  return { owner };
 };
 
 const describeLockOwner = (owner) => {
+  if (owner === undefined) return "Other commands keep taking it. Try again.";
   if (!owner) return "It does not say which process made it. If no Folio command is running, remove it.";
   if (owner.host !== hostname()) return `It was made on ${owner.host}. If no Folio command is running there, remove it.`;
   return `Process ${owner.pid} is using it.`;

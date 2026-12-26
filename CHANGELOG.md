@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `approveMergedChanges` lets a merged pull request approve the articles it changed, so they are published without a second approval. It is off by default. A change that the pull request did not show still waits, and the run summary says why. To use it with a workflow file from 1.2.0, add `pull-requests: read` under `permissions`.
+
 ## [1.2.0]
 
 Minimus Folio 1.2 can publish a help center from a GitHub repository, holds back one article instead of the whole site when something needs a person, and keeps both versions when two tabs edit the same draft.
@@ -48,7 +50,6 @@ Minimus Folio 1.2 can publish a help center from a GitHub repository, holds back
 
 - A help center can be published from a GitHub repository with GitHub Actions. Push Markdown, read what changed in the run summary, and approve it by pasting a line into **Run workflow**. The last site stays up when a run fails. The site is kept on a `folio-site` branch.
 - While articles are waiting or a problem needs a person, the action keeps one issue open in the repository, so GitHub can email the people who watch it. The issue closes when nothing is waiting.
-- `approveMergedChanges` lets a merged pull request approve the articles it changed, so they are published without a second approval. It is off by default. A change that the pull request did not show still waits, and the run summary says why.
 - When GitHub Pages is off, or is set to deploy from a branch, the run says which setting to change and links to it.
 - `init` writes the config, an empty center, a first article, and the workflow file, and keeps files that are already there.
 - The workflow commands run without installing any packages, except for the browser check and screenshots.

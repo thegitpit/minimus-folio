@@ -7110,6 +7110,17 @@ test("A merged pull request does not approve anything it did not show", async ()
     push("Undo the edit");
     await settle();
 
+    // A person took the article off the site. A merge does not put it back.
+    latest();
+    const published = await readFile(file, "utf8");
+    const { approved_revision: _, ...unpublished } = JSON.parse(published);
+    await writeFile(file, JSON.stringify({ ...unpublished, publishable: false }));
+    push("Unpublish");
+    await merge({ "share.md": note(10, picture) });
+    await waits(/^It is not published now, so a person decides\.$/);
+    assert.throws(() => site("guides/share/index.html"));
+    await settle();
+
     // GitHub shows a renamed file by its name. Its text could still be waiting under the old one.
     await direct({ "draft.md": "# A draft\n\nNobody has read this text, and it is long enough to be recognized after a move.\n" });
     await go();
@@ -7142,6 +7153,17 @@ test("A merged pull request does not approve anything it did not show", async ()
   });
   assert.deepEqual(await review({ file: "guide.docx", pictures: [], since: "b".repeat(40) }, new Set()), {
     reason: "A pull request does not show the text of inbox/guide.docx.",
+  });
+
+  // A long run of changes is not one review, and asking about each would be too many requests.
+  const [since, head] = ["b".repeat(40), "a".repeat(40)];
+  const steps = Array.from({ length: 31 }, (_, index) => String(index).padStart(40, "0"));
+  const many = createMergedReview({
+    git: async (args) => ({ code: 0, text: args.includes("--is-shallow-repository") ? "false" : args.includes("--verify") ? since : steps.join("\n") }),
+    github: () => assert.fail("GitHub is not asked."), branch: "main", repository: "acme/help", head, inbox: "inbox/",
+  });
+  assert.deepEqual(await many({ file: "guide.md", pictures: [], since }, new Set()), {
+    reason: "inbox/guide.md changed more than 30 times since it was last approved.",
   });
 });
 

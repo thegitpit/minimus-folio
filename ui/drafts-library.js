@@ -38,7 +38,7 @@ export const renderCustomDraftsSection = ({
 
     const eyebrow = document.createElement("span");
     eyebrow.className = "entry-card__eyebrow";
-    eyebrow.textContent = isCurrent ? "Open draft" : "Saved draft";
+    eyebrow.textContent = draft.unsaved ? "Edits not saved" : isCurrent ? "Open draft" : "Saved draft";
 
     const heading = document.createElement("h4");
     heading.textContent = draft.title || "Untitled article";
@@ -46,7 +46,7 @@ export const renderCustomDraftsSection = ({
     const meta = document.createElement("div");
     meta.className = "entry-card__meta";
     const time = document.createElement("span");
-    time.textContent = formatDraftTimestamp(draft.updatedAt);
+    time.textContent = draft.unsaved ? "Kept in this tab only" : formatDraftTimestamp(draft.updatedAt);
     meta.append(time);
 
     const actions = document.createElement("div");

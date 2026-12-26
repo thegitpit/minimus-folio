@@ -3006,6 +3006,14 @@ import {
         document: persistableWriterDocumentJSON(cached.writerContent),
       };
     }
+    const unsaved = readUnsavedCopy(sourceId);
+    if (unsaved) {
+      try {
+        return { title: unsaved.title, document: persistableWriterDocumentJSON(JSON.parse(unsaved.writer)) };
+      } catch {
+        // Use the stored copy.
+      }
+    }
     let storedDoc = null;
     let storedTitle = articleConfigs[sourceId]?.title || "";
     try {
@@ -3103,9 +3111,18 @@ import {
     drafts.forEach((entry) => {
       if (!articleConfigs[entry.id]) registerCustomDraftConfig(entry);
     });
+    // A new draft that did not fit is not in the stored list. Show it, so it can be opened again.
+    const listed = new Set(drafts.map((entry) => entry.id));
+    const now = new Date().toISOString();
+    for (const id of failedSaves) {
+      if (!isCustomDraftId(id) || listed.has(id) || !articleConfigs[id]) continue;
+      const title = id === currentDocumentId ? currentTitle
+        : readUnsavedCopy(id)?.title ?? documentStates.get(id)?.title ?? articleConfigs[id].title;
+      drafts.unshift({ id, title, createdAt: now, updatedAt: now });
+    }
     renderCustomDraftsSection({
       container: customDraftsContainer,
-      drafts,
+      drafts: drafts.map((entry) => (failedSaves.has(entry.id) ? { ...entry, unsaved: true } : entry)),
       currentDocumentId,
       onOpen: (id) => switchDocument(id, { hydrateWriter: true }),
       onDuplicate: (id) => { void duplicateDraft(id); },
@@ -5258,6 +5275,9 @@ import {
       if (unsaved) {
         showToast("Brought back edits that were not saved before the page reloaded.");
         saveLocal({ separate: unsaved.changedElsewhere });
+      } else if (restoreUnsaved && failedSaves.has(documentId)) {
+        // There may be room for it now.
+        saveLocal({ announce: false });
       }
       if (isBlankLikeDocument(documentId) && !state.title) writerTitle.focus();
       offerStartedBy();
@@ -6139,8 +6159,10 @@ import {
       for (const key of Object.keys(window.sessionStorage)) {
         const id = key.startsWith(WRITER_DEMO_STORAGE_PREFIX) && key.endsWith(".unsaved")
           ? key.slice(WRITER_DEMO_STORAGE_PREFIX.length, -".unsaved".length) : "";
-        const copy = isCustomDraftId(id) && !articleConfigs[id] ? readUnsavedCopy(id) : null;
-        if (copy) registerCustomDraftConfig({ id, title: copy.title });
+        const copy = id ? readUnsavedCopy(id) : null;
+        if (!copy) continue;
+        if (isCustomDraftId(id) && !articleConfigs[id]) registerCustomDraftConfig({ id, title: copy.title });
+        if (articleConfigs[id]) failedSaves.add(id);
       }
     } catch {
       // Without session storage there is nothing to bring back.

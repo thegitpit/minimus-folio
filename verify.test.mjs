@@ -3302,6 +3302,48 @@ test("Browser drafts: edits survive a reload when storage is full", async (t) =>
     await fresh.context.close();
   });
 
+  await t.test("an unsaved draft that is not open stays listed and guarded", async () => {
+    const { context, page } = await open();
+    await newDraft(page);
+    const openId = new URL(page.url()).searchParams.get("draft");
+    await fill(page);
+    await page.locator('[data-action="articles"]:visible').click();
+    await page.locator('[data-action="new-custom-draft"]:visible').click();
+    await title(page).fill("Never saved");
+    await editor(page).fill(long);
+    await expect(state(page)).toHaveAttribute("data-state", "error");
+    const card = () => page.locator("[data-custom-draft-card]").filter({ hasText: "Never saved" });
+    const listed = async () => {
+      await page.locator('[data-action="articles"]:visible').click();
+      await expect(card()).toHaveCount(1);
+    };
+    await listed();
+    await page.locator(`[data-open-custom-draft="${openId}"]`).click();
+    await expect(title(page)).toHaveText("Full");
+    await page.reload();
+    await expect(title(page)).toHaveText("Full");
+    page.leaving.length = 0;
+    await page.reload();
+    assert.deepEqual(page.leaving, ["beforeunload"]);
+    await expect(title(page)).toHaveText("Full");
+    await empty(page);
+    await listed();
+    await expect(card()).toContainText("Edits not saved");
+    await card().locator("[data-duplicate-custom-draft]").click();
+    await expect(title(page)).toHaveText("Never saved (copy)");
+    await expect(editor(page)).toHaveText(long);
+    await expect(state(page)).toHaveAttribute("data-state", "saved");
+    await page.locator('[data-action="articles"]:visible').click();
+    await card().filter({ hasText: "Edits not saved" }).locator("[data-open-custom-draft]").click();
+    await expect(editor(page)).toHaveText(long);
+    await expect(state(page)).toHaveAttribute("data-state", "saved");
+    page.leaving.length = 0;
+    await page.reload();
+    assert.deepEqual(page.leaving, []);
+    await expect(editor(page)).toHaveText(long);
+    await context.close();
+  });
+
   await t.test("text another tab saved meanwhile is kept too", async () => {
     const { context, page } = await open();
     await newDraft(page);

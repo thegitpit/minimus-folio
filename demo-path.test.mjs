@@ -66,6 +66,9 @@ describe("Demo path", { concurrency: 3 }, () => {
           await expect(path).toContainText("Step 1 of 4");
           await expect(editor).toContainText(PRACTICE_MISTAKE);
           await expect(next).toBeInViewport();
+          const siteLink = page.locator("[data-site-link]");
+          await expect(siteLink).toHaveText("About Folio");
+          await expect(siteLink).toHaveAttribute("href", SITE);
           await shot("1-fix");
 
           await next.click();
@@ -100,15 +103,16 @@ describe("Demo path", { concurrency: 3 }, () => {
           await expect(help).toHaveURL(`${origin}/help/save-a-draft/`);
           await expect(help.locator("h1").first()).toBeVisible();
           await expect(help.locator('input[type="search"]')).toBeVisible();
+          await expect(help.locator('nav[aria-label="Site"] a', { hasText: "About Folio" })).toHaveAttribute("href", SITE);
           await help.screenshot({ path: resolve(shots, `${name}-${size}-4-help.png`) });
           await help.close();
-          await expect(path).toContainText("That is Folio, made by Chris Iacofano.");
+          await expect(path).toContainText("That’s Folio.");
           await expect(path.getByRole("link", { name: "Back to minimus.digital" })).toHaveAttribute("href", SITE);
           await shot("5-done");
 
           // The correction and the finished steps survive a reload. Start over brings the mistake back.
           await page.reload();
-          await expect(path).toContainText("That is Folio, made by Chris Iacofano.");
+          await expect(path).toContainText("That’s Folio.");
           await expect(editor).not.toContainText(PRACTICE_MISTAKE);
           page.once("dialog", (dialog) => dialog.accept());
           await path.getByRole("button", { name: "Start over" }).click();

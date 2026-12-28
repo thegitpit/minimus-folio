@@ -13420,7 +13420,21 @@ test("D05 browser Site Design keeps the Writer selection and leaves the center u
   await expect(frame.locator("html")).toHaveCSS("--folio-background", "#abcdef");
   await expect(frame.locator(".site-logo")).toBeVisible();
   await expect(frame.getByRole("link", { name: "Get help" })).toBeVisible();
+  assert.equal(await frame.locator(".site-logo").evaluate((logo) => logo.complete && logo.naturalWidth > 0), true);
   await expect(design.locator(`[data-site-design-logo][value="${DESIGN_SAMPLE_HASH}"]`)).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(design).toBeHidden();
+  await expect(page.locator("[data-writer-title]")).toHaveText(writerTitle);
+  if (!await page.locator("[data-articles-dialog]").evaluate((dialog) => dialog.open)) {
+    await page.locator('[data-action="articles"]:visible').click();
+  }
+  await page.getByRole("button", { name: "Site Design", exact: true }).click();
+  await expect(design).toBeVisible();
+  await design.locator("[data-site-design-background]").fill("#abcdef");
+  await design.locator(`[data-site-design-logo][value="${DESIGN_SAMPLE_HASH}"]`).check();
+  await design.locator("[data-site-design-font]").selectOption("sans");
+  await design.locator("[data-site-design-view='article']").click();
+  await design.locator("[data-site-design-width='390']").click();
   const downloadPromise = page.waitForEvent("download");
   await design.getByRole("button", { name: "Download theme.json", exact: true }).click();
   const download = await downloadPromise;

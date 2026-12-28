@@ -58,7 +58,10 @@ export const createReviewControls = ({ articles, entries, health, review, draftF
     ]) {
       if (group.length) summary.append(element("p", label + " · " + group.map((item) => item.title).join(", ")));
     }
-    summary.append(element("p", "Reader copies are unchanged."), action("Dismiss", clear));
+    summary.append(element("p", "Reader copies are unchanged."), action("Dismiss", () => {
+      clear();
+      document.querySelector("[data-filter][aria-pressed=true]").focus();
+    }));
     summary.focus();
   };
 

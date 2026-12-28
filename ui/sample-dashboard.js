@@ -29,8 +29,12 @@ export const comparison = (before = "", after = "") => {
   const removed = left.slice(start, left.length - end).join(" ");
   const added = right.slice(start, right.length - end).join(" ");
   if (start) line.append(left.slice(0, start).join(" ") + " ");
-  if (removed) line.append(element("del", removed), " ");
-  if (added) line.append(element("ins", added), " ");
+  for (const [tag, label, text] of [["del", "Removed", removed], ["ins", "Added", added]]) {
+    if (!text) continue;
+    const cue = element("span", label + " ");
+    cue.className = "sr-only";
+    line.append(cue, element(tag, text), " ");
+  }
   if (end) line.append(left.slice(-end).join(" "));
   return line;
 };
@@ -116,6 +120,7 @@ export const createDashboard = ({ controls: decisions, articles, entries, health
     render();
     const notice = find("[data-dashboard]").hidden ? "[data-writer-message]" : "[data-notice]";
     find(notice).textContent = title + " saved. Linked guides rechecked. Article text is unchanged.";
+    find(notice).focus();
   });
   find("[data-cancel-fact]").onclick = () => dialog.close();
 
@@ -129,6 +134,7 @@ export const createDashboard = ({ controls: decisions, articles, entries, health
   };
 
   const review = (guide) => {
+    returnFilter = "all";
     filter = "all";
     selectGuide(guide);
     render();
@@ -281,5 +287,5 @@ export const createDashboard = ({ controls: decisions, articles, entries, health
     returnFilter = filter === "facts" ? "all" : filter;
     filter = "all";
   };
-  return { update, details, reset, leave, edit, factName: (id) => names.get(id) };
+  return { update, details, reset, leave, edit, openGuide: review, factName: (id) => names.get(id) };
 };

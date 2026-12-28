@@ -17,6 +17,7 @@ export const mountSampleWorkspace = () => {
   document.title = "Sample help center · Minimus Folio";
   document.body.className = "sample-workspace";
   document.body.innerHTML = `
+    <a class="sample-skip" href="#workspace">Skip to workspace</a>
     <header><div><strong><img src="./assets/folio-mark-square.svg" width="32" height="32" alt="">Minimus Folio</strong>
       <nav aria-label="Sample workspace">
         <button data-view="writer">Writer</button>
@@ -25,8 +26,11 @@ export const mountSampleWorkspace = () => {
       </nav>
       <button data-reset>Reset sample</button>
     </div></header>
-    <main>
-      <small>Sample help center · Changes last until reload</small>
+    <main id="workspace" tabindex="-1">
+      <div class="sample-intro">
+        <div><small>Sample help center</small> <span>Reloading clears changes.</span></div>
+        <button data-start aria-haspopup="dialog">Quick start</button>
+      </div>
       <h1 tabindex="-1"></h1>
       <p data-summary></p>
       <div data-dashboard>
@@ -46,7 +50,7 @@ export const mountSampleWorkspace = () => {
         </div>
         <p data-coverage></p>
         <div data-review-summary tabindex="-1"></div>
-        <div role="status" data-notice></div>
+        <div role="status" tabindex="-1" data-notice></div>
       </div>
       <div data-reader-tools hidden>
         <div class="sample-tools">
@@ -60,6 +64,7 @@ export const mountSampleWorkspace = () => {
       <div class="sample-grid">
         <aside aria-label="Sample guides"><h2>Articles</h2></aside>
         <section aria-label="Selected guide">
+          <button data-back>← Back to articles</button>
           <h2 data-title tabindex="-1"></h2>
           <div data-detail></div>
           <div data-writing hidden>
@@ -71,15 +76,16 @@ export const mountSampleWorkspace = () => {
               <button data-track>Track this fact</button>
               <button data-panel-toggle aria-controls="writer-health" aria-expanded="true">Health</button>
             </div>
-            <div role="status" data-writer-message></div>
+            <div role="status" tabindex="-1" data-writer-message></div>
             <div data-editors></div>
           </div>
         </section>
         <div class="sample-health-column" hidden>
-          <div id="writer-health" data-writer-health role="region" aria-label="Article health">
+          <div id="writer-health" tabindex="-1" data-writer-health role="region" aria-label="Article health">
             <h2>Article health</h2>
             <div data-results></div>
             <details data-checks><summary>Writing &amp; links</summary><div></div></details>
+            <button data-resume>Return to draft</button>
             <button data-view="health">Review in Health →</button>
           </div>
         </div>
@@ -112,7 +118,20 @@ export const mountSampleWorkspace = () => {
       <form method="dialog"><button>Cancel</button><button type="button" data-stop>Stop tracking</button></form>
     </dialog>
     <dialog data-publication-dialog aria-labelledby="publication-title"></dialog>
-    <dialog data-decision aria-labelledby="decision-heading"></dialog>`;
+    <dialog data-decision aria-labelledby="decision-heading"></dialog>
+    <dialog data-intro aria-labelledby="intro-title">
+      <h2 id="intro-title">Try your first review</h2>
+      <p>In a fresh sample, readers have 14 days to restore a project. The new limit is 30 days.</p>
+      <ol>
+        <li><strong>Check the draft.</strong> Open Restore a project and compare the highlighted numbers.</li>
+        <li><strong>Approve the change.</strong> Choose Review changes, then Approve and finish.</li>
+        <li><strong>Check the reader copy.</strong> Choose Review publication, then Publish sample. Use Compare previous to see both versions.</li>
+      </ol>
+      <p>This stays in your tab. Reset sample starts over with all five original guides.</p>
+      <form method="dialog"><button>Close</button>
+        <button type="button" class="sample-primary" data-example>Open Restore a project</button>
+      </form>
+    </dialog>`;
   const find = (selector) => document.querySelector(selector);
   const queue = find("aside");
   const rows = new Map();
@@ -225,6 +244,17 @@ export const mountSampleWorkspace = () => {
     },
   });
 
+  const intro = find("[data-intro]");
+  find("[data-start]").onclick = () => intro.showModal();
+  find("[data-example]").onclick = () => {
+    intro.close();
+    view = "health";
+    controls.clear();
+    dashboard.openGuide(articles.find((guide) => guide.id === "restore"));
+  };
+  find("[data-back]").onclick = () => rows.get(selected).focus();
+  find("[data-resume]").onclick = () => editors.get(selected).editor.view.focus();
+
   document.body.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
@@ -242,9 +272,10 @@ export const mountSampleWorkspace = () => {
         view = next;
       }
       render();
-      if (matchMedia("(max-width: 800px)").matches && next !== "health") {
+      const narrow = matchMedia("(max-width: 800px)").matches;
+      if (guide || (narrow && next !== "health")) {
         find("[data-title]").focus({ preventScroll: true });
-        find("section").scrollIntoView();
+        find("[data-title]").scrollIntoView({ block: narrow ? "start" : "nearest" });
       } else if (next) {
         find("h1").focus();
       }
@@ -265,6 +296,7 @@ export const mountSampleWorkspace = () => {
     selected = articles[0];
     view = "health";
     render();
+    find("h1").focus();
   });
   render();
 };

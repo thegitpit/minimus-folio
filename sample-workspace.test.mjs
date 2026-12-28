@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { chromium, expect, webkit } from "@playwright/test";
+import { openCenterFolder } from "./center-folder.js";
 import { sampleCenter, sampleDocument } from "./ui/sample-center.js";
 import { createSamplePublication } from "./ui/sample-publication.js";
 import { createSampleReview } from "./ui/sample-review.js";
@@ -43,6 +44,27 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     const facts = page.locator("[data-facts]");
     const dialog = page.locator("[data-fact-dialog]");
     const save = () => dialog.locator("[type=submit]").click();
+    const start = page.locator("[data-start]");
+    // WebKit follows the host preference for tabbing to links.
+    if (engine === webkit) await page.locator(".sample-skip").focus();
+    else await page.keyboard.press("Tab");
+    await expect(page.locator(".sample-skip")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("main")).toBeFocused();
+    await start.press("Enter");
+    await expect(page.locator("[data-intro]")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(start).toBeFocused();
+    await start.press("Enter");
+    await page.locator("[data-example]").press("Enter");
+    await expect(page.locator("[data-title]")).toBeFocused();
+    await expect(row("restore")).toHaveAttribute("aria-pressed", "true");
+    await expect(detail.locator("del")).toHaveText("14");
+    await expect(detail.locator("ins")).toHaveText("30");
+    if (width <= 800) {
+      await page.locator("[data-back]").press("Enter");
+      await expect(row("restore")).toBeFocused();
+    }
     await expect(page.locator("[data-coverage]")).toContainText("4 of 5");
     await expect(filter("outdated").locator("strong")).toHaveText("2");
     await expect(filter("current").locator("strong")).toHaveText("1");
@@ -63,6 +85,7 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await facts.getByText("Edit fact").first().click();
     await dialog.locator("textarea").fill("A share link stops working after 6 hours.");
     await save();
+    await expect(page.locator("[data-notice]")).toBeFocused();
     await expect(filter("outdated")).toBeDisabled();
     await expect(filter("current").locator("strong")).toHaveText("3");
     await facts.getByText("Account limits · Current").click();
@@ -109,7 +132,12 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     };
     await page.locator("[data-review]").click();
     await button(detail, "Open in Writer");
-    if (width < 720) await toggle.click();
+    if (width < 720) {
+      await toggle.press("Enter");
+      await expect(panel).toBeFocused();
+      await page.locator("[data-resume]").press("Enter");
+      await expect(body).toBeFocused();
+    }
     await expect(panel.getByText("Review changes")).toHaveCount(0);
     await apply.click();
     await button(panel, "Review changes");
@@ -160,6 +188,13 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
       const archive = await downloaded;
       await archive.saveAs(resolve(dir, "reader.zip"));
       execFileSync("unzip", ["-q", "reader.zip"], { cwd: dir });
+      const folder = resolve(dir, "sample-readers");
+      const files = await Promise.all(["catalog.json", ...sampleCenter().articles.map(({ id }) => "articles/" + id + ".json")]
+        .map(async (path) => ({ path, bytes: await readFile(resolve(folder, path)) })));
+      const reopened = await openCenterFolder({ files });
+      assert.equal(reopened.ok, true);
+      assert.deepEqual(reopened.skipped, []);
+      assert.equal(reopened.articles.length, 5);
       execFileSync(process.execPath, ["scripts/publish-center.mjs", "--center", resolve(dir, "sample-readers"),
         "--out", resolve(dir, "site")]);
       const html = (name) => readFile(resolve(dir, "site", name, "index.html"), "utf8");
@@ -304,6 +339,22 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     assert.ok(await page.evaluate(() => [localStorage, sessionStorage].every(
       (storage) => storage.length === 1 && storage.getItem("existing") === "untouched",
     )));
+    // Use the ordinary Writer in this same browser profile, including its real autosave.
+    await page.goto(origin);
+    const privateText = "Ordinary Writer draft outside the sample.";
+    await body.fill(privateText);
+    const saved = () => page.evaluate(() => JSON.stringify(localStorage));
+    await expect.poll(saved).toContain(privateText);
+    await page.goto(origin + "/?workspace=sample");
+    const before = await saved();
+    await nav("writer");
+    await expect(body).not.toContainText(privateText);
+    await body.fill("Discard this sample edit.");
+    await reset();
+    await expect(page.locator("h1")).toBeFocused();
+    assert.equal(await saved(), before);
+    await page.getByRole("link", { name: "Exit sample and open Folio" }).click();
+    await expect(body).toContainText(privateText);
     assert.deepEqual(errors, []);
     await page.close();
   }

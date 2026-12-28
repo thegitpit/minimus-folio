@@ -634,7 +634,9 @@ node build.mjs --sample-workspace
 node dist-sample/serve.mjs --port 4399
 ```
 
-Open the [five-guide sample](http://127.0.0.1:4399/?workspace=sample). Select **Restore a project** and compare the 30-day draft in Writer with the 14-day copy in **View help center**. Edit **Share a project** to change 6 hours to 4. **Account limits** still needs its own edit.
+Open the [five-guide sample](http://127.0.0.1:4399/?workspace=sample). Choose **Quick start** and open **Restore a project**. The draft already says 30 days. Readers still see 14 days. Choose **Review changes** and **Approve and finish**. Check that the reader copy still says 14 days until you choose **Review publication** and **Publish sample**. Use **Compare previous** to see the change, then **Reset sample** to start over.
+
+**Skip to workspace** bypasses the header. Escape closes dialogs without accepting changes. On smaller screens, **Back to articles** returns to the selected guide in the list. In Writer, **Health** opens the article checks and **Return to draft** restores editing focus.
 
 In **Documentation Health**, filter draft accuracy separately from **Needs approval**. **Review outdated articles** opens the affected guides. Suggested revisions show what a tracked fact calls for. **Reader copy → draft** shows the actual changes in Writer.
 
@@ -659,7 +661,7 @@ node scripts/publish-center.mjs --center sample-readers --out sample-site
 
 The exported sample articles are marked publishable. The ZIP excludes unpublished edits, decision history and approval credentials. Centers using `--require-approval` still require their own approvals. The browser does not open a real center folder, upload files, change GitHub or deploy a site.
 
-The sample uses a limited Writer toolbar. In-memory changes disappear when you reset, reload or leave. A ZIP you download remains on disk. A normal build excludes the workspace, even with the query parameter.
+The sample uses a limited Writer toolbar. **Exit sample and open Folio** returns to the ordinary Writer. Existing browser drafts and center folders stay separate from the sample. In-memory changes disappear when you reset, reload or leave. A ZIP you download remains on disk. A normal build excludes the workspace, even with the query parameter.
 
 ### Checks and packaging
 

@@ -36,6 +36,7 @@
     "index.html",
     "publication-revision.js",
     "publish-center.mjs",
+    "reader-frame.js",
     "robots.txt",
     "routes.mjs",
     "sample-center/articles/folio-check-a-publish.json",

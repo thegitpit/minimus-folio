@@ -13083,3 +13083,53 @@ test("D02 portable package includes the shared theme codec", async () => {
     await rm(portableOut, { recursive: true, force: true });
   });
 });
+
+test("D03 shared reader frame keeps published bytes and an inert preview", async () => {
+  const source = await readFile("scripts/reader-frame.js", "utf8");
+  assert.doesNotMatch(source, /from ["']node:/);
+  const { renderReaderFrame } = await import("./scripts/reader-frame.js");
+  const { build } = await import("esbuild");
+  await build({ entryPoints: ["scripts/reader-frame.js"], bundle: true, platform: "browser", write: false });
+  const preview = renderReaderFrame({
+    title: 'Save "draft"',
+    siteTitle: "Help",
+    main: "<h1>Save draft</h1>",
+    searchSrc: "search-index.js",
+    homeHref: "/",
+    categoryLinks: "",
+    preview: true,
+  });
+  assert.doesNotMatch(preview, /<script/);
+  assert.doesNotMatch(preview, /\bfetch\s*\(/);
+  assert.match(preview, /Save &quot;draft&quot;/);
+  assert.match(preview, /connect-src 'none'/);
+  const expected = await designFixture("t0-sample.json");
+  for (const base of ["/", "/help/"]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      publishDesignCenter(center, out, ["--base", base]);
+      const published = await designFileDigests(out);
+      assert.deepEqual(published.hashes, expected.hashes[base]);
+      const portableOut = `${out}-portable`;
+      await mkdir(portableOut);
+      publishDesignCenter(center, portableOut, ["--base", base], join(root, "publish-center.mjs"));
+      assert.deepEqual(await designFileDigests(portableOut), published);
+      assert.equal(await readFile(join(out, "404.html"), "utf8"), await readFile(join(portableOut, "404.html"), "utf8"));
+      await rm(portableOut, { recursive: true, force: true });
+    });
+  }
+  await withPublishDirs(async (center, out) => {
+    await copyDesignSample(center);
+    await writeFile(join(center, "theme.json"), JSON.stringify({
+      version: 1, background: "#abcdef", text: "#111111", link: "#222222", font: "sans", layout: "sidebar", logo: DESIGN_SAMPLE_HASH,
+    }));
+    publishDesignCenter(center, out, ["--base", "/help/"]);
+    const portableOut = `${out}-portable`;
+    await mkdir(portableOut);
+    publishDesignCenter(center, portableOut, ["--base", "/help/"], join(root, "publish-center.mjs"));
+    assert.equal(await readFile(join(out, "index.html"), "utf8"), await readFile(join(portableOut, "index.html"), "utf8"));
+    assert.equal(await readFile(join(out, "404.html"), "utf8"), await readFile(join(portableOut, "404.html"), "utf8"));
+    assert.equal(await readFile(join(root, "reader-frame.js"), "utf8"), source);
+    await rm(portableOut, { recursive: true, force: true });
+  });
+});

@@ -1,0 +1,75 @@
+{
+  "case": "T0",
+  "publishedIds": [
+    "folio-save-a-draft",
+    "folio-publish-a-help-center",
+    "folio-check-a-publish",
+    "folio-rollback-a-publish",
+    "folio-run-the-local-workflow"
+  ],
+  "skipped": [
+    { "id": "folio-review-a-draft", "path": "/review-a-draft", "reason": "not publishable" },
+    { "id": "folio-share-a-draft", "path": "/share-a-draft", "reason": "not publishable" }
+  ],
+  "theme": { "source": "default", "font": "serif", "layout": "stack", "logo": false },
+  "background": "#f2ead3",
+  "text": "#323631",
+  "link": "#2f6567",
+  "privateTitles": [
+    "Review a draft before sharing",
+    "Share a draft"
+  ],
+  "files": [
+    ".folio-publish-manifest",
+    "404.html",
+    "articles.json",
+    "categories/publishing/index.html",
+    "categories/writing/index.html",
+    "check-a-publish/index.html",
+    "images/5d3436200e616a5045344d191cd8c362e1b0e98934407655954cbe3a9b1de1fa.png",
+    "index.html",
+    "publish-a-help-center/index.html",
+    "robots.txt",
+    "rollback-a-publish/index.html",
+    "run-the-local-workflow/index.html",
+    "save-a-draft/index.html",
+    "search-index.js",
+    "sitemap.xml"
+  ],
+  "hashes": {
+    "/": {
+      ".folio-publish-manifest": "19e42a6dcb780b319a31f88408cc274f67d9aa1c9b46192ddf551da2238abc74",
+      "404.html": "1ffb7921bc40d52b9e28c6d6125a3a1ca065ea371a4f6758ff899cf814a6c1bb",
+      "articles.json": "cab0918ce90298a07d24a5f71506d3762e3a13571d06b0a936fc1d7c1fe73e14",
+      "categories/publishing/index.html": "ad782fead407086c39d11ed039128c8d6f57e38074eb2d81acd76ebcd3f5c93e",
+      "categories/writing/index.html": "2fcb929758d2e7cc6fb04466c5e00f4db30e5e7f1b5946e1a57c3f8df8a84fa6",
+      "check-a-publish/index.html": "234332cd8fe86ca68f490ea4910c867dae4a0309cb97fea34ed3d6cd389bcf1b",
+      "images/5d3436200e616a5045344d191cd8c362e1b0e98934407655954cbe3a9b1de1fa.png": "5d3436200e616a5045344d191cd8c362e1b0e98934407655954cbe3a9b1de1fa",
+      "index.html": "a4153260cf8b3648e9ea4b37c5110e1defe3e23ec7cf7195a195c3d208b0ad46",
+      "publish-a-help-center/index.html": "d384c8a1a26d957766226d1315cdeb4b051c7e410fa421ecd7169fa7ec74ff53",
+      "robots.txt": "432b5dca56a8955ffde1e217b4d7bad39a135a794954d624a39dd58044b02bb9",
+      "rollback-a-publish/index.html": "03b3be14c3ac959f58226e5734c332a6841e59ac6a84d0f12b873b707d79174d",
+      "run-the-local-workflow/index.html": "d582472aee77671129356b4ee9a6e8d8b7bbc52f3e14e62777e4e2682b8c6e09",
+      "save-a-draft/index.html": "1f8355e9b1e8c33c16024ffac66e02089802b634fafc55e05fa4c87b6268f5d5",
+      "search-index.js": "dd453f70ef4afa07a8cba212d610fc5282987eb4e978da7a70ed5066c3a83a3f",
+      "sitemap.xml": "0e4d8fd7dda0eb30c78ad8a3a1409cb95950a9f52a29ec765ccd58001b06af32"
+    },
+    "/help/": {
+      ".folio-publish-manifest": "1c6135bf935bdd80089021d61326c92b8e8686783bed9f1f742d20cb47fa0e6b",
+      "404.html": "d3e26752b30f5c5a34e01075a530d12536b07216a7af5219e28bf189f8f44d8a",
+      "articles.json": "d6b5d57757aad3514f6bd348bb21cb1b648a2d63f370096386215e7b3bfc222a",
+      "categories/publishing/index.html": "d8a2a10fe231c7ea433519e41a093ffb18ff23211c3d0cc4bc92fd43507c95fb",
+      "categories/writing/index.html": "9f246ef100cd70a7a97b3307846eb2c76b18b18642ace89d24b7f4954086c1c4",
+      "check-a-publish/index.html": "5480036bcbdfe129dcaa16b1898a0aa88c3af143286a917ca85bae7c388a2665",
+      "images/5d3436200e616a5045344d191cd8c362e1b0e98934407655954cbe3a9b1de1fa.png": "5d3436200e616a5045344d191cd8c362e1b0e98934407655954cbe3a9b1de1fa",
+      "index.html": "cebbe020823ea0096898f7f9c6486c0ff056e2ad20a464a14fadeed36db8c3c5",
+      "publish-a-help-center/index.html": "ecff2bc006524ead58058f79a1f4f3106490875716ada598bedb46b51101c550",
+      "robots.txt": "158ae1aba0007b650eb5e7d680ab6e89008344d955ce37c25904e5d18f4a5579",
+      "rollback-a-publish/index.html": "905f690bbb1991f2078b3de65412cb7f1d7fba0989031713771229a9cb34a8d0",
+      "run-the-local-workflow/index.html": "87e0479120b2994dfd48d8f7d1006db679497a0d08a81695466d4196c4f0b8ca",
+      "save-a-draft/index.html": "b7431c21e56f378797e62d18b62f2c791fd5d7bca983897f37ed8634df0079e6",
+      "search-index.js": "cfedf831311b07dc3564e956aeb71dc955cbcfd93f1dde88e7fbcd94115a4480",
+      "sitemap.xml": "946b491abe074c438ca6d11fa39500d2efc2ce6484a5a3aaddd3056b4426d515"
+    }
+  }
+}

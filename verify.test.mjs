@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
-import { cp, mkdtemp, mkdir, readFile, readdir, rename, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdtemp, mkdir, readFile, readdir, rename, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7323,6 +7323,11 @@ const withGitHub = async (run) => {
     const url = new URL(request.url, "http://127.0.0.1");
     const reply = (status, value = {}) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
     const path = url.pathname.replace("/repos/acme/help", "");
+    // The Cloud Agent host probes newly opened local ports with an unauthenticated HEAD.
+    if (request.method === "HEAD" && !request.headers.authorization) {
+      response.writeHead(404).end();
+      return;
+    }
     assert.equal(request.headers.authorization, "Bearer test-token");
     if (github.failures) { github.failures -= 1; return reply(502); }
     if (path === "/pages") return reply(github.pages.status, github.pages.site);
@@ -12570,4 +12575,425 @@ test("Documentation Health separates reader evidence, draft accuracy and revisio
   assert.throws(() => workflowEntries({ version: 1, entries: [fact, fact] }), /once/);
   const { build } = await import("esbuild");
   await build({ entryPoints: ["scripts/documentation-health.js"], bundle: true, platform: "browser", write: false });
+});
+
+const DESIGN_SAMPLE_HASH = "5d3436200e616a5045344d191cd8c362e1b0e98934407655954cbe3a9b1de1fa";
+const designFixture = async (name) => JSON.parse(await readFile(join("test-fixtures", "design", name), "utf8"));
+
+const copyDesignSample = async (center) => {
+  await cp(resolve("demo/sample-center"), center, { recursive: true });
+};
+
+const publishDesignCenter = (center, out, extra = [], publisher = resolve("scripts/publish-center.mjs")) => {
+  const result = spawnSync(process.execPath, [publisher, "--center", center, "--out", out, ...extra], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  return JSON.parse(result.stdout);
+};
+
+const readDesignPage = async (out, path) => {
+  const relative = path === "/" ? "index.html" : `${path.replace(/^\//u, "")}/index.html`;
+  try {
+    return await readFile(join(out, relative), "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") throw new Error(`missing published page for ${path}`);
+    throw error;
+  }
+};
+
+const designFileDigests = async (out) => {
+  const files = await publicFiles(out);
+  const hashes = {};
+  for (const file of files) hashes[file] = createHash("sha256").update(await readFile(join(out, file))).digest("hex");
+  return { files, hashes };
+};
+
+const assertDesignCheckLeavesOutputEmpty = (center, out, extra = []) => {
+  const checked = spawnPublishCenter(center, out, ["--check", ...extra]);
+  assert.equal(checked.status, 0, checked.stderr);
+  return readdir(out).then((names) => assert.deepEqual(names, []));
+};
+
+test("D01 T0 pins the untouched sample center theme contract", async () => {
+  const expected = await designFixture("t0-sample.json");
+  for (const base of ["/", "/help/"]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      await assertDesignCheckLeavesOutputEmpty(center, out, ["--base", base]);
+      const report = publishDesignCenter(center, out, ["--base", base]);
+      assert.deepEqual(report.published.map(({ id }) => id), expected.publishedIds);
+      assert.deepEqual(report.skipped, expected.skipped);
+      assert.deepEqual(report.theme, expected.theme);
+      const published = await designFileDigests(out);
+      assert.deepEqual(published.files, expected.files);
+      assert.deepEqual(published.hashes, expected.hashes[base]);
+      const publicCopy = await publicText(out);
+      for (const title of expected.privateTitles) assert.equal(publicCopy.includes(title), false);
+      const home = await readDesignPage(out, "/");
+      assert.match(home, new RegExp(`--folio-background: ${expected.background}`));
+      assert.match(home, /Georgia/);
+      assert.match(home, /class="layout-stack"/);
+      assert.doesNotMatch(home, /class="site-logo"/);
+      assert.match(home, /data-center-search/);
+      if (base === "/help/") assert.match(home, /href="\/help\/save-a-draft"/);
+      const category = await readDesignPage(out, "/categories/writing");
+      assert.match(category, /class="layout-stack"/);
+      const article = await readDesignPage(out, "/save-a-draft");
+      assert.match(article, /Save a draft in Minimus Folio/);
+      const notFound = await readFile(join(out, "404.html"), "utf8");
+      assert.match(notFound, /--folio-background: #f2ead3/);
+      const repeat = publishDesignCenter(center, out, ["--base", base]);
+      assert.deepEqual(repeat.changes.articles, { added: [], updated: [], removed: [] });
+      assert.deepEqual(repeat.changes.files, { added: [], updated: [], removed: [] });
+    });
+  }
+});
+
+test("D01 T1 pins versionless and v1 theme output at both bases", async () => {
+  const themeBody = {
+    background: "#abcdef",
+    text: "#111111",
+    link: "#222222",
+    font: "sans",
+    logo: DESIGN_SAMPLE_HASH,
+  };
+  for (const base of ["/", "/help/"]) {
+    for (const layout of ["stack", "sidebar", "preview"]) {
+      for (const version of [undefined, 1]) {
+        await withPublishDirs(async (center, out) => {
+          await copyDesignSample(center);
+          const theme = { ...themeBody, layout, ...(version ? { version } : {}) };
+          await writeFile(join(center, "theme.json"), `${JSON.stringify(theme, null, 2)}\n`);
+          await assertDesignCheckLeavesOutputEmpty(center, out, ["--base", base]);
+          const report = publishDesignCenter(center, out, ["--base", base]);
+          assert.equal(report.theme.source, "theme.json");
+          assert.equal(report.theme.font, "sans");
+          assert.equal(report.theme.layout, layout);
+          assert.equal(report.theme.logo, true);
+          for (const path of ["/", "/categories/writing", "/save-a-draft"]) {
+            const html = await readDesignPage(out, path);
+            assert.match(html, /--folio-background: #abcdef/);
+            assert.match(html, /--folio-text: #111111/);
+            assert.match(html, /--folio-link: #222222/);
+            assert.match(html, /system-ui, sans-serif/);
+            assert.match(html, new RegExp(`class="layout-${layout}"`));
+            assert.match(html, /class="site-logo"/);
+            assert.match(html, /rel="canonical"/);
+            assert.match(html, /data-center-search/);
+          }
+          const notFound = await readFile(join(out, "404.html"), "utf8");
+          assert.match(notFound, /--folio-background: #abcdef/);
+          assert.match(notFound, new RegExp(`class="layout-${layout}"`));
+          assert.match(notFound, /data-center-search/);
+          const again = publishDesignCenter(center, out, ["--base", base]);
+          assert.deepEqual(again.changes.files, { added: [], updated: [], removed: [] });
+        });
+      }
+    }
+  }
+});
+
+test("D01 T2 pins logo case and missing-image behavior", async () => {
+  const disagreements = await designFixture("adapter-disagreements.json");
+  for (const base of ["/", "/help/"]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      const filesystem = createNodeCenterFilesystem(center);
+      const sampleBytes = await readFile(join(center, "images", DESIGN_SAMPLE_HASH));
+      await writeFile(join(center, "theme.json"), JSON.stringify({ logo: DESIGN_SAMPLE_HASH.toUpperCase() }));
+      const browser = await readCenterTheme(filesystem);
+      assert.equal(browser.values.logo, DESIGN_SAMPLE_HASH.toUpperCase());
+      assert.equal(disagreements.uppercaseLogo.browserKeepsUppercase, true);
+      const upper = publishDesignCenter(center, out, ["--base", base]);
+      assert.equal(upper.theme.logo, false);
+      assert.equal(disagreements.uppercaseLogo.cliAcceptsUppercase, false);
+      assert.doesNotMatch(await readFile(join(out, "index.html"), "utf8"), /class="site-logo"/);
+
+      await writeFile(join(center, "theme.json"), JSON.stringify({ logo: DESIGN_SAMPLE_HASH }));
+      const lower = publishDesignCenter(center, out, ["--base", base]);
+      assert.equal(lower.theme.logo, true);
+      assert.match(await readFile(join(out, "index.html"), "utf8"), /class="site-logo"/);
+
+      await rename(join(center, "images", DESIGN_SAMPLE_HASH), join(center, "images", DESIGN_SAMPLE_HASH.toUpperCase()));
+      const upperFile = publishDesignCenter(center, out, ["--base", base]);
+      assert.equal(upperFile.theme.logo, false);
+      assert.equal(disagreements.uppercaseLogo.uppercaseFilenameIsMissing, true);
+      await rename(join(center, "images", DESIGN_SAMPLE_HASH.toUpperCase()), join(center, "images", DESIGN_SAMPLE_HASH));
+
+      await writeFile(join(center, "theme.json"), JSON.stringify({ logo: "a".repeat(64) }));
+      const missing = publishDesignCenter(center, out, ["--base", base]);
+      assert.equal(missing.theme.logo, false);
+      assert.doesNotMatch(await readFile(join(out, "index.html"), "utf8"), /class="site-logo"/);
+
+      await writeFile(join(center, "theme.json"), JSON.stringify({ logo: DESIGN_SAMPLE_HASH }));
+      await writeFile(join(center, "images", DESIGN_SAMPLE_HASH), Buffer.concat([sampleBytes, Buffer.from("x")]));
+      const changed = publishDesignCenter(center, out, ["--base", base]);
+      assert.equal(changed.theme.logo, false);
+      assert.equal(changed.omittedImages.some((image) => image.reason === disagreements.changedLogoBytes.reason), true);
+      await writeFile(join(center, "images", DESIGN_SAMPLE_HASH), sampleBytes);
+
+      await writeFile(join(center, "images", DESIGN_SAMPLE_HASH), Buffer.from("not-an-image"));
+      const unknown = publishDesignCenter(center, out, ["--base", base]);
+      assert.equal(unknown.theme.logo, false);
+      await writeFile(join(center, "images", DESIGN_SAMPLE_HASH), sampleBytes);
+
+      await writeFile(join(center, "logo.png"), sampleBytes);
+      await writeFile(join(center, "theme.json"), JSON.stringify({ logo: disagreements.filenameFallback.logoName }));
+      const fallbackBrowser = await readCenterTheme(filesystem);
+      assert.equal(fallbackBrowser.values.logo, disagreements.filenameFallback.logoName);
+      const fallback = publishDesignCenter(center, out, ["--base", base]);
+      assert.equal(fallback.theme.logo, disagreements.filenameFallback.cliAcceptsFilename);
+      assert.doesNotMatch(await readFile(join(out, "index.html"), "utf8"), /logo\.png/);
+
+      await writeFile(join(center, "theme.json"), JSON.stringify({ logo: DESIGN_SAMPLE_HASH }));
+      if (process.getuid?.() !== 0) {
+        const imagePath = join(center, "images", DESIGN_SAMPLE_HASH);
+        await chmod(imagePath, 0);
+        try {
+          const blocked = spawnPublishCenter(center, out, ["--base", base]);
+          assert.notEqual(blocked.status, 0);
+          assert.match(blocked.stderr, /EACCES|permission denied/i);
+        } finally {
+          await chmod(imagePath, 0o644);
+        }
+      }
+
+      const saved = await saveCenterTheme({
+        filesystem,
+        background: "#abcdef",
+        text: "#111111",
+        link: "#222222",
+        font: "sans",
+        layout: "stack",
+        logo: DESIGN_SAMPLE_HASH.toUpperCase(),
+      });
+      assert.equal(saved.theme.logo, DESIGN_SAMPLE_HASH);
+      assert.equal(disagreements.uppercaseLogo.saveLowercasesWhenPresent, true);
+    });
+  }
+});
+
+test("D01 T3 pins raw browser values against cleaned CLI output", async () => {
+  const disagreements = await designFixture("adapter-disagreements.json");
+  for (const base of ["/", "/help/"]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      const raw = { background: "red", font: "bogus", layout: "canvas", css: "body{color:red}" };
+      await writeFile(join(center, "theme.json"), JSON.stringify(raw));
+      const browser = await readCenterTheme(createNodeCenterFilesystem(center));
+      assert.equal(browser.values.background, disagreements.invalidBackground.browserRaw);
+      assert.equal(browser.values.font, "serif");
+      assert.equal(browser.values.layout, "stack");
+      assert.equal(disagreements.invalidBackground.firstDivergentField, "background");
+      assert.match(browser.notes.join(" "), /Background is not a six-digit hex color/);
+      assert.match(browser.notes.join(" "), /Font stayed serif/);
+      assert.match(browser.notes.join(" "), /Layout stayed stack/);
+      assert.match(browser.notes.join(" "), /Other theme settings are left out/);
+      assert.equal(disagreements.extraCssKey.browserNotesExtraKeys, true);
+      await assertDesignCheckLeavesOutputEmpty(center, out, ["--base", base]);
+      const report = publishDesignCenter(center, out, ["--base", base]);
+      assert.equal(report.theme.source, "theme.json");
+      assert.equal(report.theme.font, "serif");
+      assert.equal(report.theme.layout, "stack");
+      const home = await readFile(join(out, "index.html"), "utf8");
+      assert.match(home, new RegExp(`--folio-background: ${disagreements.invalidBackground.cliEffective}`));
+      assert.doesNotMatch(home, /body\{color:red\}/);
+      assert.equal(disagreements.extraCssKey.cliIgnoresSilently, true);
+      const saved = await saveCenterTheme({
+        filesystem: createNodeCenterFilesystem(center),
+        ...browser.values,
+      });
+      assert.equal(saved.theme.background, "#f2ead3");
+      assert.equal(saved.theme.font, "serif");
+      assert.equal(saved.theme.layout, "stack");
+      assert.equal(Object.hasOwn(saved.theme, "css"), false);
+    });
+  }
+});
+
+test("D01 T4 pins unreadable and future theme files without rewriting them on read", async () => {
+  const cases = [
+    ["missing", null],
+    ["empty", ""],
+    ["array", "[]"],
+    ["null", "null"],
+    ["malformed", "{"],
+    ["version-9", JSON.stringify({ version: 9, background: "#abcdef", text: "#111111", link: "#222222", font: "sans", layout: "sidebar", logo: "" })],
+    ["string-version", JSON.stringify({ version: "1", background: "#abcdef", text: "#111111", link: "#222222", font: "sans", layout: "stack", logo: "" })],
+    ["nested-v2", JSON.stringify({ version: 2, appearance: { background: "#abcdef" } })],
+  ];
+  for (const base of ["/", "/help/"]) {
+    for (const [name, contents] of cases) {
+      await withPublishDirs(async (center, out) => {
+        await copyDesignSample(center);
+        if (contents !== null) await writeFile(join(center, "theme.json"), contents);
+        const before = contents;
+        const browser = await readCenterTheme(createNodeCenterFilesystem(center));
+        const report = publishDesignCenter(center, out, ["--base", base]);
+        if (contents !== null) assert.equal(await readFile(join(center, "theme.json"), "utf8"), before);
+        if (name === "version-9" || name === "string-version") {
+          assert.equal(browser.values.background, "#abcdef");
+          assert.equal(report.theme.font, "sans");
+          assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #abcdef/);
+        } else if (name === "nested-v2") {
+          assert.equal(browser.values.background, "#f2ead3");
+          assert.equal(report.theme.source, "theme.json");
+          assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #f2ead3/);
+        } else {
+          assert.equal(report.theme.source, "default");
+          assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #f2ead3/);
+        }
+      });
+    }
+    const oversized = `${JSON.stringify({ background: "#abcdef", padding: "x".repeat(70_000) })}\n`;
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      await writeFile(join(center, "theme.json"), oversized);
+      const report = publishDesignCenter(center, out, ["--base", base]);
+      assert.equal(report.theme.source, "theme.json");
+      assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #abcdef/);
+      assert.equal(await readFile(join(center, "theme.json"), "utf8"), oversized);
+    });
+  }
+});
+
+test("D01 T5 records the unpublished related-title canary without fixing it", async () => {
+  const expected = await designFixture("t5-related-canary.json");
+  for (const base of ["/", "/help/"]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      const savePath = join(center, "articles", "folio-save-a-draft.json");
+      const reviewPath = join(center, "articles", "folio-review-a-draft.json");
+      const save = JSON.parse(await readFile(savePath, "utf8"));
+      const review = JSON.parse(await readFile(reviewPath, "utf8"));
+      save.related = [expected.unpublishedId];
+      review.article.title = expected.canary;
+      await writeFile(savePath, `${JSON.stringify(save, null, 2)}\n`);
+      await writeFile(reviewPath, `${JSON.stringify(review, null, 2)}\n`);
+      const report = publishDesignCenter(center, out, ["--base", base]);
+      assert.deepEqual(report.linkWarnings, [{
+        source: { id: "folio-save-a-draft", path: "/save-a-draft", title: "Save a draft in Minimus Folio" },
+        linkText: expected.canary,
+        destination: "/review-a-draft",
+        reason: expected.warningReason,
+      }]);
+      const guide = await readDesignPage(out, "/save-a-draft");
+      const articles = await readFile(join(out, "articles.json"), "utf8");
+      const search = await readFile(join(out, "search-index.js"), "utf8");
+      const sitemap = await readFile(join(out, "sitemap.xml"), "utf8");
+      assert.equal(guide.includes(expected.canary), expected.presentInPublishedGuide);
+      assert.equal(articles.includes(expected.canary), expected.presentInArticlesJson);
+      assert.equal(search.includes(expected.canary), expected.presentInSearch);
+      assert.equal(sitemap.includes(expected.canary), expected.presentInSitemap);
+      await assert.rejects(readDesignPage(out, "/review-a-draft"), /missing published page/);
+    });
+  }
+});
+
+test("D01 approval bytes stay unchanged across a theme-only republish and rollback restores the prior site", async () => {
+  await withPublishDirs(async (center, out) => {
+    await copyDesignSample(center);
+    await approveCenterArticle({ center, id: "folio-save-a-draft" });
+    const approvedDir = join(center, ".folio-approved");
+    const approvedBefore = Object.fromEntries(await Promise.all((await readdir(approvedDir)).sort().map(async (name) => (
+      [name, await readFile(join(approvedDir, name))]
+    ))));
+    const catalogBefore = await readFile(join(center, "catalog.json"));
+    publishDesignCenter(center, out, ["--base", "/help/"]);
+    const firstHome = await readFile(join(out, "index.html"), "utf8");
+    await writeFile(join(center, "theme.json"), JSON.stringify({
+      version: 1, background: "#abcdef", text: "#111111", link: "#222222", font: "sans", layout: "sidebar", logo: "",
+    }));
+    const themed = publishDesignCenter(center, out, ["--base", "/help/"]);
+    assert.equal(themed.theme.layout, "sidebar");
+    const approvedAfter = Object.fromEntries(await Promise.all((await readdir(approvedDir)).sort().map(async (name) => (
+      [name, await readFile(join(approvedDir, name))]
+    ))));
+    assert.deepEqual(Object.keys(approvedAfter), Object.keys(approvedBefore));
+    for (const name of Object.keys(approvedBefore)) assert.deepEqual(approvedAfter[name], approvedBefore[name]);
+    assert.deepEqual(await readFile(join(center, "catalog.json")), catalogBefore);
+    const rollback = spawnRollback(out);
+    assert.equal(rollback.status, 0, rollback.stderr);
+    assert.equal(await readFile(join(out, "index.html"), "utf8"), firstHome);
+  });
+});
+
+test("D01 portable publisher matches the source theme contract", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "folio-d01-extracted-"));
+  try {
+    const artifactDirectory = join(temporary, "artifacts");
+    const { archiveName, packageDirectoryName } = await packageDemo({
+      buildDirectory: root, artifactDirectory, runBuild: false,
+    });
+    const extracted = join(temporary, "fresh-extraction");
+    await mkdir(extracted);
+    execFileSync("tar", ["-xzf", join(artifactDirectory, archiveName), "-C", extracted]);
+    const portablePublisher = join(extracted, packageDirectoryName, "publish-center.mjs");
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      await writeFile(join(center, "theme.json"), JSON.stringify({
+        version: 1, background: "#abcdef", text: "#111111", link: "#222222", font: "sans", layout: "preview", logo: DESIGN_SAMPLE_HASH,
+      }));
+      for (const base of ["/", "/help/"]) {
+        const source = publishDesignCenter(center, out, ["--base", base]);
+        const portableOut = `${out}-portable`;
+        await mkdir(portableOut);
+        const portable = publishDesignCenter(center, portableOut, ["--base", base], portablePublisher);
+        assert.deepEqual(portable.theme, source.theme);
+        const sourceFiles = await designFileDigests(out);
+        const portableFiles = await designFileDigests(portableOut);
+        assert.deepEqual(portableFiles, sourceFiles);
+        await rm(portableOut, { recursive: true, force: true });
+      }
+    });
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("D01 duplicate catalog paths stay skipped and a missing dark field keeps the v1 page", async () => {
+  await withPublishDirs(async (center, out) => {
+    await copyDesignSample(center);
+    const catalog = JSON.parse(await readFile(join(center, "catalog.json"), "utf8"));
+    catalog.articles[1].path = catalog.articles[0].path;
+    await writeFile(join(center, "catalog.json"), `${JSON.stringify(catalog, null, 2)}\n`);
+    await writeFile(join(center, "theme.json"), JSON.stringify({
+      background: "#abcdef", text: "#111111", link: "#222222", font: "sans", layout: "stack", logo: "",
+    }));
+    const report = publishDesignCenter(center, out);
+    assert.equal(report.skipped.filter((row) => row.reason === "duplicate catalog path").length, 2);
+    assert.equal(report.published.some((row) => row.id === "folio-save-a-draft"), false);
+    assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #abcdef/);
+    assert.equal(Object.hasOwn(JSON.parse(await readFile(join(center, "theme.json"), "utf8")), "dark"), false);
+  });
+});
+
+test("D01 read-only theme download keeps the compiled bytes and a mismatched fixture fails", async () => {
+  const expected = await designFixture("t0-sample.json");
+  const mismatch = await designFixture("mismatch.json");
+  await withPublishDirs(async (center, out) => {
+    await copyDesignSample(center);
+    const report = publishDesignCenter(center, out);
+    assert.equal(report.published.length, expected.publishedIds.length);
+    assert.throws(() => assert.equal(report.published.length, mismatch.publishedCount));
+  });
+  const downloaded = await saveCenterTheme({
+    filesystem: { kind: "picked-files", readFile: async () => null, writeFile: async () => { throw new Error("read only"); }, list: async () => [] },
+    background: "#abcdef",
+    text: "#111111",
+    link: "#222222",
+    font: "sans",
+    layout: "stack",
+    logo: "",
+  });
+  assert.equal(downloaded.ok, false);
+  assert.equal(downloaded.wrote, false);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(downloaded.bytes)), {
+    version: 1,
+    background: "#abcdef",
+    text: "#111111",
+    link: "#222222",
+    font: "sans",
+    layout: "stack",
+    logo: "",
+  });
 });

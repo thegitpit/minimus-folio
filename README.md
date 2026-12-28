@@ -502,7 +502,7 @@ Save `app-workflow.json` as the list of what the app does. Folio reads that file
 node scripts/folio-local.mjs check-workflow folio-local.json app-workflow.json
 ```
 
-The check is read-only. It reads the saved articles, including drafts, so it can pass before readers see a change. Use [`status`](#check-what-readers-see) for the public site. An article is current when its title or body contains the statement. Spacing can differ. When that sentence changes, the report names each listed article that does not contain the new sentence, and any listed id the catalog does not have. The JSON report uses `status: "complete"` when every listed article states the current fact. A stale article sets `status` to `stale` and the command exits with status 1.
+The check is read-only. It reads the saved articles, including drafts, so it can pass before readers see a change. Use [`status`](#check-what-readers-see) for the public site. The complete statement must appear in the title or within a single passage. Spacing and inline formatting can differ. A title and a paragraph, or two separate paragraphs, cannot supply halves of one statement. When that sentence changes, the report names each listed article that does not contain the new sentence, and any listed id the catalog does not have. The JSON report uses `status: "complete"` when every listed article states the current fact. A stale article sets `status` to `stale` and the command exits with status 1.
 
 An article is also stale while an earlier version of the sentence remains, even when it states the current one. The report quotes that sentence. `earlier` is a sentence Folio knows it should replace. `similar` is a sentence that repeats at least 80% of the words in the same order, so it may be out of date. When both sentences are true, list the other one as its own entry. A sentence that was fully reworded is not found this way, so name it in `replaces`.
 
@@ -510,7 +510,9 @@ An article is also stale while an earlier version of the sentence remains, even 
 node scripts/folio-local.mjs draft-workflow folio-local.json app-workflow.json --version 1.6.0
 ```
 
-`draft-workflow` writes an unapproved release draft for each stale sentence. The new sentence takes the place of the earlier one, and bold text and links around the changed words stay. The first time a sentence changes, add the earlier one to the entry:
+`draft-workflow` writes an unapproved release draft for each stale sentence. The new sentence takes the place of the earlier one, and bold text and links around the changed words stay. If the statement appears only across separate passages, Folio stops before writing the batch. In Writer, put the complete sentence in a single passage, then run the check again.
+
+The first time a sentence changes, add the earlier one to the entry:
 
 ```json
 {
@@ -652,7 +654,7 @@ Start **Review outdated guides**, open **Share a project** in Writer and apply t
 
 In **Invite a teammate**, choose **Check equivalent wording**, select the passage about one week and confirm its meaning. Only complete body sentences with a matching subject and a recognized equivalent duration appear as choices. If a passage conflicts with a tracked limit, review it in Writer. For wording the sample cannot compare, use the exact tracked sentence.
 
-**Matches tracked facts** covers linked statements only. The sample checks for exact sentences and confirmed duration wording. It flags some related numbers and negations for review. These English wording checks can miss contradictions or flag unrelated limits. Check the whole guide before approving. The local publisher’s checks are unchanged.
+**Matches tracked facts** covers linked statements only. The sample checks for exact sentences and confirmed duration wording. For a lifetime such as invitation expiry, it flags competing durations, deadlines and wording such as “They remain valid forever.” A separate fact about resending an invitation can coexist with its expiry. These English wording checks can miss contradictions or flag unrelated limits. Check the whole guide before approving. The English conflict rules and wording confirmations apply only to this sample.
 
 **History** records decisions and times. You can withdraw approval. A draft edit (including undo) or a change to its linked fact requirements clears its approval and wording confirmations.
 

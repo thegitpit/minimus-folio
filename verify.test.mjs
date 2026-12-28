@@ -10958,6 +10958,129 @@ test("Two facts on one article do not overwrite or question each other", async (
   }
 });
 
+test("Workflow evidence stays within a title or a single passage across inline formatting", async () => {
+  const statement = "Invitations expire after 7 days.";
+  const marked = { type: "paragraph", content: [
+    { type: "text", text: "Invitations expire after " },
+    { type: "text", text: "7 days", marks: [{ type: "bold" }] },
+    { type: "text", text: "." },
+  ] };
+  const center = await factCenter({
+    joined: [paragraph("7 days. Other text.")],
+    split: [paragraph("Invitations expire after"), paragraph("7 days.")],
+    marked: [marked], title: [paragraph("Other text.")],
+  });
+  try {
+    for (const [id, title] of [["joined", "Invitations expire after"], ["title", statement]]) {
+      const article = JSON.parse(await center.raw(id));
+      article.article.title = title;
+      await writeFile(center.path(id), JSON.stringify(article));
+    }
+    await center.write([{ id: "expiry", kind: "limit", statement, articles: ["joined", "split", "marked", "title"] }]);
+    const result = center.check();
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(result.report.stale.map((row) => row.articleId).sort(), ["joined", "split"]);
+
+    // Never append a new limit alongside an ambiguous earlier one.
+    const before = await center.raw("split");
+    await center.write([{ id: "expiry", kind: "limit", statement: "Invitations expire after 5 days.",
+      replaces: [statement], articles: ["split"] }]);
+    const draft = center.draft("1.1.0");
+    assert.equal(draft.status, 1);
+    assert.match(draft.stderr, /Edit that sentence in Writer/);
+    assert.equal(await center.raw("split"), before);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("Drafting a split current fact refuses the whole batch without duplicating the sentence", async (t) => {
+  const statement = "Invitations expire after 7 days.";
+  const start = "Invitations expire after";
+  const end = "7 days. Keep this.";
+  const old = "Invitations expire after 5 days.";
+  for (const [name, title, blocks] of [
+    ["title and body", start, [paragraph(end)]],
+    ["two paragraphs", "Invitations", [paragraph(start), paragraph(end)]],
+    ["heading and paragraph", "Invitations", [{ ...paragraph(start), type: "heading", attrs: { level: 2 } }, paragraph(end)]],
+    ["split current and intact earlier", start, [paragraph(end), paragraph(old)]],
+  ]) {
+    await t.test(name, async () => {
+      const center = await factCenter({ first: [paragraph("Invite a teammate.")], split: blocks });
+      try {
+        const article = JSON.parse(await center.raw("split"));
+        article.article.title = title;
+        await writeFile(center.path("split"), JSON.stringify(article));
+        await center.write([{ id: "expiry", kind: "limit", statement, articles: ["first", "split"], replaces: [old] }]);
+        const snapshot = () => Promise.all([
+          center.raw("first"), center.raw("split"), readFile(join(center.center, "catalog.json"), "utf8"),
+          readdir(join(center.temporary, "inbox")),
+        ]);
+        const before = await snapshot();
+        const check = center.check();
+        assert.equal(check.status, 1);
+        assert.match(check.report.stale.find((item) => item.articleId === "split").reason, /separate passages/);
+        const draft = center.draft("1.3.0");
+        assert.equal(draft.status, 1, draft.stdout);
+        assert.match(draft.stderr, /split.*Edit that sentence in Writer/);
+        assert.deepEqual(await snapshot(), before);
+      } finally {
+        await rm(center.temporary, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+test("Direct release generation keeps its private receipt but refuses a split fact", async () => {
+  const center = await factCenter({
+    first: [paragraph("Invite someone.")],
+    split: [paragraph("Invitations expire after"), paragraph("7 days.")],
+  });
+  try {
+    const change = "Invitations expire after 7 days.";
+    const before = await Promise.all(["first", "split"].map(center.raw));
+    const result = await center.release({
+      version: "1.3.0", summary: "Invitation limits.", changes: [change],
+      facts: [{ id: "expiry", change, articles: ["first", "split"] }],
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /separate passages in split/);
+    assert.deepEqual(await Promise.all(["first", "split"].map(center.raw)), before);
+    assert.match(await readFile(join(center.temporary, "inbox", "release-notes-1.3.0.md"), "utf8"), /facts-only/);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
+test("A split fact preserves an existing inbox note and drafting resumes after a Writer edit", async () => {
+  const statement = "Invitations expire after 7 days.";
+  const center = await factCenter({ invite: [paragraph("Invitations expire after"), paragraph("7 days. Keep this.")] });
+  try {
+    const version = "1.3.0";
+    const note = await center.release({ version, summary: "First draft.", changes: ["Keep this release note."] });
+    assert.equal(note.status, 0, note.stderr);
+    const path = join(center.temporary, "inbox", note.report.file);
+    const before = await readFile(path);
+    await center.write([{ id: "expiry", kind: "limit", statement, articles: ["invite"] }]);
+    const refused = center.draft(version);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /invite.*separate passages/);
+    assert.deepEqual(await readFile(path), before);
+
+    const article = JSON.parse(await center.raw("invite"));
+    article.document.value.content = [paragraph(statement + " Keep this.")];
+    await writeFile(center.path("invite"), JSON.stringify(article));
+    const edited = await center.raw("invite");
+    const retry = center.draft(version);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.deepEqual(retry.report.drafted, []);
+    assert.equal(await center.raw("invite"), edited);
+    assert.deepEqual(await readFile(path), before);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
 test("An app workflow check separates an outdated sentence from another true fact", async () => {
   const free = "The Free plan keeps at most 3 open projects.";
   const pro = "The Pro plan keeps at most 10 open projects.";

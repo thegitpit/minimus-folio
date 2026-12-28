@@ -24,34 +24,60 @@ const normalize = (text) => text.toLowerCase().replace(numeral, (word) => String
 // Only accept a complete, affirmative lifetime statement with the same
 // subject and duration. Extra qualifiers, other verbs and ranges stay manual.
 const lifetime = (text) => {
-  const match = normalize(text).match(/^(?:an? |the )?([\p{L} ]+?) (?:lasts?|expires? after|stops? working after) (\d{1,6}) (minute|hour|day|week)s?\.$/u);
+  const match = text.match(/^(?:an? |the )?([\p{L} ]+?) (?:lasts?|expires? after|stops? working after) (\d{1,6}) (minute|hour|day|week)s?\.$/u);
   if (!match) return;
   const [, subject, amount, unit] = match;
   const minutes = Number(amount) * { minute: 1, hour: 60, day: 1440, week: 10080 }[unit];
   return subject.replace(/s$/u, "") + "/" + minutes;
 };
 
-const warning = /\d|\b(no|not|never|cannot|without|unlimited|permanent|indefinitely|forever|fortnight|minutes?|hours?|days?|weeks?|months?|years?)\b|n['’]t\b/u;
-const topics = (text) => normalize(text).match(/\p{L}+/gu)?.map((word) => word.replace(/s$/u, ""))
+const duration = /\b(?:minutes?|hours?|days?|weeks?|fortnight|months?|years?)\b/u;
+const openEnded = /\b(?:permanent(?:ly)?|indefinitely|forever|unlimited)\b/u;
+const warning = /\d|\b(?:no|not|never|cannot|without)\b|n['’]t\b/u;
+const validity = /\b(?:expires?|expiry|expiration|valid(?:ity)?|lasts?|working|ends?)\b/u;
+const deadline = /\b(?:until|today|tomorrow|midnight|noon|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/u;
+const pronoun = /^(?:it|they)\b/u;
+const topics = (text) => text.match(/\p{L}+/gu)?.map((word) => word.replace(/s$/u, ""))
   .filter((word) => !/^(a|an|the|for|in|at|to|of|are|i|can|be|after|day|hour|minute|week|last|expire|stop|working)$/u.test(word)) ?? [];
 
-// A related limit or negation is a reason to ask for an edit, never a
-// suggestion to rewrite the passage automatically.
-export const checkEvidence = ({ sentences, body }, statement) => {
-  const target = lifetime(statement);
-  const subject = new Set(topics(statement));
+// A number in a sentence about email length says nothing about when an
+// invitation expires. Look for a competing duration or validity claim.
+const lifetimeClaim = (text) => duration.test(text) || openEnded.test(text)
+  || (validity.test(text) && (warning.test(text) || deadline.test(text)));
+
+// A separate linked lifetime may explain a number in a different fact.
+// Never exempt competing lifetimes just because both are tracked.
+export const checkEvidence = ({ sentences, body }, statement, linkedLifetimes) => {
+  const fact = normalize(statement);
+  const target = lifetime(fact);
+  const subject = new Set(topics(fact));
   const candidates = new Set();
+  // A new explicit lifetime resets which subject "it" or "they" can refer to.
+  // With no clear antecedent, keep a possible conflicting expiry for review.
+  let otherLifetime = false;
   for (const sentence of sentences) {
+    const text = normalize(sentence);
+    const claim = lifetime(text);
+    const related = topics(text).some((word) => subject.has(word));
+    const refersBack = target && pronoun.test(text) && !otherLifetime;
+    if (related) otherLifetime = false;
+    else if (!pronoun.test(text) && claim) otherLifetime = true;
     if (sentence === statement) continue;
-    if (target && lifetime(sentence) === target) {
+    if (target && claim === target) {
       if (body.has(sentence)) candidates.add(sentence);
       continue;
     }
-    const text = normalize(sentence);
-    const refersBack = target && /^(it|they)\b/u.test(text) && /\b(expire|expires|last|lasts|working)\b/u.test(text);
-    if (warning.test(text) && (refersBack || topics(text).some((word) => subject.has(word)))) {
-      return { conflict: sentence, candidates: [] };
+    if (!related && !refersBack) continue;
+    if (target) {
+      if (!lifetimeClaim(text)) continue;
+    } else {
+      if (claim && linkedLifetimes.has(claim) && !lifetimeClaim(fact)) continue;
+      if (!warning.test(text) && !lifetimeClaim(text)) continue;
     }
+    return { conflict: sentence, candidates: [] };
   }
   return { candidates: [...candidates] };
 };
+
+export const linkedLifetimesFor = (entries) =>
+  new Set(entries.map((entry) => lifetime(normalize(entry.statement))).filter(Boolean));

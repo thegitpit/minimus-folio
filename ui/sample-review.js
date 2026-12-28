@@ -1,4 +1,4 @@
-import { checkEvidence, evidenceFor } from "./sample-evidence.js";
+import { checkEvidence, evidenceFor, linkedLifetimesFor } from "./sample-evidence.js";
 import { documentationHealth } from "../scripts/documentation-health.js";
 import { sampleDocument } from "./sample-center.js";
 
@@ -50,11 +50,12 @@ export const createSampleReview = (entries) => {
       approvedRevision: item.approved,
     });
     const readers = evidenceFor(reader);
+    const linkedLifetimes = linkedLifetimesFor(entries.filter((entry) => entry.articles.includes(guide.id)));
     for (const [copy, source] of [[state.draft, draft], [state.readers, readers]]) {
       for (const finding of copy.findings) {
         if (finding.earlier) continue;
         const entry = entries.find((row) => row.id === finding.factId);
-        const { candidates, conflict } = checkEvidence(source, entry.statement);
+        const { candidates, conflict } = checkEvidence(source, entry.statement, linkedLifetimes);
         if (conflict || !source.body.has(entry.statement)) finding.status = "stale";
         if (conflict) finding.conflict = conflict;
         if (finding.status === "current") continue;

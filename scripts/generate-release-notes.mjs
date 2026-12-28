@@ -6,7 +6,7 @@ import { profileFields, supportDocument } from "../article-profile.js";
 import { compileCenterReview } from "../center-folder.js";
 import { compileArticleMarkdown, IMPORTED_DRAFT_MAX_BYTES } from "../draft-portability.js";
 import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
-import { earlierSentences, readReplaces, recordSentences, replaceSentence, statesSentence } from "./article-facts.mjs";
+import { earlierSentences, mayContainSentence, readReplaces, recordSentences, replaceSentence, statesSentence } from "./article-facts.mjs";
 import { replaceCenterInput } from "./publish-center.mjs";
 import { receiptEntries, receiptEntry, releaseChangeDismissed } from "./publication-revision.js";
 
@@ -353,9 +353,12 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
       continue;
     }
     const earlier = earlierFor(review, item);
+    const present = item.factId && statesSentence(review, item.change);
+    if (item.factId && !present && mayContainSentence(review, item.change)) {
+      throw new Error(`The fact "${item.change}" appears across separate passages in ${row.id}. Edit that sentence in Writer first.`);
+    }
     // An article that already states the fact keeps its text. Only the record of the fact changes.
-    const stated = Boolean(item.factId) && !earlier.length && (!section || wroteSection(section, written))
-      && statesSentence(review, item.change);
+    const stated = present && !earlier.length && (!section || wroteSection(section, written));
     const alone = section?.length === 1 && nodeDigest(section[0]) === change;
     if (!earlier.length && factMatches && (alone || (stated && listsDigest(written, change)))) {
       results.set(item, { id: row.id, action: "unchanged", ...noted });
@@ -363,7 +366,7 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
     }
     let document = earlier.length ? withoutEarlier(review, earlier, item.change) : review.document.value;
     const replaced = { ...review, document: { ...review.document, value: document } };
-    const kept = earlier.find((sentence) => statesSentence(replaced, sentence));
+    const kept = earlier.find((sentence) => mayContainSentence(replaced, sentence));
     if (kept) throw new Error(`Folio cannot replace "${kept}" in ${row.id}. Edit that sentence in Writer first.`);
     // A change takes the place of its own earlier version. What the release said about anything else stays.
     const otherChanges = written.filter((entry) => entry.factId !== item.factId);

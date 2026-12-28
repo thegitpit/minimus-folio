@@ -42,7 +42,7 @@ export const patternLines = (attrs) => {
 };
 
 
-export const searchContent = (document) => {
+export const searchContent = (document, { includeGuidance = false } = {}) => {
   const headings = [];
   const passages = [];
   const add = (text, heading = false) => {
@@ -56,7 +56,7 @@ export const searchContent = (document) => {
     const children = Array.isArray(node.content) ? node.content : [];
     switch (node.type) {
       case "paragraph":
-        if (node.attrs?.templateGuidance === true) break;
+        if (node.attrs?.templateGuidance === true && !includeGuidance) break;
         // Falls through to the other inline-text blocks.
       case "heading":
       case "codeBlock":

@@ -648,7 +648,18 @@ Start **Review outdated articles**, open **Share a project** in Writer and apply
 
 In **Invite a teammate**, choose **Check equivalent wording**, select the passage about one week and confirm its meaning. **History** records decisions and times. You can withdraw approval. A draft edit (including undo) or a change to its linked fact requirements clears its approval and wording confirmations.
 
-Sample changes live in memory until you reset, reload or leave. The sample uses the Writer editor with a limited toolbar. It does not open a center folder, approve real revisions or publish. A normal build excludes the workspace, even with the query parameter.
+**Review publication** compares all ready revisions with their current reader copies. **Publish sample** updates those guides together in this tab. Open **View help center** for the current text. **Compare draft** shows the Writer version alongside it. **Compare previous** appears on guides changed in the last publication. **Undo last publication** restores that reader set once, keeping drafts and still-valid approvals. The next publication replaces the rollback point.
+
+**Download reader copies (.zip)** exports all five current reader copies with a catalog for Folio’s local publisher. Extract the ZIP into a fresh directory. From the source checkout, use the extracted folder and a new output directory.
+
+```sh
+node scripts/publish-center.mjs --center sample-readers --out sample-site --check
+node scripts/publish-center.mjs --center sample-readers --out sample-site
+```
+
+The exported sample articles are marked publishable. The ZIP excludes unpublished edits, decision history and approval credentials. Centers using `--require-approval` still require their own approvals. The browser does not open a real center folder, upload files, change GitHub or deploy a site.
+
+The sample uses a limited Writer toolbar. In-memory changes disappear when you reset, reload or leave. A ZIP you download remains on disk. A normal build excludes the workspace, even with the query parameter.
 
 ### Checks and packaging
 

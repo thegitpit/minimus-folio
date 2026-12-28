@@ -2,6 +2,8 @@ import { createWriterHealth, installHighlights } from "./sample-writer-health.js
 import { createWriterEditor } from "../writer-engine.js";
 import { createSampleReview, publicationLabel } from "./sample-review.js";
 import { createReviewControls } from "./sample-review-controls.js";
+import { createSamplePublication } from "./sample-publication.js";
+import { createReader } from "./sample-reader.js";
 import { sampleCenter, sampleDocument } from "./sample-center.js";
 import { accuracy, createDashboard } from "./sample-dashboard.js";
 
@@ -35,6 +37,7 @@ export const mountSampleWorkspace = () => {
           <button data-filter="ready">Ready to publish <strong></strong></button>
           <button data-filter="later">Saved for later <strong></strong></button>
           <button data-history>History</button>
+          <button class="sample-primary" data-publish hidden>Review publication</button>
           <button class="sample-primary" data-review>Review outdated articles →</button>
         </div>
         <div class="sample-filters" role="group" aria-label="Filter draft accuracy">
@@ -44,6 +47,14 @@ export const mountSampleWorkspace = () => {
         <p data-coverage></p>
         <div data-review-summary tabindex="-1"></div>
         <div role="status" data-notice></div>
+      </div>
+      <div data-reader-tools hidden>
+        <div class="sample-tools">
+          <button data-rollback hidden>Undo last publication</button>
+          <button data-download>Download reader copies (.zip)</button>
+          <span>Five sample guides for Folio’s local publisher. Drafts and review history stay here.</span>
+        </div>
+        <div role="status" data-reader-notice tabindex="-1"></div>
       </div>
       <div data-facts hidden></div>
       <div class="sample-grid">
@@ -100,6 +111,7 @@ export const mountSampleWorkspace = () => {
       <p data-stop-message></p>
       <form method="dialog"><button>Cancel</button><button type="button" data-stop>Stop tracking</button></form>
     </dialog>
+    <dialog data-publication-dialog aria-labelledby="publication-title"></dialog>
     <dialog data-decision aria-labelledby="decision-heading"></dialog>`;
   const find = (selector) => document.querySelector(selector);
   const queue = find("aside");
@@ -116,10 +128,12 @@ export const mountSampleWorkspace = () => {
   const health = (guide) => {
     const active = editors.get(guide);
     const draft = draftFor(guide);
-    // Compare against the editor's normalized initial document, including marks.
-    const unchanged = active ? active.editor.state.doc.eq(active.readerDoc) : !guide.draftFact;
-    return review.inspect(guide, draft, unchanged);
+    const reader = publication.readerFor(guide);
+    const unchanged = active ? active.editor.state.doc.eq(active.editor.schema.nodeFromJSON(reader))
+      : JSON.stringify(draft) === JSON.stringify(reader);
+    return review.inspect(guide, draft, unchanged, reader);
   };
+  const publication = createSamplePublication({ articles, draftFor, health });
   const refresh = () => {
     let attention = 0;
     for (const [guide, row] of rows) {
@@ -150,7 +164,7 @@ export const mountSampleWorkspace = () => {
         },
       });
       installHighlights(editor);
-      editors.set(selected, { element, editor, readerDoc: editor.schema.nodeFromJSON(sampleDocument(selected)) });
+      editors.set(selected, { element, editor });
     }
     for (const [guide, item] of editors) item.element.hidden = guide !== selected;
   };
@@ -160,9 +174,10 @@ export const mountSampleWorkspace = () => {
     const state = health(selected);
     const writing = view === "writer";
     const reading = view === "reader";
+    reader.update(reading);
     find("h1").textContent = writing ? "Writer" : reading ? "Published help center" : "Is my documentation up to date?";
     if (writing || reading) find("[data-summary]").textContent = writing ? "Edits stay in this sample. Switch guides without losing your draft."
-      : "These are the original reader copies. Edits stay in Writer.";
+      : "Published in this sample only. Compare a guide with its draft or the previous publication.";
     for (const button of document.querySelectorAll("nav button")) {
       button.setAttribute("aria-current", button.dataset.view === view ? "page" : "false");
     }
@@ -173,11 +188,7 @@ export const mountSampleWorkspace = () => {
     detail.replaceChildren();
     if (writing) openEditor();
     else if (reading) {
-      for (const block of sampleDocument(selected).content) {
-        const node = document.createElement(block.type === "heading" ? "h3" : "p");
-        node.textContent = block.content[0].text;
-        detail.append(node);
-      }
+      reader.render(detail, selected, state, editors.get(selected)?.editor.schema);
     } else if (find("[data-facts]").hidden) {
       dashboard.details(detail, selected, state);
     }
@@ -201,6 +212,17 @@ export const mountSampleWorkspace = () => {
   const writerHealth = createWriterHealth({
     articles, entries, dashboard, health, controls,
     current: () => ({ guide: selected, editor: editors.get(selected).editor }),
+  });
+
+  const reader = createReader({
+    articles, publication, review, draftFor,
+    navigate(guide) {
+      controls.clear();
+      dashboard.leave();
+      view = "reader";
+      selected = guide;
+      render();
+    },
   });
 
   document.body.addEventListener("click", (event) => {
@@ -233,6 +255,7 @@ export const mountSampleWorkspace = () => {
     event.target.returnValue = "";
     for (const { editor } of editors.values()) editor.destroy();
     editors.clear();
+    publication.reset();
     review.reset();
     controls.clear();
     writerHealth.reset();

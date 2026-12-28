@@ -75,7 +75,7 @@ const joinBytes = (parts) => {
   return output;
 };
 
-const storeOnlyZip = (entries) => {
+export const storeOnlyZip = (entries) => {
   const localParts = [];
   const centralParts = [];
   const names = new Set();

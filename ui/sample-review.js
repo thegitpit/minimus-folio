@@ -34,10 +34,10 @@ export const createSampleReview = (entries) => {
     return item;
   };
 
-  const inspect = (guide, document, unchanged) => {
+  const inspect = (guide, document, unchanged, reader = sampleDocument(guide)) => {
     const item = get(guide);
     const state = documentationHealth({
-      id: guide.id, entries, draft: { document }, published: { document: sampleDocument(guide) },
+      id: guide.id, entries, draft: { document }, published: { document: reader },
       draftRevision: unchanged ? "sample" : item.revision, publishedRevision: "sample",
       approvedRevision: item.approved,
     });
@@ -55,7 +55,7 @@ export const createSampleReview = (entries) => {
     if (state.publication === "needs-approval" && state.draft.accuracy !== "current") state.publication = "draft";
     const reviewable = state.publication === "needs-approval";
     if (state.publication === "published" && state.draft.accuracy === "current") item.later = false;
-    return { ...state, reviewable, revision: item.revision, approvedAt: item.approvedAt, later: item.later };
+    return { ...state, reviewable, revision: item.revision, approvedAt: unchanged ? undefined : item.approvedAt, reader, later: item.later };
   };
 
   const decide = (guide, state, decision, evidence) => {
@@ -83,7 +83,7 @@ export const createSampleReview = (entries) => {
   };
 
   return {
-    inspect, decide, history,
+    inspect, decide, history, record,
     edited: (guide) => invalidate(guide, "draft changed"),
     reset() { records.clear(); history.length = 0; },
   };

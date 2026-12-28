@@ -140,7 +140,7 @@ export const createReviewControls = ({ articles, entries, health, review, draftF
       const button = action("Review changes", () => {
         open(guide.title);
         dialog.append(element("small", "Sample revision " + state.revision));
-        showChanges(dialog, guide, draftFor(guide));
+        showChanges(dialog, state.reader, draftFor(guide));
         for (const finding of state.draft.findings) {
           if (finding.confirmation) dialog.append(element("p", "Confirmed equivalent · " + finding.confirmation.text));
         }

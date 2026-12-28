@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { chromium, expect, webkit } from "@playwright/test";
 import { sampleCenter, sampleDocument } from "./ui/sample-center.js";
+import { createSamplePublication } from "./ui/sample-publication.js";
 import { createSampleReview } from "./ui/sample-review.js";
 import { createDemoServer } from "./dist-demo/serve.mjs";
 
@@ -126,6 +128,61 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await expect(filter("ready").locator("strong")).toHaveText("2");
     await nav("reader");
     await expect(detail).toContainText("6 hours");
+    await expect(detail).not.toContainText("4 hours");
+    await button(detail, "Compare draft");
+    await expect(detail.locator("article").last()).toContainText("4 hours");
+    await expect(detail.locator("article").first()).toContainText("6 hours");
+    await nav("health");
+    const publish = page.locator("[data-publish]");
+    const publication = page.locator("[data-publication-dialog]");
+    await publish.click();
+    await expect(publication.locator(".publication-change")).toHaveCount(2);
+    await expect(publication).not.toContainText("Restore a project");
+    await button(publication, "Cancel");
+    await expect(filter("ready").locator("strong")).toHaveText("2");
+    await publish.click();
+    await button(publication, "Publish sample");
+    await expect(detail).toContainText("4 hours");
+    await expect(detail).not.toContainText("6 hours");
+    await expect(row("share")).toContainText("Current");
+    await button(detail, "Compare previous");
+    await expect(detail.locator("article").first()).toContainText("6 hours");
+    await expect(detail.locator("article").last()).toContainText("4 hours");
+    await row("restore").click();
+    await expect(detail).toContainText("14 days");
+    await expect(detail).not.toContainText("30 days");
+    await expect(detail.locator("[data-copy=previous]")).toHaveCount(0);
+    if (engine === chromium) {
+      const dir = await mkdtemp(resolve(tmpdir(), "folio-sample-site-"));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const downloaded = page.waitForEvent("download");
+      await page.locator("[data-download]").click();
+      const archive = await downloaded;
+      await archive.saveAs(resolve(dir, "reader.zip"));
+      execFileSync("unzip", ["-q", "reader.zip"], { cwd: dir });
+      execFileSync(process.execPath, ["scripts/publish-center.mjs", "--center", resolve(dir, "sample-readers"),
+        "--out", resolve(dir, "site")]);
+      const html = (name) => readFile(resolve(dir, "site", name, "index.html"), "utf8");
+      for (const name of ["share", "limits"]) {
+        assert.match(await html(name), /4 hours/);
+        assert.doesNotMatch(await html(name), /6 hours/);
+      }
+      assert.match(await html("restore"), /14 days/);
+      assert.doesNotMatch(await html("restore"), /30 days/);
+      assert.match(await html("invite"), /one week/);
+      assert.match(await html("export"), /CSV/);
+    }
+    await nav("health");
+    await expect(filter("ready")).toBeDisabled();
+    await expect(page.locator("[data-coverage]")).toContainText("1 outdated reader copy");
+    await nav("reader");
+    await page.locator("[data-rollback]").click();
+    await button(publication, "Restore reader copies");
+    await expect(detail).toContainText("6 hours");
+    await expect(page.locator("[data-rollback]")).toBeHidden();
+    await nav("health");
+    await expect(filter("ready").locator("strong")).toHaveText("2");
+    await row("limits").click();
     await nav("writer");
     await undo();
     await expect(row("limits")).toContainText("Outdated");
@@ -272,4 +329,36 @@ test("Sample decisions stay bound to the reviewed guide and its linked facts", (
   const stale = inspect();
   assert.equal(stale.publication, "draft");
   assert.equal(review.decide(restore, stale, "approve"), false);
+});
+
+test("Sample publication rejects stale batches and rolls back only the latest reader set", () => {
+  const { articles } = sampleCenter();
+  const [share, limits] = articles;
+  const drafts = new Map(articles.map((guide) => [guide, sampleDocument(guide, "A revised sentence.")]));
+  const states = new Map([share, limits].map((guide) => [guide, {
+    publication: "ready-to-publish", draft: { accuracy: "current" }, revision: 2,
+  }]));
+  const site = createSamplePublication({ articles, draftFor: (guide) => drafts.get(guide),
+    health: (guide) => states.get(guide) ?? { publication: "published" } });
+  const proposal = site.plan();
+  states.get(limits).revision++;
+  assert.equal(site.publish(proposal), false);
+  assert.deepEqual(site.readerFor(share), sampleDocument(share));
+  const stale = site.plan();
+  drafts.get(limits).content[0].content[0].marks = [{ type: "bold" }];
+  assert.equal(site.publish(stale), false);
+  assert.equal(site.publish(site.plan()), true);
+  const firstVersion = site.version();
+  states.delete(limits);
+  const original = structuredClone(drafts.get(share));
+  drafts.get(share).content[0].content[0].text = "Second publication";
+  assert.deepEqual(site.readerFor(share), original);
+  assert.equal(site.publish(site.plan()), true);
+  assert.equal(site.rollback(firstVersion), false);
+  assert.equal(site.rollback(site.version()), true);
+  assert.deepEqual(site.readerFor(share), original);
+  assert.equal(site.rollback(site.version()), false);
+  assert.equal(drafts.get(share).content[0].content[0].text, "Second publication");
+  site.reset();
+  assert.deepEqual(site.readerFor(share), sampleDocument(share));
 });

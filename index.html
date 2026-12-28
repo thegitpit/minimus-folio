@@ -752,8 +752,13 @@
       <div class="site-design__empty" data-site-design-empty hidden>
         <p>Open a center folder to preview its published pages. Site Design does not change the folder.</p>
       </div>
-      <div class="site-design__workspace" data-site-design-workspace>
+      <div class="site-design__panes" role="tablist" aria-label="Site Design pane">
+        <button type="button" data-site-design-pane="preview" aria-pressed="true">Preview</button>
+        <button type="button" data-site-design-pane="settings" aria-pressed="false">Settings</button>
+      </div>
+      <div class="site-design__workspace" data-site-design-workspace data-site-design-pane="preview">
         <aside class="site-design__inspector" aria-label="Design settings">
+          <div class="site-design__fields">
           <label>Background
             <span class="site-design__color">
               <span data-site-design-swatch="background" aria-hidden="true"></span>
@@ -794,6 +799,7 @@
             <div data-site-design-logos></div>
           </fieldset>
           <p data-site-design-theme-note hidden role="status"></p>
+          </div>
           <button class="primary-soft" type="button" data-action="download-site-design">Download theme.json</button>
           <p data-site-design-status hidden role="status"></p>
         </aside>

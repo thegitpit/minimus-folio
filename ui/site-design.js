@@ -37,6 +37,26 @@ export const createSiteDesign = ({
   let session = null;
   let view = "home";
   let width = 1280;
+  let pane = "preview";
+  const narrowLayout = window.matchMedia("(max-width: 767px)");
+
+  const setBackgroundInert = (on) => {
+    for (const child of document.body.children) {
+      if (child === root) continue;
+      if (on) child.setAttribute("inert", "");
+      else child.removeAttribute("inert");
+    }
+  };
+
+  const applyPane = () => {
+    if (workspace) workspace.dataset.siteDesignPane = narrowLayout.matches ? pane : "preview";
+    root.querySelectorAll("[data-site-design-pane]").forEach((button) => {
+      if (!(button instanceof HTMLButtonElement)) return;
+      const active = button.dataset.siteDesignPane === pane;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+  };
 
   const currentFields = () => ({
     background: fieldValue(root, "background"),
@@ -176,6 +196,7 @@ export const createSiteDesign = ({
     session = await getSession?.();
     root.hidden = false;
     document.body.dataset.siteDesignOpen = "true";
+    setBackgroundInert(true);
     if (!session?.ready) {
       if (empty) empty.hidden = false;
       if (workspace) workspace.hidden = true;
@@ -204,6 +225,8 @@ export const createSiteDesign = ({
     }
     view = "home";
     width = 1280;
+    pane = "preview";
+    applyPane();
     renderPreview();
     root.querySelector("[data-site-design-back]")?.focus();
   };
@@ -212,6 +235,7 @@ export const createSiteDesign = ({
     root.querySelector("[data-site-design-frame]")?.remove();
     root.hidden = true;
     delete document.body.dataset.siteDesignOpen;
+    setBackgroundInert(false);
     session = null;
     onClose?.();
   };
@@ -272,8 +296,15 @@ export const createSiteDesign = ({
     if (widthButton) {
       width = Number(widthButton.dataset.siteDesignWidth) || 1280;
       renderPreview();
+      return;
+    }
+    const paneButton = event.target.closest("[data-site-design-pane]");
+    if (paneButton instanceof HTMLButtonElement) {
+      pane = paneButton.dataset.siteDesignPane === "settings" ? "settings" : "preview";
+      applyPane();
     }
   });
+  narrowLayout.addEventListener("change", () => applyPane());
   document.addEventListener("keydown", (event) => {
     if (root.hidden) return;
     if (event.key === "Escape") {

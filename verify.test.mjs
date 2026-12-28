@@ -13617,3 +13617,79 @@ test("D05 browser Site Design refuses a half-typed color and keeps a newer theme
   assert.equal(await readFile(originalPath, "utf8"), sampleFiles.theme);
   await expect(design.locator("[data-site-design-status]")).toContainText("original theme.json");
 });
+
+test("D05 Site Design preview widths match the requested layout viewport", async (t) => {
+  const server = createDemoServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => closeListeningServer(server));
+  const browser = await chromium.launch({ timeout: 15000 });
+  t.after(() => closeBrowser(browser));
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(() => {
+    window.showDirectoryPicker = async () => {
+      const root = await navigator.storage.getDirectory();
+      return root.getDirectoryHandle("Sample center");
+    };
+    FileSystemFileHandle.prototype.move = undefined;
+  });
+  const page = await context.newPage();
+  await page.goto(origin);
+  const sampleRoot = resolve("demo/sample-center");
+  const sampleFiles = {
+    catalog: await readFile(join(sampleRoot, "catalog.json"), "utf8"),
+    articles: Object.fromEntries(await Promise.all([
+      "folio-save-a-draft", "folio-publish-a-help-center", "folio-check-a-publish",
+      "folio-rollback-a-publish", "folio-run-the-local-workflow", "folio-review-a-draft", "folio-share-a-draft",
+    ].map(async (id) => [id, await readFile(join(sampleRoot, "articles", `${id}.json`), "utf8")]))),
+    hash: DESIGN_SAMPLE_HASH,
+    image: [...await readFile(join(sampleRoot, "images", DESIGN_SAMPLE_HASH))],
+  };
+  await page.evaluate(async (files) => {
+    const storage = await navigator.storage.getDirectory();
+    const folder = await storage.getDirectoryHandle("Sample center", { create: true });
+    const articles = await folder.getDirectoryHandle("articles", { create: true });
+    const images = await folder.getDirectoryHandle("images", { create: true });
+    const write = async (directory, name, data) => {
+      const handle = await directory.getFileHandle(name, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(data);
+      await writable.close();
+    };
+    await write(folder, "catalog.json", files.catalog);
+    for (const [id, text] of Object.entries(files.articles)) await write(articles, `${id}.json`, text);
+    await write(images, files.hash, Uint8Array.from(files.image));
+  }, sampleFiles);
+  await page.locator('[data-action="articles"]:visible').click();
+  await page.getByRole("button", { name: "Open center folder", exact: true }).click();
+  await expect(page.locator("[data-writer-title]")).toBeVisible();
+  if (!await page.locator("[data-articles-dialog]").evaluate((dialog) => dialog.open)) {
+    await page.locator('[data-action="articles"]:visible').click();
+  }
+  await page.getByRole("button", { name: "Site Design", exact: true }).click();
+  const design = page.locator("[data-site-design]");
+  await expect(design).toBeVisible();
+  for (const width of [1280, 768, 390]) {
+    await design.locator(`[data-site-design-width="${width}"]`).click();
+    const measured = await design.frameLocator("[data-site-design-frame]").locator("html").evaluate((el) => el.ownerDocument.defaultView.innerWidth);
+    assert.equal(measured, width);
+  }
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(design.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+  await expect(design.locator("[data-site-design-workspace]")).toHaveAttribute("data-site-design-pane", "preview");
+  await design.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(design.locator("[data-site-design-workspace]")).toHaveAttribute("data-site-design-pane", "settings");
+  const download = design.getByRole("button", { name: "Download theme.json", exact: true });
+  await expect(download).toBeVisible();
+  const inspector = await design.locator(".site-design__inspector").evaluate((el) => ({
+    clientHeight: el.clientHeight,
+    downloadHeight: el.querySelector("[data-action='download-site-design']").getBoundingClientRect().height,
+  }));
+  assert.equal(inspector.clientHeight > 200, true);
+  assert.equal(inspector.downloadHeight >= 44, true);
+  await design.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(design.locator("[data-site-design-frame]")).toBeVisible();
+  await design.getByRole("button", { name: "Back to Writer", exact: true }).click();
+  await expect(design).toBeHidden();
+});

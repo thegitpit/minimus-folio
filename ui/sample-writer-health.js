@@ -1,3 +1,4 @@
+import { publicationLabel } from "./sample-review.js";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { closeHistory } from "@tiptap/pm/history";
@@ -59,7 +60,7 @@ const writingChecks = (guide, editorJSON) => {
     && !(check_id === "link_authority_absent" && !report.link_authority.links_seen));
 };
 
-export const createWriterHealth = ({ entries, articles, dashboard, health, current }) => {
+export const createWriterHealth = ({ entries, articles, dashboard, health, controls, current }) => {
   const panel = document.querySelector("[data-writer-health]");
   const toggle = document.querySelector("[data-panel-toggle]");
   const results = panel.querySelector("[data-results]");
@@ -99,13 +100,14 @@ export const createWriterHealth = ({ entries, articles, dashboard, health, curre
 
   const update = () => {
     const { editor, guide } = current();
-    const { draft, publication } = health(guide);
+    const state = health(guide);
+    const { draft, publication } = state;
     const review = { document: editor.getJSON() };
     const doc = editor.state.doc;
     const ranges = [];
     announce("");
     toggle.textContent = "Health · " + accuracy[draft.accuracy];
-    const stage = publication === "published" ? "Published" : "Needs approval";
+    const stage = publicationLabel[publication];
     results.replaceChildren(element("p", accuracy[draft.accuracy] + " · " + stage));
     if (!draft.findings.length) results.append(element("p", "Select a sentence and choose Track this fact to start checking this guide."));
     for (const finding of draft.findings) {
@@ -150,6 +152,7 @@ export const createWriterHealth = ({ entries, articles, dashboard, health, curre
       }
       results.append(card);
     }
+    controls.render(results, guide, state);
     editor.view.dispatch(editor.state.tr.setMeta(highlights, ranges).setMeta("addToHistory", false));
     const findings = writingChecks(guide, review.document);
     checks.querySelector("summary").textContent = "Writing & links (" + findings.length + ")";

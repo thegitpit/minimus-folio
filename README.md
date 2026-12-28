@@ -644,7 +644,11 @@ In **Writer**, open **Health** to inspect a highlighted sentence, apply a known 
 
 Select one complete sentence (20–400 characters) in a paragraph and choose **Track this fact**. Review the wording and linked guides before saving. For example, in **Export a report** select “Reports download as CSV files.” to try tracking a new fact.
 
-Sample changes live in memory until you reset, reload or leave. The sample uses the Writer editor with a limited toolbar. It does not open a center folder, approve revisions or publish. A normal build excludes the workspace, even with the query parameter.
+Start **Review outdated articles**, open **Share a project** in Writer and apply the correction. **Review changes** shows the revision before **Approve and review next** opens **Account limits**. Use **Save for later** to skip a guide and resume it from **Saved for later**. The summary and **Ready to publish** list show approved sample drafts. Reader copies remain unchanged.
+
+In **Invite a teammate**, choose **Check equivalent wording**, select the passage about one week and confirm its meaning. **History** records decisions and times. You can withdraw approval. A draft edit (including undo) or a change to its linked fact requirements clears its approval and wording confirmations.
+
+Sample changes live in memory until you reset, reload or leave. The sample uses the Writer editor with a limited toolbar. It does not open a center folder, approve real revisions or publish. A normal build excludes the workspace, even with the query parameter.
 
 ### Checks and packaging
 

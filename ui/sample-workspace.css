@@ -196,3 +196,24 @@
     & [data-writer-health] { border-left: none; border-top: 1px solid var(--line); padding: 16px; }
   }
 }
+
+.sample-workspace {
+  & [data-decision] { width: min(92%, 560px); max-height: 90dvh; padding: 24px; }
+  & [data-decision] h2 { margin-top: 0; }
+  & [data-decision] fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 8px; }
+  & [data-decision] label { display: block; padding: 8px; cursor: pointer; }
+  & [data-decision] label:has(:checked) { background: var(--accent-soft); }
+  & [data-decision] input { accent-color: var(--accent); }
+  & [data-decision] .sample-tools { justify-content: end; margin: 16px 0 0; border-bottom: none; }
+  & [data-decision] [role=alert] { color: #934224; }
+  & .review-actions, & [data-review-summary]:not(:empty) {
+    padding: 14px;
+    margin-block: 12px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+  }
+  & .review-actions p, & [data-review-summary] p { margin: 6px 0; }
+  & [data-review-summary] h3 { margin: 0; }
+  & [data-review-summary]:empty { display: none; }
+  & .review-actions button:not(.sample-primary) { text-decoration: underline; text-underline-offset: 3px; }
+}

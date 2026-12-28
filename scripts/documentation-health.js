@@ -1,4 +1,4 @@
-import { earlierSentences, isFullSentence, readReplaces, similarSentence, statesSentence } from "./article-facts.mjs";
+import { earlierSentences, isFullSentence, mayContainSentence, readReplaces, similarSentence, statesSentence } from "./article-facts.mjs";
 
 const KINDS = new Set(["step", "default", "limit"]);
 const FILE_KEYS = new Set(["version", "entries"]);
@@ -82,6 +82,12 @@ const earlierFor = (review, entry, entries) => earlierSentences(review, {
 export const factResult = (id, review, entry, entries) => {
   const stated = statesSentence(review, entry.statement);
   const [earlier] = earlierFor(review, entry, entries);
+  // Leave this reason outside DRAFTABLE so the whole workflow stops before
+  // release generation creates an inbox note or changes another article.
+  if (!stated && mayContainSentence(review, entry.statement)) {
+    return articleResult(id, "stale", "The fact appears across separate passages. Edit that sentence in Writer first.",
+      earlier ? { earlier } : {});
+  }
   if (earlier) return articleResult(id, "stale", stated ? EARLIER : MISSING, { earlier });
   // Another fact on this article already accounts for its own sentences, old and new.
   const others = entries.filter((other) => other !== entry).flatMap((other) => [

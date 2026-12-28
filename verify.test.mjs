@@ -10938,6 +10938,9 @@ test("Drafting a split current fact refuses the whole batch without duplicating 
           readdir(join(center.temporary, "inbox")),
         ]);
         const before = await snapshot();
+        const check = center.check();
+        assert.equal(check.status, 1);
+        assert.match(check.report.stale.find((item) => item.articleId === "split").reason, /separate passages/);
         const draft = center.draft("1.3.0");
         assert.equal(draft.status, 1, draft.stdout);
         assert.match(draft.stderr, /split.*Edit that sentence in Writer/);
@@ -10946,6 +10949,27 @@ test("Drafting a split current fact refuses the whole batch without duplicating 
         await rm(center.temporary, { recursive: true, force: true });
       }
     });
+  }
+});
+
+test("Direct release generation keeps its private receipt but refuses a split fact", async () => {
+  const center = await factCenter({
+    first: [paragraph("Invite someone.")],
+    split: [paragraph("Invitations expire after"), paragraph("7 days.")],
+  });
+  try {
+    const change = "Invitations expire after 7 days.";
+    const before = await Promise.all(["first", "split"].map(center.raw));
+    const result = await center.release({
+      version: "1.3.0", summary: "Invitation limits.", changes: [change],
+      facts: [{ id: "expiry", change, articles: ["first", "split"] }],
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /separate passages in split/);
+    assert.deepEqual(await Promise.all(["first", "split"].map(center.raw)), before);
+    assert.match(await readFile(join(center.temporary, "inbox", "release-notes-1.3.0.md"), "utf8"), /facts-only/);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
   }
 });
 
@@ -10961,7 +10985,7 @@ test("A split fact preserves an existing inbox note and drafting resumes after a
     await center.write([{ id: "expiry", kind: "limit", statement, articles: ["invite"] }]);
     const refused = center.draft(version);
     assert.equal(refused.status, 1);
-    assert.match(refused.stderr, /separate passages in invite/);
+    assert.match(refused.stderr, /invite.*separate passages/);
     assert.deepEqual(await readFile(path), before);
 
     const article = JSON.parse(await center.raw("invite"));

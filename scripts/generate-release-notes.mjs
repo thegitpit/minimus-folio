@@ -261,8 +261,8 @@ const noticePlan = (source, version) => {
   };
 };
 
-const prepareReleaseNotice = async ({ center, pathPrefix, category, sourcePath, version, plan }) => {
-  if (!plan.updates.length && !plan.articles.length && !plan.facts.length) return { updates: [], articles: [], writes: [] };
+const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, version, plan }) => {
+  if (!plan.updates.length && !plan.articles.length && !plan.facts.length) return { updates: [], articles: [] };
   if (!center) throw new Error("Set a center folder before a release notice names articles.");
   const catalogPath = join(center, "catalog.json");
   const catalogFile = await readCenterJson(catalogPath);
@@ -461,11 +461,12 @@ const prepareReleaseNotice = async ({ center, pathPrefix, category, sourcePath, 
     else rows.push(nextRow);
     articles.push({ id: item.id, path, profile: item.profile, action: current.value ? "updated" : "created" });
   }
+  if (!writes.length) return { updates, articles };
+  await mkdir(join(center, "articles"), { recursive: true });
+  for (const write of writes) await replaceCenterInput(write.path, write.next, write.previous);
   const nextCatalog = json({ ...catalog, articles: rows });
-  if (writes.length && nextCatalog !== catalogFile.text) {
-    writes.push({ path: catalogPath, next: nextCatalog, previous: catalogFile.text });
-  }
-  return { updates, articles, writes };
+  if (nextCatalog !== catalogFile.text) await replaceCenterInput(catalogPath, nextCatalog, catalogFile.text);
+  return { updates, articles };
 };
 
 export const generateReleaseNotes = async ({ inbox, center, pathPrefix = "/guides", category = "Guides", source }) => {
@@ -490,12 +491,9 @@ export const generateReleaseNotes = async ({ inbox, center, pathPrefix = "/guide
         throw new Error(`The inbox file ${file} contains authored edits or has a different owner. Keep a copy and reconcile it before regenerating.`);
       }
     }
+    await replaceCenterInput(path, contents, previous);
     action = previous === null ? "created" : "updated";
   }
-  // Validate the entire batch before touching the inbox or any center file.
-  const { writes, ...notice } = await prepareReleaseNotice({ center, pathPrefix, category, sourcePath: source, version, plan });
-  if (previous !== contents) await replaceCenterInput(path, contents, previous);
-  if (writes.length) await mkdir(join(center, "articles"), { recursive: true });
-  for (const write of writes) await replaceCenterInput(write.path, write.next, write.previous);
+  const notice = await applyReleaseNotice({ center, pathPrefix, category, sourcePath: source, version, plan });
   return { version, file, path, action, ...notice };
 };

@@ -1,3 +1,4 @@
+import { compileArticleMarkdown } from "./article-markdown.js";
 import { patternLines, searchContent } from "./search-content.js";
 export { searchContent };
 import { createHash, randomUUID } from "node:crypto";
@@ -113,6 +114,60 @@ const categorySlug = (name) => String(name ?? "")
 const siteFileHref = (base, file) => `${base}${file}`;
 
 const categoryHref = (base, slug) => siteFileHref(base, `categories/${slug}`);
+
+// Article Markdown sits beside the HTML folder: /help/cash is help/cash.md.
+const markdownFileForHref = (base, href) => `${href.slice(base.length).split("/").filter(Boolean).join("/")}.md`;
+
+const markdownHref = (href) => `${href}.md`;
+
+const jsonLdScript = (data) => {
+  const json = JSON.stringify(data).replaceAll("<", "\\u003c");
+  return `<script type="application/ld+json">${json}</script>\n`;
+};
+
+const breadcrumbList = (crumbs) => ({
+  "@type": "BreadcrumbList",
+  itemListElement: crumbs.map((crumb, index) => ({
+    "@type": "ListItem",
+    position: index + 1,
+    name: crumb.title,
+    ...(crumb.href ? { item: crumb.href } : {}),
+  })),
+});
+
+const publishedMarkdownDocument = (document, { base, imageFiles }) => {
+  const rewrite = (node) => {
+    if (!node || typeof node !== "object") return node;
+    const next = Array.isArray(node) ? node.map(rewrite) : { ...node };
+    if (Array.isArray(node.content)) next.content = node.content.map(rewrite);
+    if (Array.isArray(node.marks)) {
+      next.marks = node.marks.map((mark) => {
+        if (mark?.type !== "link") return mark;
+        const href = publishedLink(mark.attrs?.href, base);
+        return href ? { ...mark, attrs: { ...mark.attrs, href } } : { type: mark.type };
+      });
+    }
+    if (node.type === "assetBlock") {
+      const hash = String(node.attrs?.contentHash || node.attrs?.assetId || "");
+      const image = imageFiles.get(hash);
+      next.attrs = {
+        ...node.attrs,
+        assetId: hash || node.attrs?.assetId,
+        ...(image ? { src: siteFileHref(base, image.file), filename: siteFileHref(base, image.file) } : {}),
+      };
+    }
+    return next;
+  };
+  return rewrite(document);
+};
+
+const publishedMarkdownAssets = (imageFiles, base) => [...imageFiles.entries()].map(([hash, image]) => ({
+  id: hash,
+  filename: siteFileHref(base, image.file),
+  src: siteFileHref(base, image.file),
+}));
+
+const llmsLinkTitle = (value) => String(value ?? "").replaceAll("[", "\\[").replaceAll("]", "\\]");
 
 const insideDirectory = (parent, child) => {
   const boundary = parent.endsWith(sep) ? parent : `${parent}${sep}`;
@@ -788,6 +843,7 @@ const renderPage = ({
   title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, siteLinks = [], crumbs = [],
   theme = DEFAULT_THEME, logoSrc = "",
   lang = "en", description = "", canonical = "", listed = true,
+  markdownHref: markdownAlternate = "", llmsHref = "", jsonLd = null,
 }) => {
   const logo = logoSrc
     ? `<img class="site-logo" src="${escapeHTML(logoSrc)}" alt="">`
@@ -801,11 +857,16 @@ const renderPage = ({
   const layout = themeLayout(theme.layout);
   const descriptionTag = description ? `<meta name="description" content="${escapeHTML(description)}">\n` : "";
   const canonicalTag = canonical ? `<link rel="canonical" href="${escapeHTML(canonical)}">\n` : "";
+  const markdownTag = markdownAlternate
+    ? `<link rel="alternate" type="text/markdown" href="${escapeHTML(markdownAlternate)}">\n`
+    : "";
+  const llmsTag = llmsHref ? `<link rel="describedby" href="${escapeHTML(llmsHref)}">\n` : "";
   const robots = listed ? "" : `<meta name="robots" content="noindex">\n`;
   const openGraph = [
     `<meta property="og:title" content="${escapeHTML(title)}">`,
     description ? `<meta property="og:description" content="${escapeHTML(description)}">` : "",
   ].filter(Boolean).join("\n");
+  const structured = jsonLd ? jsonLdScript(jsonLd) : "";
   return `<!doctype html>
 <html lang="${escapeHTML(lang)}">
 <head>
@@ -813,7 +874,7 @@ const renderPage = ({
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
 <title>${escapeHTML(title)}</title>
-${descriptionTag}${canonicalTag}${robots}${openGraph}
+${descriptionTag}${canonicalTag}${markdownTag}${llmsTag}${robots}${openGraph}${structured}
 <style>
   :root { --folio-background: ${theme.background}; --folio-text: ${theme.text}; --folio-link: ${theme.link}; --folio-font: ${themeFont(theme.font)}; }
   body { margin: 0; background: var(--folio-background); color: var(--folio-text); font: 1.05rem/1.5 var(--folio-font); }
@@ -1488,6 +1549,8 @@ const renderPublicSite = ({
   };
   const searchSrc = siteFileHref(base, "search-index.js");
   const logoSrc = logoFile ? siteFileHref(base, logoFile) : "";
+  const llmsHref = siteFileHref(base, "llms.txt");
+  const markdownAssets = publishedMarkdownAssets(imageFiles, base);
   for (const article of published) {
     const updated = article.updated
       ? `<p>Updated <time datetime="${escapeHTML(article.updated)}">${escapeHTML(article.updated.slice(0, 10))}</time></p>`
@@ -1528,6 +1591,9 @@ ${body}`;
     articleReferences.push({
       article, anchors: context.anchors, links: context.links, images, unresolvedRelated: context.unresolvedRelated,
     });
+    const crumbs = [homeCrumb, ...(article.categoryHref ? [{ title: article.category, href: article.categoryHref }] : []),
+      { title: article.title }];
+    const lead = articleLead(article.document);
     add(article.file, renderPage({
       title: `${article.title} · ${siteTitle}`,
       siteTitle,
@@ -1537,13 +1603,36 @@ ${body}`;
       categoryLinks,
       helpHref,
       siteLinks,
-      crumbs: [homeCrumb, ...(article.categoryHref ? [{ title: article.category, href: article.categoryHref }] : []),
-        { title: article.title }],
+      crumbs,
       theme,
       logoSrc,
       lang,
-      description: articleLead(article.document),
+      description: lead,
       canonical: article.href,
+      markdownHref: markdownHref(article.href),
+      llmsHref,
+      jsonLd: {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Article",
+            headline: article.title,
+            ...(lead ? { description: lead } : {}),
+            url: article.href,
+            inLanguage: lang,
+            ...(article.updated ? { dateModified: article.updated } : {}),
+          },
+          breadcrumbList(crumbs),
+        ],
+      },
+    }));
+    add(markdownFileForHref(base, article.href), compileArticleMarkdown({
+      title: article.title,
+      document: publishedMarkdownDocument(
+        { type: "doc", content: publicArticleBlocks(article) },
+        { base, imageFiles },
+      ),
+      assets: markdownAssets,
     }));
   }
   for (const [name, slug] of slugFor.entries()) {
@@ -1552,6 +1641,7 @@ ${body}`;
       .filter((article) => article.category === name)
       .map((article) => `<li><a href="${escapeHTML(article.href)}">${escapeHTML(article.title)}</a></li>`)
       .join("");
+    const crumbs = [homeCrumb, { title: name }];
     add(file, renderPage({
       title: `${name} · ${siteTitle}`,
       siteTitle,
@@ -1561,12 +1651,17 @@ ${body}`;
       categoryLinks,
       helpHref,
       siteLinks,
-      crumbs: [homeCrumb, { title: name }],
+      crumbs,
       theme,
       logoSrc,
       lang,
       description: clipDescription(categoryDescriptions.get(name) || ""),
       canonical: categoryHref(base, slug),
+      llmsHref,
+      jsonLd: {
+        "@context": "https://schema.org",
+        "@graph": [breadcrumbList(crumbs)],
+      },
     }));
   }
   const grouped = [...slugFor].map(([name, slug]) => {
@@ -1595,6 +1690,15 @@ ${body}`;
     lang,
     description,
     canonical: homeHref,
+    llmsHref,
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      name: siteTitle,
+      url: homeHref,
+      ...(description ? { description } : {}),
+      inLanguage: lang,
+    },
   }));
   add("404.html", renderPage({
     title: `Page not found · ${siteTitle}`,
@@ -1644,6 +1748,27 @@ ${body}`;
     format: "minimus-folio-public-articles.v1",
     articles: publicArticles,
   }, null, 2)}\n`);
+  // llms.txt lists published articles as Markdown. Drafts, old addresses, and a reader MCP stay out.
+  const llmsLines = [`# ${siteTitle}`, ""];
+  if (description) llmsLines.push(`> ${description.replace(/\s+/gu, " ").trim()}`, "");
+  const llmsArticle = (article) => {
+    const lead = articleLead(article.document);
+    return `- [${llmsLinkTitle(article.title)}](${markdownHref(article.href)})${lead ? `: ${lead}` : ""}`;
+  };
+  for (const [name] of slugFor.entries()) {
+    const rows = published.filter((article) => article.category === name);
+    if (!rows.length) continue;
+    llmsLines.push(`## ${name}`, "");
+    for (const article of rows) llmsLines.push(llmsArticle(article));
+    llmsLines.push("");
+  }
+  const looseArticles = published.filter((article) => !slugFor.has(article.category));
+  if (looseArticles.length) {
+    llmsLines.push("## Articles", "");
+    for (const article of looseArticles) llmsLines.push(llmsArticle(article));
+    llmsLines.push("");
+  }
+  add("llms.txt", `${llmsLines.join("\n").trimEnd()}\n`);
   return { files, articleReferences };
 };
 

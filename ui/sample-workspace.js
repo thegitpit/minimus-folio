@@ -1,11 +1,9 @@
 import { createWriterHealth, installHighlights } from "./sample-writer-health.js";
 import { createWriterEditor } from "../writer-engine.js";
-import { documentationHealth } from "../scripts/documentation-health.js";
+import { createSampleReview, publicationLabel } from "./sample-review.js";
+import { createReviewControls } from "./sample-review-controls.js";
 import { sampleCenter, sampleDocument } from "./sample-center.js";
-
 import { accuracy, createDashboard } from "./sample-dashboard.js";
-
-const label = (state) => state.publication === "published" ? "Published" : "Needs approval";
 
 // Entered before Writer opens any draft, folder or storage. Only fixture text goes into markup.
 export const mountSampleWorkspace = () => {
@@ -13,6 +11,7 @@ export const mountSampleWorkspace = () => {
   let selected = articles[0];
   let view = "health";
   const editors = new Map();
+  const review = createSampleReview(entries);
   document.title = "Sample help center · Minimus Folio";
   document.body.className = "sample-workspace";
   document.body.innerHTML = `
@@ -33,6 +32,9 @@ export const mountSampleWorkspace = () => {
           <button data-filter="all">Articles <strong></strong></button>
           <button data-filter="facts">Tracked facts <strong></strong></button>
           <button data-filter="approval">Needs approval <strong></strong></button>
+          <button data-filter="ready">Ready to publish <strong></strong></button>
+          <button data-filter="later">Saved for later <strong></strong></button>
+          <button data-history>History</button>
           <button class="sample-primary" data-review>Review outdated articles →</button>
         </div>
         <div class="sample-filters" role="group" aria-label="Filter draft accuracy">
@@ -40,6 +42,7 @@ export const mountSampleWorkspace = () => {
             `<button data-filter="${key}"><span>${text}</span><strong></strong></button>`).join("")}
         </div>
         <p data-coverage></p>
+        <div data-review-summary tabindex="-1"></div>
         <div role="status" data-notice></div>
       </div>
       <div data-facts hidden></div>
@@ -96,7 +99,8 @@ export const mountSampleWorkspace = () => {
       <h2 id="stop-title">Stop tracking this fact?</h2>
       <p data-stop-message></p>
       <form method="dialog"><button>Cancel</button><button type="button" data-stop>Stop tracking</button></form>
-    </dialog>`;
+    </dialog>
+    <dialog data-decision aria-labelledby="decision-heading"></dialog>`;
   const find = (selector) => document.querySelector(selector);
   const queue = find("aside");
   const rows = new Map();
@@ -114,10 +118,7 @@ export const mountSampleWorkspace = () => {
     const draft = draftFor(guide);
     // Compare against the editor's normalized initial document, including marks.
     const unchanged = active ? active.editor.state.doc.eq(active.readerDoc) : !guide.draftFact;
-    return documentationHealth({
-      id: guide.id, entries, draft: { document: draft }, published: { document: sampleDocument(guide) },
-      draftRevision: unchanged ? "sample" : "edited", publishedRevision: "sample",
-    });
+    return review.inspect(guide, draft, unchanged);
   };
   const refresh = () => {
     let attention = 0;
@@ -125,7 +126,7 @@ export const mountSampleWorkspace = () => {
       const state = health(guide);
       if (state.draft.accuracy !== "current" || state.publication !== "published") attention++;
       row.setAttribute("aria-pressed", String(guide === selected));
-      row.querySelector("span").textContent = view === "reader" ? "Published" : label(state);
+      row.querySelector("span").textContent = view === "reader" ? "Published" : publicationLabel[state.publication] + (state.later ? " · Later" : "");
       const tag = row.querySelector("small");
       const copy = view === "reader" ? state.readers : state.draft;
       tag.dataset.accuracy = copy.accuracy;
@@ -140,8 +141,13 @@ export const mountSampleWorkspace = () => {
     if (!editors.has(selected)) {
       const element = document.createElement("div");
       find("[data-editors]").append(element);
+      const guide = selected;
       const editor = createWriterEditor({
-        element, assetById: new Map(), content: sampleDocument(selected, selected.draftFact), onUpdate: refresh,
+        element, assetById: new Map(), content: sampleDocument(guide, guide.draftFact),
+        onUpdate: () => {
+          review.edited(guide);
+          refresh();
+        },
       });
       installHighlights(editor);
       editors.set(selected, { element, editor, readerDoc: editor.schema.nodeFromJSON(sampleDocument(selected)) });
@@ -177,12 +183,23 @@ export const mountSampleWorkspace = () => {
     }
     refresh();
   };
+  const controls = createReviewControls({
+    articles, entries, health, review, draftFor,
+    navigate(guide, destination = view) {
+      selected = guide;
+      if (destination !== view && view === "health") dashboard.leave();
+      view = destination;
+      render();
+      find("[data-title]").focus();
+    },
+  });
   const dashboard = createDashboard({
+    controls,
     articles, entries, health, render, draftFor, selectGuide: (guide) => { selected = guide; },
   });
 
   const writerHealth = createWriterHealth({
-    articles, entries, dashboard, health,
+    articles, entries, dashboard, health, controls,
     current: () => ({ guide: selected, editor: editors.get(selected).editor }),
   });
 
@@ -197,6 +214,7 @@ export const mountSampleWorkspace = () => {
       find("dialog").showModal();
     } else if (guide || next) {
       if (guide) selected = articles.find((article) => article.id === guide);
+      controls.select(selected);
       if (next) {
         if (view === "health") dashboard.leave();
         view = next;
@@ -215,6 +233,8 @@ export const mountSampleWorkspace = () => {
     event.target.returnValue = "";
     for (const { editor } of editors.values()) editor.destroy();
     editors.clear();
+    review.reset();
+    controls.clear();
     writerHealth.reset();
     dashboard.reset();
     entries.splice(0, entries.length, ...sampleCenter().entries);

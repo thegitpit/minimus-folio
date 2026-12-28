@@ -36,7 +36,7 @@ export const comparison = (before = "", after = "") => {
   return line;
 };
 
-const showChanges = (detail, guide, draft) => {
+export const showChanges = (detail, guide, draft) => {
   const { changes } = compileRevisionComparison({
     baseline: { immutable: true, document: sampleDocument(guide) },
     current: { document: draft },
@@ -50,7 +50,7 @@ const showChanges = (detail, guide, draft) => {
   if (!changes.length) detail.append(element("p", "Check formatting in Writer."));
 };
 
-export const createDashboard = ({ articles, entries, health, selectGuide, render, draftFor }) => {
+export const createDashboard = ({ controls: decisions, articles, entries, health, selectGuide, render, draftFor }) => {
   const find = (selector) => document.querySelector(selector);
   const controls = find("[data-dashboard]");
   const facts = find("[data-facts]");
@@ -105,6 +105,7 @@ export const createDashboard = ({ articles, entries, health, selectGuide, render
     try {
       const checked = workflowEntries({ version: 1, entries: proposed });
       entries.splice(0, entries.length, ...checked);
+      decisions.clear();
     } catch (cause) {
       error.textContent = cause.message;
       return;
@@ -155,6 +156,7 @@ export const createDashboard = ({ articles, entries, health, selectGuide, render
         confirmation.querySelector("[data-stop]").onclick = () => {
           entries.splice(entries.indexOf(entry), 1);
           names.delete(entry.id);
+          decisions.clear();
           confirmation.close();
           render();
           find("[data-notice]").textContent = "Fact removed from tracking. Article text is unchanged.";
@@ -177,17 +179,22 @@ export const createDashboard = ({ articles, entries, health, selectGuide, render
     const states = new Map(articles.map((guide) => [guide, health(guide)]));
     const matching = (key) => articles.filter((guide) => {
       const state = states.get(guide);
-      if (key === "approval") return state.publication === "needs-approval";
+      if (key === "approval") return state.reviewable;
+      if (key === "ready") return state.publication === "ready-to-publish";
+      if (key === "later") return state.later;
       return key === "all" || state.draft.accuracy === key;
     });
     const outdated = matching("outdated");
     const pending = matching("approval").length;
+    const ready = matching("ready").length;
     const behind = [...states.values()].filter((state) => state.readers.accuracy === "outdated").length;
     find("[data-summary]").textContent = (outdated.length === 1 ? "1 outdated draft" : outdated.length + " outdated drafts")
-      + " · " + pending + (pending === 1 ? " revision needs approval." : " revisions need approval.");
+      + " · " + pending + (pending === 1 ? " revision needs approval" : " revisions need approval")
+      + (ready ? " · " + ready + " ready to publish" : "");
     const start = find("[data-review]");
     start.hidden = !outdated.length;
     start.onclick = () => {
+      decisions.begin(outdated);
       filter = "outdated";
       selectGuide(outdated[0]);
       render();
@@ -208,6 +215,8 @@ export const createDashboard = ({ articles, entries, health, selectGuide, render
       button.setAttribute("aria-pressed", String(key === filter));
       button.onclick = () => {
         filter = key === filter ? "all" : key;
+        decisions.clear();
+        if (["outdated", "approval", "later", "needs-checking"].includes(filter)) decisions.begin(matching(filter));
         render();
       };
     }
@@ -220,7 +229,7 @@ export const createDashboard = ({ articles, entries, health, selectGuide, render
 
   const details = (detail, guide, state) => {
     detail.append(element("p", "Draft · " + accuracy[state.draft.accuracy] + "  /  Reader copy · " + accuracy[state.readers.accuracy]));
-    if (state.publication === "needs-approval") showChanges(detail, guide, draftFor(guide));
+    if (state.publication !== "published") showChanges(detail, guide, draftFor(guide));
     for (const finding of state.draft.findings) {
       const entry = entries.find((item) => item.id === finding.factId);
       const card = factCard(entry);
@@ -243,6 +252,7 @@ export const createDashboard = ({ articles, entries, health, selectGuide, render
     open.className = "sample-primary";
     const reader = element("button", "View reader copy");
     reader.dataset.view = "reader";
+    decisions.render(detail, guide, state);
     detail.append(open, reader);
     if (filter === "outdated") {
       const outdated = articles.filter((item) => health(item).draft.accuracy === "outdated");

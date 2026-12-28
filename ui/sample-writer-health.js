@@ -77,7 +77,10 @@ export const createWriterHealth = ({ entries, articles, dashboard, health, contr
   setExpanded(!compact.matches);
   toggle.onclick = () => {
     setExpanded(panel.hidden);
-    if (!panel.hidden && compact.matches) panel.scrollIntoView({ block: "start" });
+    if (!panel.hidden) {
+      panel.focus();
+      if (compact.matches) panel.scrollIntoView({ block: "start" });
+    }
   };
   track.onclick = () => {
     const { editor, guide } = current();

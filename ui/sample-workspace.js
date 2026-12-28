@@ -1,3 +1,4 @@
+import { createWriterHealth, installHighlights } from "./sample-writer-health.js";
 import { createWriterEditor } from "../writer-engine.js";
 import { documentationHealth } from "../scripts/documentation-health.js";
 import { sampleCenter, sampleDocument } from "./sample-center.js";
@@ -53,11 +54,21 @@ export const mountSampleWorkspace = () => {
               <button data-command="toggleItalic">Italic</button>
               <button data-command="undo">Undo</button>
               <button data-command="redo">Redo</button>
-              <button data-view="health">Review in Health →</button>
+              <button data-track>Track this fact</button>
+              <button data-panel-toggle aria-controls="writer-health" aria-expanded="true">Health</button>
             </div>
+            <div role="status" data-writer-message></div>
             <div data-editors></div>
           </div>
         </section>
+        <div class="sample-health-column" hidden>
+          <div id="writer-health" data-writer-health role="region" aria-label="Article health">
+            <h2>Article health</h2>
+            <div data-results></div>
+            <details data-checks><summary>Writing &amp; links</summary><div></div></details>
+            <button data-view="health">Review in Health →</button>
+          </div>
+        </div>
       </div>
       <a href="?">Exit sample and open Folio</a>
     </main>
@@ -121,6 +132,7 @@ export const mountSampleWorkspace = () => {
       tag.textContent = accuracy[copy.accuracy];
     }
     find("[data-count]").textContent = String(attention);
+    if (view === "writer") writerHealth.update();
   };
 
   // Retain one editor per opened guide so navigation preserves selections and undo history.
@@ -131,6 +143,7 @@ export const mountSampleWorkspace = () => {
       const editor = createWriterEditor({
         element, assetById: new Map(), content: sampleDocument(selected, selected.draftFact), onUpdate: refresh,
       });
+      installHighlights(editor);
       editors.set(selected, { element, editor, readerDoc: editor.schema.nodeFromJSON(sampleDocument(selected)) });
     }
     for (const [guide, item] of editors) item.element.hidden = guide !== selected;
@@ -149,6 +162,7 @@ export const mountSampleWorkspace = () => {
     }
     find("[data-title]").textContent = selected.title;
     find("[data-writing]").hidden = !writing;
+    find(".sample-health-column").hidden = !writing;
     const detail = find("[data-detail]");
     detail.replaceChildren();
     if (writing) openEditor();
@@ -167,10 +181,16 @@ export const mountSampleWorkspace = () => {
     articles, entries, health, render, draftFor, selectGuide: (guide) => { selected = guide; },
   });
 
+  const writerHealth = createWriterHealth({
+    articles, entries, dashboard, health,
+    current: () => ({ guide: selected, editor: editors.get(selected).editor }),
+  });
+
   document.body.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
-    const { guide, view: next, command } = button.dataset;
+    const { view: next, command } = button.dataset;
+    const guide = button.dataset.guide || button.dataset.related;
     if (command) {
       editors.get(selected).editor.chain().focus()[command]().run();
     } else if (button.hasAttribute("data-reset")) {
@@ -195,6 +215,7 @@ export const mountSampleWorkspace = () => {
     event.target.returnValue = "";
     for (const { editor } of editors.values()) editor.destroy();
     editors.clear();
+    writerHealth.reset();
     dashboard.reset();
     entries.splice(0, entries.length, ...sampleCenter().entries);
     find("[data-editors]").replaceChildren();

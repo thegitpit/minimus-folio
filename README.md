@@ -640,6 +640,10 @@ In **Documentation Health**, filter draft accuracy separately from **Needs appro
 
 Open **Tracked facts** to add, edit, relink or stop tracking a statement. Changing the share link expiration rechecks both linked guides without rewriting either one. **Untracked** shows guides with no linked statements. Wording that needs human judgment appears under **Needs checking**.
 
+In **Writer**, open **Health** to inspect a highlighted sentence, apply a known correction or jump to another guide that tracks the same fact. **Undo** reverses the correction. Repeated or uncertain wording needs manual review. **Writing & links** lists local checks for the current draft.
+
+Select one complete sentence (20–400 characters) in a paragraph and choose **Track this fact**. Review the wording and linked guides before saving. For example, in **Export a report** select “Reports download as CSV files.” to try tracking a new fact.
+
 Sample changes live in memory until you reset, reload or leave. The sample uses the Writer editor with a limited toolbar. It does not open a center folder, approve revisions or publish. A normal build excludes the workspace, even with the query parameter.
 
 ### Checks and packaging

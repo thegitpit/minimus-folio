@@ -7,20 +7,20 @@ export const accuracy = {
   outdated: "Outdated", "needs-checking": "Needs checking", untracked: "Untracked", current: "Current",
 };
 
-const element = (tag, text) => {
+export const element = (tag, text) => {
   const node = document.createElement(tag);
   node.textContent = text;
   return node;
 };
 
-const action = (text, click) => {
+export const action = (text, click) => {
   const button = element("button", text);
   button.addEventListener("click", click);
   return button;
 };
 
 // Highlight the changed span without interpreting either copy as markup.
-const comparison = (before = "", after = "") => {
+export const comparison = (before = "", after = "") => {
   const line = document.createElement("p");
   const left = before.split(" "), right = after.split(" ");
   let start = 0, end = 0;
@@ -62,11 +62,11 @@ export const createDashboard = ({ articles, entries, health, selectGuide, render
   let nextId = 1;
   let returnFilter = "all";
 
-  const edit = (entry, guide) => {
+  const edit = (entry, guide, statement = "") => {
     editing = entry;
     form.reset();
     form.elements.title.value = entry ? names.get(entry.id) : "";
-    form.elements.statement.value = entry?.statement ?? "";
+    form.elements.statement.value = entry?.statement ?? statement;
     form.elements.kind.value = entry?.kind ?? "limit";
     find("[data-fact-heading]").textContent = entry ? "Edit tracked fact" : "Track a fact";
     find("[data-error]").textContent = "";
@@ -76,7 +76,7 @@ export const createDashboard = ({ articles, entries, health, selectGuide, render
       check.type = "checkbox";
       check.name = "guide";
       check.value = id;
-      check.checked = entry ? entry.articles.includes(id) : guide?.id === id;
+      check.checked = Boolean(entry?.articles.includes(id) || guide?.id === id);
       label.append(check, " " + title);
       return label;
     }));
@@ -114,7 +114,8 @@ export const createDashboard = ({ articles, entries, health, selectGuide, render
     dialog.close();
     if (filter !== "facts") filter = "all";
     render();
-    find("[data-notice]").textContent = title + " saved. Linked guides rechecked. Article text is unchanged.";
+    const notice = find("[data-dashboard]").hidden ? "[data-writer-message]" : "[data-notice]";
+    find(notice).textContent = title + " saved. Linked guides rechecked. Article text is unchanged.";
   });
   find("[data-cancel-fact]").onclick = () => dialog.close();
 
@@ -267,5 +268,5 @@ export const createDashboard = ({ articles, entries, health, selectGuide, render
     returnFilter = filter === "facts" ? "all" : filter;
     filter = "all";
   };
-  return { update, details, reset, leave };
+  return { update, details, reset, leave, edit, factName: (id) => names.get(id) };
 };

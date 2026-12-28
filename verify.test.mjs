@@ -13253,3 +13253,192 @@ test("D03 shared reader frame keeps published bytes and an inert preview", async
     await rm(portableOut, { recursive: true, force: true });
   });
 });
+
+test("D05 Site Design preview matches published pages and download republishes a disposable copy", async () => {
+  const source = await readFile("scripts/reader-content.js", "utf8");
+  assert.doesNotMatch(source, /from ["']node:/);
+  const { build } = await import("esbuild");
+  await build({ entryPoints: ["scripts/reader-content.js"], bundle: true, platform: "browser", write: false });
+  await build({ entryPoints: ["ui/design-preview.js"], bundle: true, platform: "browser", write: false });
+  const { buildDesignPreviewPage } = await import("./ui/design-preview.js");
+  const { compileCenterTheme } = await import("./center-folder.js");
+
+  await withPublishDirs(async (center, out) => {
+    await copyDesignSample(center);
+    const theme = {
+      version: 1,
+      background: "#abcdef",
+      text: "#111111",
+      link: "#222222",
+      font: "sans",
+      layout: "sidebar",
+      logo: DESIGN_SAMPLE_HASH,
+    };
+    await writeFile(join(center, "theme.json"), `${JSON.stringify(theme, null, 2)}\n`);
+    const before = await readFile(join(center, "theme.json"));
+    publishDesignCenter(center, out, ["--base", "/"]);
+    const catalog = JSON.parse(await readFile(join(center, "catalog.json"), "utf8"));
+    const articles = [];
+    for (const row of catalog.articles) {
+      const review = JSON.parse(await readFile(join(center, "articles", `${row.id}.json`), "utf8"));
+      articles.push({
+        id: row.id,
+        title: review.article.title,
+        path: row.path,
+        category: row.category,
+        updated: row.updated,
+        publishable: review.publishable === true,
+        document: review.document.value,
+        related: review.related || [],
+      });
+    }
+    const imageSrc = (hash) => hash === DESIGN_SAMPLE_HASH ? `/images/${hash}.png` : "";
+    const preview = {
+      siteTitle: catalog.title,
+      articles,
+      theme,
+      imageHashes: [DESIGN_SAMPLE_HASH],
+      imageSrc,
+      logoSrc: imageSrc(DESIGN_SAMPLE_HASH),
+      articleId: "folio-save-a-draft",
+      categoryName: "Writing",
+      categoryDescriptions: catalog.categoryDescriptions,
+      helpUrl: catalog.helpUrl,
+      siteLinks: catalog.siteLinks,
+      locale: catalog.locale,
+      description: catalog.description,
+    };
+    const home = buildDesignPreviewPage({ ...preview, view: "home" });
+    const category = buildDesignPreviewPage({ ...preview, view: "category" });
+    const article = buildDesignPreviewPage({ ...preview, view: "article" });
+    const publishedHome = await readFile(join(out, "index.html"), "utf8");
+    const publishedCategory = await readFile(join(out, "categories/writing/index.html"), "utf8");
+    const publishedArticle = await readFile(join(out, "save-a-draft/index.html"), "utf8");
+    const withoutSearchScript = (html) => html.replace(/<script src="[^"]*search-index\.js"><\/script>\n/u, "");
+    for (const [previewHtml, publishedHtml] of [[home, publishedHome], [category, publishedCategory], [article, publishedArticle]]) {
+      assert.match(previewHtml, /--folio-background: #abcdef/);
+      assert.match(publishedHtml, /--folio-background: #abcdef/);
+      assert.match(previewHtml, /class="layout-sidebar"/);
+      assert.match(publishedHtml, /class="layout-sidebar"/);
+      assert.match(previewHtml, /class="site-logo"/);
+      assert.match(publishedHtml, /class="site-logo"/);
+      assert.doesNotMatch(previewHtml, /<script/);
+      assert.equal(previewHtml, withoutSearchScript(publishedHtml));
+    }
+    assert.match(home, /<h1>Minimus Folio Help Center<\/h1>/);
+    assert.match(publishedHome, /<h1>Minimus Folio Help Center<\/h1>/);
+    assert.match(home, /Get help/);
+    assert.doesNotMatch(home, /<nav class="breadcrumbs"/);
+    assert.match(category, /<h1>Writing<\/h1>/);
+    assert.match(article, /<h1>Save a draft in Minimus Folio<\/h1>/);
+    assert.equal(article.includes("Review a draft before sharing"), false);
+
+    const compiled = compileCenterTheme({ ...theme, imageHashes: [DESIGN_SAMPLE_HASH] });
+    const copy = `${center}-copy`;
+    const copyOut = `${out}-copy`;
+    await cp(center, copy, { recursive: true });
+    await writeFile(join(copy, "theme.json"), compiled.bytes);
+    await mkdir(copyOut);
+    publishDesignCenter(copy, copyOut, ["--base", "/"]);
+    assert.equal(await readFile(join(copyOut, "index.html"), "utf8"), publishedHome);
+    assert.deepEqual(await readFile(join(center, "theme.json")), before);
+    await rm(copy, { recursive: true, force: true });
+    await rm(copyOut, { recursive: true, force: true });
+    assert.equal(await readFile(join(root, "reader-content.js"), "utf8"), source);
+  });
+});
+
+test("D05 browser Site Design keeps the Writer selection and leaves the center unchanged", async (t) => {
+  const server = createDemoServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => closeListeningServer(server));
+  const browser = await chromium.launch({ timeout: 15000 });
+  t.after(() => closeBrowser(browser));
+  const context = await browser.newContext({ acceptDownloads: true });
+  await context.addInitScript(() => {
+    window.showDirectoryPicker = async () => {
+      const root = await navigator.storage.getDirectory();
+      return root.getDirectoryHandle("Sample center");
+    };
+    FileSystemFileHandle.prototype.move = undefined;
+  });
+  const page = await context.newPage();
+  const errors = [];
+  const requests = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("request", (request) => {
+    const url = request.url();
+    if (!url.startsWith(origin) && !url.startsWith("blob:") && !url.startsWith("data:")) requests.push(url);
+  });
+  await page.goto(origin);
+  const sampleRoot = resolve("demo/sample-center");
+  const sampleFiles = {
+    catalog: await readFile(join(sampleRoot, "catalog.json"), "utf8"),
+    articles: Object.fromEntries(await Promise.all([
+      "folio-save-a-draft", "folio-publish-a-help-center", "folio-check-a-publish",
+      "folio-rollback-a-publish", "folio-run-the-local-workflow", "folio-review-a-draft", "folio-share-a-draft",
+    ].map(async (id) => [id, await readFile(join(sampleRoot, "articles", `${id}.json`), "utf8")]))),
+    hash: DESIGN_SAMPLE_HASH,
+    image: [...await readFile(join(sampleRoot, "images", DESIGN_SAMPLE_HASH))],
+  };
+  await page.evaluate(async (files) => {
+    const storage = await navigator.storage.getDirectory();
+    const folder = await storage.getDirectoryHandle("Sample center", { create: true });
+    const articles = await folder.getDirectoryHandle("articles", { create: true });
+    const images = await folder.getDirectoryHandle("images", { create: true });
+    const write = async (directory, name, data) => {
+      const handle = await directory.getFileHandle(name, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(data);
+      await writable.close();
+    };
+    await write(folder, "catalog.json", files.catalog);
+    for (const [id, text] of Object.entries(files.articles)) await write(articles, `${id}.json`, text);
+    await write(images, files.hash, Uint8Array.from(files.image));
+  }, sampleFiles);
+  await page.locator('[data-action="articles"]:visible').click();
+  await page.getByRole("button", { name: "Open center folder", exact: true }).click();
+  await expect(page.locator("[data-writer-title]")).toBeVisible();
+  const writerTitle = await page.locator("[data-writer-title]").textContent();
+  if (!await page.locator("[data-articles-dialog]").evaluate((dialog) => dialog.open)) {
+    await page.locator('[data-action="articles"]:visible').click();
+  }
+  await page.getByRole("button", { name: "Site Design", exact: true }).click();
+  const design = page.locator("[data-site-design]");
+  await expect(design).toBeVisible();
+  await expect(design.locator("[data-site-design-frame]")).toBeVisible();
+  await expect(design.locator("[data-site-design-frame]")).toHaveAttribute("sandbox", "");
+  await design.locator("[data-site-design-background]").fill("#abcdef");
+  await design.locator(`[data-site-design-logo][value="${DESIGN_SAMPLE_HASH}"]`).check();
+  await design.locator("[data-site-design-font]").selectOption("sans");
+  await expect(design.locator(`[data-site-design-logo][value="${DESIGN_SAMPLE_HASH}"]`)).toBeChecked();
+  await design.locator("[data-site-design-view='article']").click();
+  await design.locator("[data-site-design-width='390']").click();
+  const frame = design.frameLocator("[data-site-design-frame]");
+  await expect(frame.locator("h1")).toContainText("Save a draft");
+  await expect(frame.locator("html")).toHaveCSS("--folio-background", "#abcdef");
+  await expect(frame.locator(".site-logo")).toBeVisible();
+  await expect(frame.getByRole("link", { name: "Get help" })).toBeVisible();
+  await expect(design.locator(`[data-site-design-logo][value="${DESIGN_SAMPLE_HASH}"]`)).toBeChecked();
+  const downloadPromise = page.waitForEvent("download");
+  await design.getByRole("button", { name: "Download theme.json", exact: true }).click();
+  const download = await downloadPromise;
+  assert.equal(download.suggestedFilename(), "theme.json");
+  await design.getByRole("button", { name: "Back to Writer", exact: true }).click();
+  await expect(design).toBeHidden();
+  await expect(page.locator("[data-writer-title]")).toHaveText(writerTitle);
+  const savedTheme = await page.evaluate(async () => {
+    const storage = await navigator.storage.getDirectory();
+    const folder = await storage.getDirectoryHandle("Sample center");
+    try {
+      const handle = await folder.getFileHandle("theme.json");
+      return await (await handle.getFile()).text();
+    } catch {
+      return "";
+    }
+  });
+  assert.equal(savedTheme, "");
+  assert.deepEqual(errors, []);
+  assert.deepEqual(requests, []);
+});

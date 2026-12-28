@@ -112,6 +112,8 @@ An optional `theme.json` beside `catalog.json` sets the page frame. `background`
 
 From **Choose an article**, open the center folder and use **Published page** to edit that file, including the layout. **Save theme** writes `theme.json`. A read-only folder downloads the file instead. Choose **Preview** in that layout menu and save, then open **Preview** to see the preview layout in Writer. Republish to see it on the public page.
 
+**Site Design** opens from **Published page** after a center folder is open. Choose a verified image already in the center, change the v1 colors and layout, and preview the home, category, and article pages at desktop, tablet, and phone widths. **Download theme.json** saves a compatible file. The center folder stays unchanged until you place that file beside `catalog.json` and publish. Site Design does not upload a new image.
+
 Use a fresh output directory when upgrading from Folio 1.0. Folio builds and verifies the site beside the output before installing it. Keep the generated `.folio-publish-manifest` so later publishes can verify and replace the site. Folio refuses to replace an output with local edits or extra files, and names the first one it finds. It keeps `CNAME`, `.nojekyll`, and `.git` in place, so the output can be a GitHub Pages checkout. It ignores `.DS_Store`.
 
 A publish stops when it would remove three or more articles and more than half of the site, which usually means a folder is missing. Add `--allow-removals` when you mean it.

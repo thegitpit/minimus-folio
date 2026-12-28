@@ -1,4 +1,5 @@
 import { mountSampleWorkspace } from "./ui/sample-workspace.js";
+import { createSiteDesign } from "./ui/site-design.js";
 import { guides, PRACTICE_MISTAKE, guideHTML, earlierRevision, related, catalog, SAMPLE_COMPARISON_ORIGIN } from "./guides.js";
 import { createDraftSummary, writeDraftSummary, removeDraftSummary, readDraftSummary, TEMPLATE_DOCUMENT_IDS } from "./draft-summary.js";
 import { compileArticleHealth, linkAuthorityForDocument } from "./article-health.js";
@@ -308,6 +309,7 @@ import {
   const managedDialog = document.querySelector("[data-managed-dialog]");
   const managedNote = document.querySelector("[data-managed-note]");
   const articlesDialog = document.querySelector("[data-articles-dialog]");
+  const siteDesignRoot = document.querySelector("[data-site-design]");
   const articlesResetConfirmation = document.querySelector("[data-reset-confirmation]");
   const articlesResetSaveState = document.querySelector("[data-reset-save-state]");
   const articlesImportInput = document.querySelector("[data-import-draft-input]");
@@ -3784,6 +3786,58 @@ import {
     });
   }
 
+  let siteDesignReturn = null;
+  const siteDesign = createSiteDesign({
+    root: siteDesignRoot,
+    getSession: async () => {
+      const folder = centerFolderContext;
+      if (!folder?.themeFilesystem) return { ready: false };
+      const theme = await readCenterTheme(folder.themeFilesystem);
+      const images = (folder.galleryImages || []).map((image) => ({
+        hash: image.hash,
+        alt: image.alt || "",
+        bytes: image.bytes,
+        contentType: image.contentType || "image/png",
+      }));
+      const current = (folder.previewArticles || []).find((article) => article.id === currentDocumentId && article.publishable);
+      return {
+        ready: true,
+        siteTitle: folder.catalog?.title || folder.folderName || "Help Center",
+        theme: theme.effective || theme.values,
+        articles: folder.previewArticles || [],
+        categoryDescriptions: folder.catalog?.categoryDescriptions || {},
+        images,
+        screenshotSlots: folder.screenshotSlots || [],
+        articleId: current?.id || "",
+        categoryName: current?.category || "",
+        helpUrl: folder.catalog?.helpUrl || "",
+        siteLinks: folder.catalog?.siteLinks || [],
+        locale: folder.catalog?.locale || "",
+        description: folder.catalog?.description || "",
+      };
+    },
+    onClose: () => {
+      const back = siteDesignReturn;
+      siteDesignReturn = null;
+      if (!back) return;
+      if (back.surface) showSurface(back.surface, { preserveDrawer: true });
+      window.scrollTo(0, back.scroll || 0);
+      const entry = document.querySelector("[data-action='open-site-design']");
+      if (articlesDialog && !articlesDialog.open) openArticlesDialog();
+      entry?.focus();
+    },
+  });
+  const openSiteDesign = async () => {
+    siteDesignReturn = {
+      documentId: currentDocumentId,
+      surface: currentSurface,
+      scroll: window.scrollY,
+    };
+    if (articlesDialog?.open) articlesDialog.close();
+    if (toast) toast.hidden = true;
+    await siteDesign.open();
+  };
+
   const revokeScreenshotUrls = (folder) => {
     const urls = folder?.screenshotUrls;
     if (!urls) return;
@@ -3984,6 +4038,18 @@ import {
         category: article.catalogRow?.category || "",
         publishable: article.publishable === true,
       })),
+      previewArticles: opened.articles.map((article) => ({
+        id: article.id,
+        title: article.title || article.id,
+        path: article.catalogRow?.path || "",
+        category: article.catalogRow?.category || "",
+        updated: article.catalogRow?.updated || "",
+        publishable: article.publishable === true,
+        document: article.document,
+        related: article.metadata?.related || [],
+        metadata: article.metadata,
+      })),
+      galleryImages: opened.galleryImages || [],
       layout: "stack",
       ...figures,
       queueArticles: opened.articles.map(articleForReviewQueue),
@@ -5516,6 +5582,9 @@ import {
     if (action === "articles") {
       if (mobileHeaderMedia.matches) setMobileHeaderDisclosure(false);
       openArticlesDialog();
+    }
+    if (action === "open-site-design") {
+      void openSiteDesign();
     }
     if (action === "toggle-mobile-header") setMobileHeaderDisclosure(mobileHeaderPanel.hidden);
     if (action === "toggle-changelog") toggleChangelog();

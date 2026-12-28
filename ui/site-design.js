@@ -1,0 +1,259 @@
+import { compileCenterTheme } from "../center-folder.js";
+import { downloadBlob } from "./export-drawer.js";
+import { buildDesignPreviewPage, designPreviewSummary, effectiveDesignTheme } from "./design-preview.js";
+
+const WIDTHS = [1280, 768, 390];
+
+const fieldValue = (root, name) => root.querySelector(`[data-site-design-${name}]`)?.value ?? "";
+
+const bytesToDataUrl = (bytes, type) => {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  let binary = "";
+  for (const value of view) binary += String.fromCharCode(value);
+  return `data:${type || "image/png"};base64,${btoa(binary)}`;
+};
+
+export const createSiteDesign = ({
+  root,
+  getSession,
+  onClose,
+} = {}) => {
+  if (!root) return { open() {}, close() {}, isOpen: () => false };
+
+  const frameScroll = root.querySelector("[data-site-design-frame-scroll]");
+  const summary = root.querySelector("[data-site-design-summary]");
+  const status = root.querySelector("[data-site-design-status]");
+  const logoList = root.querySelector("[data-site-design-logos]");
+  const empty = root.querySelector("[data-site-design-empty]");
+  const workspace = root.querySelector("[data-site-design-workspace]");
+  let session = null;
+  let view = "home";
+  let width = 1280;
+
+  const currentFields = () => ({
+    background: fieldValue(root, "background"),
+    text: fieldValue(root, "text"),
+    link: fieldValue(root, "link"),
+    font: fieldValue(root, "font") || "serif",
+    layout: fieldValue(root, "layout") || "stack",
+    logo: root.querySelector("[data-site-design-logo]:checked")?.value || "",
+  });
+
+  const paintSwatches = () => {
+    for (const name of ["background", "text", "link"]) {
+      const input = root.querySelector(`[data-site-design-${name}]`);
+      const swatch = root.querySelector(`[data-site-design-swatch="${name}"]`);
+      const picker = root.querySelector(`[data-site-design-picker="${name}"]`);
+      const value = input?.value.trim() || "";
+      const valid = /^#[0-9A-Fa-f]{6}$/u.test(value);
+      if (swatch) swatch.style.background = valid ? value : "transparent";
+      if (picker && valid) picker.value = value.toLowerCase();
+    }
+  };
+
+  const renderLogos = (selected = "") => {
+    if (!logoList) return;
+    const images = session?.images || [];
+    const none = document.createElement("label");
+    none.className = "site-design__logo";
+    const noneInput = document.createElement("input");
+    noneInput.type = "radio";
+    noneInput.name = "site-design-logo";
+    noneInput.dataset.siteDesignLogo = "";
+    noneInput.value = "";
+    noneInput.checked = !selected;
+    const noneText = document.createElement("span");
+    noneText.textContent = "No logo";
+    none.append(noneInput, noneText);
+    const items = [none];
+    for (const image of images) {
+      const label = document.createElement("label");
+      label.className = "site-design__logo";
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "site-design-logo";
+      input.dataset.siteDesignLogo = "";
+      input.value = image.hash;
+      input.checked = image.hash === selected;
+      const img = document.createElement("img");
+      img.src = image.url;
+      img.alt = image.alt || "Center image";
+      const text = document.createElement("span");
+      text.textContent = image.alt || image.hash.slice(0, 12);
+      label.append(input, img, text);
+      items.push(label);
+    }
+    logoList.replaceChildren(...items);
+    const note = root.querySelector("[data-site-design-logo-note]");
+    if (note) {
+      note.textContent = images.length
+        ? "Choose a verified image already in this center. Site Design does not upload a new file."
+        : "This center has no verified image to use as a logo.";
+    }
+  };
+
+  const previewFrame = () => {
+    let frame = root.querySelector("[data-site-design-frame]");
+    if (frame || !frameScroll) return frame;
+    frame = document.createElement("iframe");
+    frame.className = "site-design__frame";
+    frame.dataset.siteDesignFrame = "";
+    frame.title = "Published page preview";
+    frame.setAttribute("sandbox", "");
+    frameScroll.append(frame);
+    return frame;
+  };
+
+  const renderPreview = () => {
+    const frame = previewFrame();
+    if (!session || !frame) return;
+    const fields = currentFields();
+    const images = session.images || [];
+    const hashes = images.map((image) => image.hash);
+    const byHash = new Map(images.map((image) => [image.hash, image.url]));
+    const html = buildDesignPreviewPage({
+      view,
+      siteTitle: session.siteTitle,
+      articles: session.articles,
+      categoryDescriptions: session.categoryDescriptions,
+      theme: fields,
+      imageHashes: hashes,
+      imageSrc: (hash) => byHash.get(hash) || "",
+      logoSrc: byHash.get(fields.logo) || "",
+      categoryName: session.categoryName,
+      articleId: session.articleId,
+      screenshotSlots: session.screenshotSlots,
+      helpUrl: session.helpUrl,
+      siteLinks: session.siteLinks,
+      locale: session.locale,
+      description: session.description,
+    });
+    frame.style.width = `${width}px`;
+    frame.srcdoc = html;
+    const logo = images.find((image) => image.hash === fields.logo);
+    if (summary) {
+      summary.textContent = designPreviewSummary({
+        view,
+        theme: fields,
+        logoLabel: logo ? (logo.alt || logo.hash.slice(0, 12)) : "",
+        width,
+      });
+    }
+    paintSwatches();
+    root.querySelectorAll("[data-site-design-view]").forEach((button) => {
+      const active = button.dataset.siteDesignView === view;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+    root.querySelectorAll("[data-site-design-width]").forEach((button) => {
+      const active = Number(button.dataset.siteDesignWidth) === width;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+  };
+
+  const fillFields = (theme) => {
+    for (const name of ["background", "text", "link", "font", "layout"]) {
+      const input = root.querySelector(`[data-site-design-${name}]`);
+      if (input) input.value = theme[name] ?? "";
+    }
+    paintSwatches();
+  };
+
+  const open = async () => {
+    session = await getSession?.();
+    root.hidden = false;
+    document.body.dataset.siteDesignOpen = "true";
+    if (!session?.ready) {
+      if (empty) empty.hidden = false;
+      if (workspace) workspace.hidden = true;
+      root.querySelector("[data-site-design-back]")?.focus();
+      return;
+    }
+    if (empty) empty.hidden = true;
+    if (workspace) workspace.hidden = false;
+    const title = root.querySelector("[data-site-design-title]");
+    if (title) title.textContent = session.siteTitle;
+    session = {
+      ...session,
+      images: (session.images || []).map((image) => ({
+        ...image,
+        url: bytesToDataUrl(image.bytes, image.contentType),
+      })),
+    };
+    fillFields(session.theme);
+    renderLogos(session.theme?.logo || "");
+    view = "home";
+    width = 1280;
+    renderPreview();
+    root.querySelector("[data-site-design-back]")?.focus();
+  };
+
+  const close = () => {
+    root.querySelector("[data-site-design-frame]")?.remove();
+    root.hidden = true;
+    delete document.body.dataset.siteDesignOpen;
+    session = null;
+    onClose?.();
+  };
+
+  root.addEventListener("input", (event) => {
+    if (!session?.ready) return;
+    if (event.target.matches("[data-site-design-picker]")) {
+      const name = event.target.dataset.siteDesignPicker;
+      const input = root.querySelector(`[data-site-design-${name}]`);
+      if (input) input.value = event.target.value;
+    }
+    renderPreview();
+  });
+  root.addEventListener("change", () => {
+    if (session?.ready) renderPreview();
+  });
+  root.addEventListener("click", (event) => {
+    const action = event.target.closest("[data-action]")?.dataset.action;
+    if (action === "close-site-design") {
+      event.preventDefault();
+      close();
+      return;
+    }
+    if (action === "download-site-design") {
+      event.preventDefault();
+      if (!session?.ready) return;
+      const compiled = compileCenterTheme({
+        ...currentFields(),
+        imageHashes: (session.images || []).map((image) => image.hash),
+      });
+      downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme.json");
+      if (status) {
+        status.hidden = false;
+        status.textContent = "Downloaded theme.json. The center folder is unchanged. Place the file beside catalog.json, then publish to update the public site.";
+      }
+      return;
+    }
+    const viewButton = event.target.closest("[data-site-design-view]");
+    if (viewButton) {
+      view = viewButton.dataset.siteDesignView;
+      renderPreview();
+      return;
+    }
+    const widthButton = event.target.closest("[data-site-design-width]");
+    if (widthButton) {
+      width = Number(widthButton.dataset.siteDesignWidth) || 1280;
+      renderPreview();
+    }
+  });
+  root.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  });
+
+  return {
+    open,
+    close,
+    isOpen: () => !root.hidden,
+    currentTheme: () => effectiveDesignTheme(currentFields(), (session?.images || []).map((image) => image.hash)),
+    widths: WIDTHS,
+  };
+};

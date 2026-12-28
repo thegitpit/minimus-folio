@@ -628,7 +628,10 @@
             </label>
           </div>
           <p data-center-theme-status hidden role="status"></p>
-          <button class="quiet-button" type="button" data-action="save-center-theme">Save theme</button>
+          <div class="center-theme__actions">
+            <button class="quiet-button" type="button" data-action="save-center-theme">Save theme</button>
+            <button class="primary-soft" type="button" data-action="open-site-design">Site Design</button>
+          </div>
         </section>
         <div class="entry-dialog__footer">
           <input type="file" accept=".json,.md,.markdown,application/json,text/markdown" data-import-draft-input hidden />
@@ -736,5 +739,80 @@
     </dialog>
 
     <div class="toast" data-toast hidden role="status" aria-live="polite"></div>
+
+    <section class="site-design" data-site-design hidden aria-labelledby="site-design-heading">
+      <header class="site-design__top">
+        <button class="quiet-button" type="button" data-action="close-site-design" data-site-design-back>Back to Writer</button>
+        <div>
+          <p class="site-design__kicker">Site Design</p>
+          <h1 id="site-design-heading" data-site-design-title>Help Center</h1>
+        </div>
+        <p class="site-design__badge">Preview only</p>
+      </header>
+      <div class="site-design__empty" data-site-design-empty hidden>
+        <p>Open a center folder to preview its published pages. Site Design does not change the folder.</p>
+      </div>
+      <div class="site-design__workspace" data-site-design-workspace>
+        <aside class="site-design__inspector" aria-label="Design settings">
+          <label>Background
+            <span class="site-design__color">
+              <span data-site-design-swatch="background" aria-hidden="true"></span>
+              <input data-site-design-background spellcheck="false" autocomplete="off" />
+              <input type="color" data-site-design-picker="background" aria-label="Background color" />
+            </span>
+          </label>
+          <label>Text
+            <span class="site-design__color">
+              <span data-site-design-swatch="text" aria-hidden="true"></span>
+              <input data-site-design-text spellcheck="false" autocomplete="off" />
+              <input type="color" data-site-design-picker="text" aria-label="Text color" />
+            </span>
+          </label>
+          <label>Link
+            <span class="site-design__color">
+              <span data-site-design-swatch="link" aria-hidden="true"></span>
+              <input data-site-design-link spellcheck="false" autocomplete="off" />
+              <input type="color" data-site-design-picker="link" aria-label="Link color" />
+            </span>
+          </label>
+          <label>Font
+            <select data-site-design-font>
+              <option value="serif">Serif</option>
+              <option value="sans">Sans</option>
+            </select>
+          </label>
+          <label>Layout
+            <select data-site-design-layout>
+              <option value="stack">Stack</option>
+              <option value="sidebar">Sidebar</option>
+              <option value="preview">Preview</option>
+            </select>
+          </label>
+          <fieldset class="site-design__logos">
+            <legend>Logo</legend>
+            <p data-site-design-logo-note></p>
+            <div data-site-design-logos></div>
+          </fieldset>
+          <button class="primary-soft" type="button" data-action="download-site-design">Download theme.json</button>
+          <p data-site-design-status hidden role="status"></p>
+        </aside>
+        <div class="site-design__stage">
+          <div class="site-design__toolbar" role="toolbar" aria-label="Preview page and width">
+            <div role="group" aria-label="Page">
+              <button type="button" data-site-design-view="home" aria-pressed="true">Home</button>
+              <button type="button" data-site-design-view="category" aria-pressed="false">Category</button>
+              <button type="button" data-site-design-view="article" aria-pressed="false">Article</button>
+            </div>
+            <div role="group" aria-label="Preview width">
+              <button type="button" data-site-design-width="1280" aria-pressed="true">Desktop</button>
+              <button type="button" data-site-design-width="768" aria-pressed="false">Tablet</button>
+              <button type="button" data-site-design-width="390" aria-pressed="false">Phone</button>
+            </div>
+          </div>
+          <div class="site-design__frame-scroll" data-site-design-frame-scroll tabindex="0" aria-label="Published page preview"></div>
+          <p class="site-design__summary" data-site-design-summary></p>
+        </div>
+      </div>
+    </section>
   </body>
 </html>

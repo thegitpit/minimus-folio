@@ -55,6 +55,7 @@ await copyFile("scripts/canonical-json.js", out + "/canonical-json.js");
 await copyFile("scripts/screenshot-slot.js", out + "/screenshot-slot.js");
 await copyFile("scripts/site-theme.js", out + "/site-theme.js");
 await copyFile("scripts/reader-frame.js", out + "/reader-frame.js");
+await copyFile("scripts/reader-content.js", out + "/reader-content.js");
 // The capture pages serve the screenshot command, which the portable demo does not include.
 await cp("demo/sample-center", out + "/sample-center", {
   recursive: true,

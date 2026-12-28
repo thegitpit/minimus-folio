@@ -1,3 +1,5 @@
+import { patternLines, searchContent } from "./search-content.js";
+export { searchContent };
 import { createHash, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { hostname, uptime } from "node:os";
@@ -27,12 +29,6 @@ const HOST_FILES = new Map([[".git", ["file", "directory"]], ["CNAME", ["file"]]
 // macOS writes this file when a person opens the folder.
 const FINDER_FILE = ".DS_Store";
 export const PATTERN_REFERENCE_ID = "inbox-section-pattern-reference";
-const PATTERN_TEXT_KEYS = new Set([
-  "message", "body", "featureName", "readerOutcome", "importantLimit",
-  "question", "answer", "heading", "title", "summary", "purpose",
-  "whatToAdd", "instruction", "action", "startingArea", "destination",
-  "relatedArticle", "caption", "label", "text",
-]);
 
 const escapeHTML = (value) => String(value ?? "")
   .replaceAll("&", "&amp;")
@@ -149,42 +145,6 @@ const updatedStamp = (value) => {
   const text = String(value ?? "").trim();
   const parsed = Date.parse(text);
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : "";
-};
-
-const patternLines = (attrs) => {
-  const lines = [];
-  const push = (value) => {
-    const text = String(value ?? "").replace(/\s+/gu, " ").trim();
-    if (!text || lines.includes(text)) return;
-    lines.push(text);
-  };
-  push(attrs?.message);
-  const walk = (value, key) => {
-    if (typeof value === "string") {
-      if (!key || PATTERN_TEXT_KEYS.has(key)) push(value);
-      return;
-    }
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item, key);
-      return;
-    }
-    if (!value || typeof value !== "object") return;
-    for (const [childKey, child] of Object.entries(value)) {
-      if (childKey === "__proto__" || childKey === "constructor" || childKey === "prototype") continue;
-      walk(child, childKey);
-    }
-  };
-  const data = attrs?.patternData;
-  if (typeof data === "string") {
-    try {
-      walk(JSON.parse(data), "");
-    } catch {
-      push(data);
-    }
-  } else {
-    walk(data, "");
-  }
-  return lines;
 };
 
 const publishedLink = (href, base) => {
@@ -353,44 +313,6 @@ const publicArticleBlocks = ({ id, document }) => {
     rows.push({ type: "tableRow", content: [cell(name.text), cell(description.text.slice(3))] });
   }
   return blocks.map((block, index) => index === heading + 1 ? { type: "table", content: rows } : block);
-};
-
-export const searchContent = (document) => {
-  const headings = [];
-  const passages = [];
-  const add = (text, heading = false) => {
-    const passage = String(text).replace(/\s+/gu, " ").trim();
-    if (!passage) return;
-    passages.push(passage);
-    if (heading) headings.push(passage);
-  };
-  const walk = (node) => {
-    if (!node || typeof node !== "object") return;
-    const children = Array.isArray(node.content) ? node.content : [];
-    switch (node.type) {
-      case "paragraph":
-        if (node.attrs?.templateGuidance === true) break;
-        // Falls through to the other inline-text blocks.
-      case "heading":
-      case "codeBlock":
-        add(children.map((child) => child.type === "hardBreak" ? " " : child.text || "").join(""), node.type === "heading");
-        break;
-      case "assetBlock":
-        if (node.attrs?.alt) add(node.attrs.alt);
-        break;
-      case "patternBlock":
-        patternLines(node.attrs).forEach((line) => add(line));
-        break;
-      case "managedBlock":
-        if (node.attrs?.title) add(node.attrs.title);
-        if (node.attrs?.description) add(node.attrs.description);
-        break;
-      default:
-        children.forEach(walk);
-    }
-  };
-  walk(document);
-  return { headings, passages };
 };
 
 // The passages of a page Folio published, read back from its HTML. Related article titles are not part of the text.

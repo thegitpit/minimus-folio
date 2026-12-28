@@ -1,6 +1,6 @@
 // Finds and replaces the sentence an article uses to state a fact.
 import { articlePlainText } from "../article-package.js";
-import { searchContent } from "./publish-center.mjs";
+import { searchContent } from "./search-content.js";
 
 const SIMILAR = 0.8;
 

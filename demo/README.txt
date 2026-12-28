@@ -82,9 +82,12 @@ If that prefix repeats the start of an article path, the page keeps that
 address. With --base /help/, an article at /help/save is in the folder save.
 The HTML language follows
 locale in catalog.json. Each page has a short description and a canonical link.
-The output also includes sitemap.xml and robots.txt. Pages still do not load
-analytics or chat. A support article stays off the site while its confidence
-is work in progress.
+The output also includes sitemap.xml and robots.txt. sitemap.xml lists lastmod
+from each published article's updated time. A category uses the latest time of
+its articles, and the home page uses the latest time of all published articles.
+A missing or invalid time is left out. Pages still do not load analytics or
+chat. A support article stays off the site while its confidence is work in
+progress.
 Use categories and breadcrumbs to browse, or search by keyword or question.
 Results show a linked article title, category, and excerpt. Try searching
 for "How do I roll back a publish?"

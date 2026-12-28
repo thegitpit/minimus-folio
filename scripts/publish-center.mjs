@@ -1615,12 +1615,29 @@ ${body}`;
     add(file, renderMoved({ title, siteTitle, href: to, scriptSrc: siteFileHref(base, "moved.js"), lang }));
   }
   add("search-index.js", renderSearchScript(published));
-  const sitemapLocs = [
-    homeHref,
-    ...[...slugFor.values()].map((slug) => categoryHref(base, slug)),
-    ...published.map((article) => article.href),
-  ];
-  const sitemapBody = sitemapLocs.map((loc) => `  <url><loc>${escapeHTML(loc)}</loc></url>`).join("\n");
+  // lastmod is the published article stamp. Home and category rows use the latest stamp of the articles they list.
+  // An empty or unreadable stamp is left out, so publish does not invent a date.
+  const latestUpdated = (articles) => {
+    let latest = "";
+    for (const article of articles) {
+      const stamp = article.updated || "";
+      if (stamp && stamp > latest) latest = stamp;
+    }
+    return latest;
+  };
+  const sitemapEntry = (loc, lastmod) => (
+    lastmod
+      ? `  <url><loc>${escapeHTML(loc)}</loc><lastmod>${escapeHTML(lastmod)}</lastmod></url>`
+      : `  <url><loc>${escapeHTML(loc)}</loc></url>`
+  );
+  const sitemapBody = [
+    sitemapEntry(homeHref, latestUpdated(published)),
+    ...[...slugFor.entries()].map(([name, slug]) => sitemapEntry(
+      categoryHref(base, slug),
+      latestUpdated(published.filter((article) => article.category === name)),
+    )),
+    ...published.map((article) => sitemapEntry(article.href, article.updated || "")),
+  ].join("\n");
   add("sitemap.xml", `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapBody}\n</urlset>\n`);
   add("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${siteFileHref(base, "sitemap.xml")}\n`);
   add("articles.json", `${JSON.stringify({

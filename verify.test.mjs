@@ -12997,3 +12997,89 @@ test("D01 read-only theme download keeps the compiled bytes and a mismatched fix
     logo: "",
   });
 });
+
+test("D02 shared codec keeps browser raw values and CLI effective values", async () => {
+  const { decodeTheme, resolveTheme, encodeThemeV1 } = await import("./scripts/site-theme.js");
+  const source = await readFile("scripts/site-theme.js", "utf8");
+  assert.doesNotMatch(source, /from ["']node:/);
+  const decoded = decodeTheme(JSON.stringify({
+    background: "red",
+    font: "bogus",
+    layout: "canvas",
+    css: "body{color:red}",
+  }));
+  const resolved = resolveTheme(decoded);
+  assert.equal(resolved.raw.background, "red");
+  assert.equal(resolved.effective.background, "#f2ead3");
+  assert.equal(resolved.effective.font, "serif");
+  assert.equal(resolved.effective.layout, "stack");
+  assert.equal(resolved.canApply, true);
+  const encoded = encodeThemeV1({
+    background: "red",
+    text: "#111111",
+    link: "#222222",
+    font: "sans",
+    layout: "stack",
+    logo: "",
+  });
+  assert.equal(encoded.theme.background, "#f2ead3");
+  assert.equal(encoded.theme.version, 1);
+  assert.equal(new TextDecoder().decode(encoded.bytes).endsWith("\n"), true);
+});
+
+test("D02 future and damaged theme files stay byte-identical after a refused save", async () => {
+  const cases = [
+    ["future", JSON.stringify({ version: 9, background: "#abcdef", text: "#111111", link: "#222222", font: "sans", layout: "sidebar", logo: "" })],
+    ["malformed", "{"],
+    ["empty", ""],
+    ["nested", JSON.stringify({ version: 2, appearance: { background: "#abcdef" } })],
+  ];
+  for (const [name, contents] of cases) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      await writeFile(join(center, "theme.json"), contents);
+      const before = await readFile(join(center, "theme.json"));
+      const browser = await readCenterTheme(createNodeCenterFilesystem(center));
+      assert.equal(browser.canApply, false, name);
+      const saved = await saveCenterTheme({
+        filesystem: createNodeCenterFilesystem(center),
+        background: "#abcdef",
+        text: "#111111",
+        link: "#222222",
+        font: "sans",
+        layout: "stack",
+        logo: "",
+      });
+      assert.equal(saved.ok, false);
+      assert.equal(saved.wrote, false);
+      assert.deepEqual(await readFile(join(center, "theme.json")), before);
+      const report = publishDesignCenter(center, out);
+      if (name === "future") {
+        assert.equal(report.theme.font, "sans");
+        assert.match(report.theme.ignored, /newer format/);
+        assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #abcdef/);
+      } else if (name === "nested") {
+        assert.equal(report.theme.source, "theme.json");
+        assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #f2ead3/);
+      } else {
+        assert.equal(report.theme.source, "default");
+      }
+    });
+  }
+});
+
+test("D02 portable package includes the shared theme codec", async () => {
+  await withPublishDirs(async (center, out) => {
+    await copyDesignSample(center);
+    await writeFile(join(center, "theme.json"), JSON.stringify({
+      version: 1, background: "#abcdef", text: "#111111", link: "#222222", font: "sans", layout: "stack", logo: "",
+    }));
+    const source = publishDesignCenter(center, out);
+    const portableOut = `${out}-portable`;
+    await mkdir(portableOut);
+    const portable = publishDesignCenter(center, portableOut, [], join(root, "publish-center.mjs"));
+    assert.deepEqual(portable.theme, source.theme);
+    assert.equal(await readFile(join(root, "site-theme.js"), "utf8"), await readFile("scripts/site-theme.js", "utf8"));
+    await rm(portableOut, { recursive: true, force: true });
+  });
+});

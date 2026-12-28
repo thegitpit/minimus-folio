@@ -3676,7 +3676,7 @@ import {
       swatch.style.background = /^#[0-9A-Fa-f]{6}$/u.test(value) ? value : "transparent";
     }
   };
-  const showCenterTheme = (values, notes, writable) => {
+  const showCenterTheme = (values, notes, writable, canApply = true) => {
     if (!centerThemeSection) return;
     centerThemeSection.hidden = false;
     for (const name of ["background", "text", "link", "font", "layout", "logo"]) {
@@ -3685,12 +3685,14 @@ import {
     }
     paintCenterThemeSwatches();
     const save = centerThemeSection.querySelector("[data-action='save-center-theme']");
-    if (save) save.textContent = writable ? "Save theme" : "Download theme.json";
+    if (save) save.textContent = writable && canApply ? "Save theme" : "Download theme.json";
     const note = centerThemeSection.querySelector("[data-center-theme-note]");
     if (note) {
-      note.textContent = writable
-        ? "Saved as theme.json beside the catalog. Republish to update the public page."
-        : "This folder is read-only. Download theme.json and place it beside catalog.json. Republish to update the public page.";
+      note.textContent = !canApply
+        ? "This theme.json cannot be replaced. Download the original file, repair it, then save again."
+        : writable
+          ? "Saved as theme.json beside the catalog. Republish to update the public page."
+          : "This folder is read-only. Download theme.json and place it beside catalog.json. Republish to update the public page.";
     }
     const status = centerThemeSection.querySelector("[data-center-theme-status]");
     if (status) {
@@ -3722,8 +3724,12 @@ import {
         return option;
       }));
     }
-    showCenterTheme(theme.values, theme.notes, centerThemeWritable(filesystem));
-    if (centerFolderContext) centerFolderContext.layout = theme.values.layout;
+    showCenterTheme(theme.values, theme.notes, centerThemeWritable(filesystem), theme.canApply !== false);
+    if (centerFolderContext) {
+      centerFolderContext.layout = theme.values.layout;
+      centerFolderContext.themeCanApply = theme.canApply !== false;
+      centerFolderContext.themeOriginalBytes = theme.originalBytes || null;
+    }
     applyWriterPreviewLayout();
   };
   if (centerThemeSection) {
@@ -3746,6 +3752,12 @@ import {
       };
       saveTheme.disabled = true;
       try {
+        if (folder?.themeCanApply === false) {
+          const original = folder.themeOriginalBytes;
+          if (original) downloadBlob(new Blob([original], { type: "application/json" }), "theme.json");
+          showToast("Downloaded the original theme.json. Repair it, then save again.");
+          return;
+        }
         if (!centerThemeWritable(themeFilesystem)) {
           const imageHashes = await listCenterImageHashes(themeFilesystem);
           const compiled = compileCenterTheme({ ...fields, imageHashes });
@@ -3760,7 +3772,7 @@ import {
           showToast(saved.error || "theme.json could not be saved.");
           return;
         }
-        showCenterTheme(saved.theme, saved.notes, true);
+        showCenterTheme(saved.theme, saved.notes, true, true);
         if (folder === centerFolderContext) centerFolderContext.layout = saved.theme.layout;
         applyWriterPreviewLayout();
         showToast(`Saved theme.json to the ${folder.folderName} folder.`);

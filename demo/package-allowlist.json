@@ -51,6 +51,7 @@
     "screenshot-slot.js",
     "search-content.js",
     "serve.mjs",
+    "site-theme.js",
     "styles.css"
   ]
 }

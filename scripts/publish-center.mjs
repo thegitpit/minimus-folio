@@ -6,6 +6,7 @@ import { hostname, uptime } from "node:os";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { canonicalJSONString, contentFingerprint } from "./canonical-json.js";
+import { THEME_DEFAULTS, decodeTheme, resolveTheme } from "./site-theme.js";
 import { documentPlainText, publicationCanonicalJSON, publicationContent, relatedNames, SEARCH_DRAFT_STUB } from "./publication-revision.js";
 import {
   parseScreenshotSlots,
@@ -606,49 +607,34 @@ const copyImages = async (centerRoot, accepted) => {
   return { files, omittedImages };
 };
 
-const DEFAULT_THEME = Object.freeze({
-  background: "#f2ead3",
-  text: "#323631",
-  link: "#2f6567",
-  font: "serif",
-  layout: "stack",
-  logo: "",
-});
+const DEFAULT_THEME = THEME_DEFAULTS;
 
 const THEME_LAYOUTS = new Set(["stack", "sidebar", "preview"]);
 const themeLayout = (value) => (THEME_LAYOUTS.has(value) ? value : "stack");
 
-const themeColor = (value, fallback) => (
-  typeof value === "string" && /^#[0-9A-Fa-f]{6}$/u.test(value.trim()) ? value.trim() : fallback
-);
-
 const readTheme = async (centerRoot) => {
-  let text;
+  let bytes;
   try {
-    text = await readFile(join(centerRoot, "theme.json"), "utf8");
+    bytes = await readFile(join(centerRoot, "theme.json"));
   } catch (error) {
     if (error?.code === "ENOENT") return { ...DEFAULT_THEME, source: "default" };
     throw error;
   }
-  let raw;
-  try {
-    raw = JSON.parse(text);
-  } catch {
+  const decoded = decodeTheme(bytes);
+  const resolved = resolveTheme(decoded);
+  if (decoded.status === "malformed" || decoded.status === "empty") {
     return { ...DEFAULT_THEME, source: "default", ignored: "theme.json is not valid JSON." };
   }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+  if (decoded.status === "invalid") {
     return { ...DEFAULT_THEME, source: "default", ignored: "theme.json must be a JSON object." };
   }
+  if (decoded.status === "absent") return { ...DEFAULT_THEME, source: "default" };
   return {
-    background: themeColor(raw.background, DEFAULT_THEME.background),
-    text: themeColor(raw.text, DEFAULT_THEME.text),
-    link: themeColor(raw.link, DEFAULT_THEME.link),
-    font: raw.font === "sans" || raw.font === "serif" ? raw.font : DEFAULT_THEME.font,
-    layout: themeLayout(raw.layout),
-    logo: typeof raw.logo === "string" && (raw.logo.trim() === "" || IMAGE_HASH.test(raw.logo.trim()))
-      ? raw.logo.trim()
-      : "",
+    ...resolved.effective,
     source: "theme.json",
+    ...(decoded.status === "future" || decoded.status === "unsupported-version" || decoded.status === "unsupported-nested"
+      ? { ignored: resolved.issues.join(" ") }
+      : {}),
   };
 };
 

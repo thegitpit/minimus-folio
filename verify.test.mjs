@@ -12047,18 +12047,23 @@ test("A published page links to related articles and warns when a target is miss
     assert.match(nav, /aria-label="Related articles"/);
     assert.match(nav, /<h2 id="related-articles">Related articles<\/h2>/);
     assert.match(nav, /<a href="\/docs\/help\/modes">Cash mode<\/a>/);
-    assert.match(nav, /<a href="\/docs\/help\/which-mode">Which mode to open<\/a>/);
-    assert.match(nav, /<a href="\/docs\/help\/missing">\/help\/missing<\/a>/);
+    assert.equal(nav.includes("Which mode to open"), false);
+    assert.equal(nav.includes("/docs/help/which-mode"), false);
+    assert.equal(nav.includes("/docs/help/missing"), false);
     assert.equal(nav.split('href="/docs/help/modes"').length, 2);
     assert.equal(nav.includes("/docs/help/cash"), false);
     assert.equal(page.includes("example.com"), false);
+    assert.equal(page.includes("Which mode to open"), false);
     assert.equal(page.includes("was this helpful"), false);
     assert.match(page, /connect-src 'none'/);
     const modes = await readFile(join(out, "help/modes/index.html"), "utf8");
     assert.equal(modes.includes("<nav class=\"related-articles\""), false);
     assert.equal((await publicFiles(out)).includes("help/which-mode/index.html"), false);
     const listed = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
-    assert.match(listed.articles.find((item) => item.id === "cash").body, /href="\/docs\/help\/modes"/);
+    const cashBody = listed.articles.find((item) => item.id === "cash").body;
+    assert.match(cashBody, /href="\/docs\/help\/modes"/);
+    assert.equal(cashBody.includes("Which mode to open"), false);
+    assert.equal(cashBody.includes("/docs/help/missing"), false);
 
     const reviewPath = join(center, "articles", "cash.json");
     const review = JSON.parse(await readFile(reviewPath, "utf8"));
@@ -12856,7 +12861,7 @@ test("D01 T4 pins unreadable and future theme files without rewriting them on re
   }
 });
 
-test("D01 T5 records the unpublished related-title canary without fixing it", async () => {
+test("D01 T5 keeps the unpublished related-title warning after public links omit the draft", async () => {
   const expected = await designFixture("t5-related-canary.json");
   for (const base of ["/", "/help/"]) {
     await withPublishDirs(async (center, out) => {
@@ -12887,6 +12892,121 @@ test("D01 T5 records the unpublished related-title canary without fixing it", as
       await assert.rejects(readDesignPage(out, "/review-a-draft"), /missing published page/);
     });
   }
+});
+
+const publicBytesContain = async (out, needle) => {
+  for (const file of await publicFiles(out)) {
+    if ((await readFile(join(out, file))).includes(needle)) return true;
+  }
+  return false;
+};
+
+test("D04 related links omit unpublished titles and keep private warnings", async () => {
+  const expected = await designFixture("t5-related-canary.json");
+  for (const base of ["/", "/help/"]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      const savePath = join(center, "articles", "folio-save-a-draft.json");
+      const reviewPath = join(center, "articles", "folio-review-a-draft.json");
+      const save = JSON.parse(await readFile(savePath, "utf8"));
+      const review = JSON.parse(await readFile(reviewPath, "utf8"));
+      save.related = [expected.unpublishedId, "folio-publish-a-help-center"];
+      review.article.title = expected.canary;
+      await writeFile(savePath, `${JSON.stringify(save, null, 2)}\n`);
+      await writeFile(reviewPath, `${JSON.stringify(review, null, 2)}\n`);
+      const report = publishDesignCenter(center, out, ["--base", base]);
+      assert.deepEqual(report.linkWarnings, [{
+        source: { id: "folio-save-a-draft", path: "/save-a-draft", title: "Save a draft in Minimus Folio" },
+        linkText: expected.canary,
+        destination: "/review-a-draft",
+        reason: expected.warningReason,
+      }]);
+      const guide = await readDesignPage(out, "/save-a-draft");
+      assert.match(guide, /Publish a help center from Minimus Folio/);
+      assert.equal(guide.includes(expected.canary), false);
+      assert.equal(await publicBytesContain(out, expected.canary), expected.presentInPublicBytes);
+      const blockedOut = `${out}-blocked`;
+      await mkdir(blockedOut);
+      const blocked = await publishCenter({ center, out: blockedOut, base, blockOnWarnings: true });
+      assert.deepEqual(blocked.blockers, [{ reason: "publish policy blocks link or image warnings" }]);
+      assert.equal(blocked.linkWarnings[0].linkText, expected.canary);
+      await rm(blockedOut, { recursive: true, force: true });
+    });
+  }
+
+  await withPublishDirs(async (center, out) => {
+    const source = { id: "cash", path: "/help/cash", title: "Cash and accrual" };
+    await writeFile(join(center, "articles", "cash.json"), publishReviewJSON({
+      id: source.id,
+      title: source.title,
+      body: "Cash records money when it moves. Ask billing about a missing page.",
+      publishable: true,
+      related: ["modes", "inbox-which-mode", "/help/missing", "cash"],
+    }));
+    await writeFile(join(center, "articles", "modes.json"), publishReviewJSON({
+      id: "modes",
+      title: "Cash mode",
+      body: "Cash mode records money when it moves.",
+      publishable: true,
+    }));
+    await writeFile(join(center, "articles", "inbox-which-mode.json"), publishReviewJSON({
+      id: "inbox-which-mode",
+      title: "Which mode to open",
+      body: "Open a forecast in cash mode.",
+      publishable: false,
+    }));
+    await writeFile(join(center, "catalog.json"), JSON.stringify({
+      title: "Money Help",
+      articles: [
+        centerRow(source.id, source.path, "Forecast"),
+        centerRow("modes", "/help/modes", "Forecast"),
+        centerRow("inbox-which-mode", "/help/which-mode", "Forecast"),
+      ],
+    }));
+    const first = runPublishCenter(center, out, ["--base", "/docs/"]);
+    const renamed = JSON.parse(await readFile(join(center, "articles", "modes.json"), "utf8"));
+    renamed.article.title = "Renamed cash mode";
+    await writeFile(join(center, "articles", "modes.json"), `${JSON.stringify(renamed, null, 2)}\n`);
+    const cash = JSON.parse(await readFile(join(center, "articles", "cash.json"), "utf8"));
+    cash.related = ["modes", "/help/old-modes", "inbox-which-mode", "/help/missing", "cash"];
+    await writeFile(join(center, "articles", "cash.json"), `${JSON.stringify(cash, null, 2)}\n`);
+    const catalog = JSON.parse(await readFile(join(center, "catalog.json"), "utf8"));
+    catalog.articles.find((row) => row.id === "modes").movedFrom = ["/help/old-modes"];
+    await writeFile(join(center, "catalog.json"), `${JSON.stringify(catalog, null, 2)}\n`);
+    const report = runPublishCenter(center, out, ["--base", "/docs/"]);
+    assert.deepEqual(first.linkWarnings.map(({ destination }) => destination), ["/help/which-mode", "/help/missing"]);
+    assert.deepEqual(report.linkWarnings, [
+      { source, linkText: "Which mode to open", destination: "/help/which-mode", reason: "target is not publishable" },
+      { source, linkText: "/help/missing", destination: "/help/missing", reason: "target is missing from the published site" },
+    ]);
+    const page = await readFile(join(out, "help/cash/index.html"), "utf8");
+    assert.match(page, /<a href="\/docs\/help\/modes">Renamed cash mode<\/a>/);
+    assert.equal(page.includes("Which mode to open"), false);
+    assert.equal(page.includes("/docs/help/which-mode"), false);
+    assert.equal(page.includes("/docs/help/missing"), false);
+    assert.equal(page.includes("/docs/help/old-modes"), false);
+    assert.match(page, /Ask billing about a missing page/);
+    const listed = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
+    assert.equal(listed.articles.find((item) => item.id === "cash").body.includes("Which mode to open"), false);
+  });
+
+  await withPublishDirs(async (center, out) => {
+    const live = { id: "share", path: "/help/share", title: "Share a file", body: "A link lasts 6 hours." };
+    const reset = {
+      id: "reset", path: "/help/reset", title: "Reset a password", body: "The email takes five minutes.", related: ["share"],
+    };
+    await writeCenterArticles(center, [live, reset]);
+    for (const id of ["share", "reset"]) await approveCenterArticle({ center, id });
+    const policy = { center, out, requireApproval: true };
+    await publishCenter(policy);
+    await writeCenterArticles(center, [{ ...live, title: "Draft share title" }, reset]);
+    await approveCenterArticle({ center, id: "reset" });
+    const held = await publishCenter(policy);
+    assert.equal(held.held[0].page, "kept");
+    const page = await readFile(join(out, "help/reset/index.html"), "utf8");
+    assert.match(page, /<a href="\/help\/share">Share a file<\/a>/);
+    assert.equal(page.includes("Draft share title"), false);
+  });
 });
 
 test("D01 approval bytes stay unchanged across a theme-only republish and rollback restores the prior site", async () => {

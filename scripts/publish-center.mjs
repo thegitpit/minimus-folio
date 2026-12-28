@@ -1287,35 +1287,64 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
   return warnings;
 };
 
-const renderRelatedArticles = (article, context, addressable, moved) => {
-  const names = relatedNames(article.related);
-  if (!names.length) return "";
-  const byId = new Map(addressable.map((item) => [item.id, item]));
+const UNPUBLISHED_RELATED_REASONS = new Set(["not publishable", "support confidence is not validated"]);
+
+const relatedLookup = (rows, moved, byId) => ({
+  byId,
   // A name that is an article's old address leads to the article.
-  const byPath = new Map([...moved.map(({ from, id }) => [from, byId.get(id)]), ...addressable.map((item) => [item.path, item])]);
-  const items = [];
+  byPath: new Map([...moved.map(({ from, id }) => [from, byId.get(id)]), ...rows.map((item) => [item.path, item])]),
+});
+
+const relatedMatch = (name, lookup) => (
+  (CENTER_ID.test(name) ? lookup.byId.get(name) : null) || (CATALOG_PATH.test(name) ? lookup.byPath.get(name) : null)
+);
+
+// Public related links name only pages readers can open. Catalog titles for unpublished
+// or unresolved targets stay in private warnings.
+const resolveRelatedTargets = (article, { published, addressable, moved, unpublished }) => {
+  const names = relatedNames(article.related);
+  const live = relatedLookup(published, moved, new Map(published.map((item) => [item.id, item])));
+  const catalog = relatedLookup(addressable, moved, new Map(addressable.map((item) => [item.id, item])));
+  const links = [];
+  const issues = [];
   const seen = new Set();
   for (const name of names) {
-    const match = (CENTER_ID.test(name) ? byId.get(name) : null) || (CATALOG_PATH.test(name) ? byPath.get(name) : null);
-    if (match?.id === article.id) continue;
-    const destination = match?.path || (CATALOG_PATH.test(name) ? name : "") || (CENTER_ID.test(name) ? `/${name}` : "");
-    const key = destination || name;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const linkText = match?.title || name;
-    if (!CATALOG_PATH.test(destination)) {
-      context.unresolvedRelated.push({
-        source: { id: article.id, path: article.path, title: article.title },
-        linkText,
-        destination: name,
-        reason: "target is missing from the published site",
-      });
+    const page = relatedMatch(name, live);
+    if (page?.id === article.id) continue;
+    if (page) {
+      if (seen.has(page.path)) continue;
+      seen.add(page.path);
+      links.push({ destination: page.path, linkText: page.title, href: page.href });
       continue;
     }
-    const href = publishedLink(destination, context.base);
-    if (!href) continue;
-    context.links.push({ href, destination, linkText });
-    items.push(`<li><a href="${escapeHTML(href)}">${escapeHTML(linkText)}</a></li>`);
+    const match = relatedMatch(name, catalog);
+    if (match?.id === article.id) continue;
+    const destination = match?.path || name;
+    if (seen.has(destination)) continue;
+    seen.add(destination);
+    issues.push({
+      source: { id: article.id, path: article.path, title: article.title },
+      linkText: match?.title || name,
+      destination,
+      reason: match && (unpublished.has(match.id) || unpublished.has(match.path))
+        ? "target is not publishable"
+        : "target is missing from the published site",
+    });
+  }
+  return { links, issues };
+};
+
+const renderRelatedArticles = (article, context, relatedIndex) => {
+  const names = relatedNames(article.related);
+  if (!names.length) return "";
+  const { links, issues } = resolveRelatedTargets(article, relatedIndex);
+  context.unresolvedRelated.push(...issues);
+  const items = [];
+  for (const { href, destination, linkText } of links) {
+    const publicHref = href || publishedLink(destination, context.base);
+    if (!publicHref) continue;
+    context.links.push({ href: publicHref, destination, linkText });
+    items.push(`<li><a href="${escapeHTML(publicHref)}">${escapeHTML(linkText)}</a></li>`);
   }
   if (!items.length) return "";
   let anchor = "related-articles";
@@ -1343,7 +1372,7 @@ const renderPreviewFigure = (article, context) => {
 
 const renderPublicSite = ({
   published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, siteLinks = [], locale = "",
-  description = "", theme = DEFAULT_THEME, logoFile = "", addressable = [], moved = [],
+  description = "", theme = DEFAULT_THEME, logoFile = "", addressable = [], moved = [], unpublished = new Set(),
 }) => {
   const files = new Map();
   const articleReferences = [];
@@ -1384,7 +1413,7 @@ const renderPublicSite = ({
       unresolvedRelated: [],
     };
     const articleBody = renderBlocks(publicArticleBlocks(article), context);
-    const related = renderRelatedArticles(article, context, addressable, moved);
+    const related = renderRelatedArticles(article, context, { published, addressable, moved, unpublished });
     const body = [articleBody, related].filter(Boolean).join("\n");
     publicArticles.push({
       id: article.id,
@@ -1722,6 +1751,14 @@ export const publishCenter = async ({
       }
     }
     const moved = findMoved({ published, slugFor, addresses: live.addresses, base: normalizedBase });
+    const leftOut = [...held.values()].filter(({ page }) => page === "left out").map(({ id, path }) => ({
+      id, path, reason: "not publishable",
+    }));
+    const unpublished = new Set(
+      [...skipped, ...leftOut]
+        .filter((row) => UNPUBLISHED_RELATED_REASONS.has(row.reason))
+        .flatMap((row) => [row.id, row.path].filter(Boolean)),
+    );
     const { files, articleReferences } = renderPublicSite({
       moved,
       published, slugFor, imageFiles, base: normalizedBase, siteTitle, categoryDescriptions,
@@ -1731,11 +1768,11 @@ export const publishCenter = async ({
       description,
       theme,
       logoFile,
+      unpublished,
       // A related link names the page readers can open, so a held article keeps its public title and address. The
       // pages come last, because an article whose review file is damaged is not addressable by its catalog row.
       addressable: [...addressable.filter(({ id }) => !pages.has(id)), ...pages.values()],
     });
-    const leftOut = [...held.values()].filter(({ page }) => page === "left out").map(({ path }) => ({ path, reason: "not publishable" }));
     const linkWarnings = [
       ...checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped: [...skipped, ...leftOut], moved }),
       ...articleReferences.flatMap((item) => item.unresolvedRelated),

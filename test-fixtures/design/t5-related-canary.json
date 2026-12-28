@@ -4,8 +4,9 @@
   "sourceId": "folio-save-a-draft",
   "unpublishedId": "folio-review-a-draft",
   "warningReason": "target is not publishable",
-  "presentInPublishedGuide": true,
-  "presentInArticlesJson": true,
+  "presentInPublishedGuide": false,
+  "presentInArticlesJson": false,
+  "presentInPublicBytes": false,
   "presentInSearch": false,
   "presentInSitemap": false,
   "unpublishedPageWritten": false

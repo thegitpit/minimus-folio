@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Related-article lists link only to pages readers can open. A related name that points to an unpublished or missing article stays in the publish report as a private warning, and its title is left out of the public page and `articles.json`. Before, that generated list could show a draft title and a link to a page that was not published.
 - `sitemap.xml` includes `lastmod` when a published article has an updated time. A category uses the latest time of its published articles, and the home page uses the latest time of all published articles. A missing or invalid time is left out.
 - A saved **Blank article**, and an edited **How-to article** or article goal, is listed in **My drafts** under its title, and can be opened, duplicated, or deleted there. Its card under **Templates and starters** shows the title and says **Continue writing**. Before, these drafts were saved but not listed.
 - Intake lists each remote picture it left out, with the filename to drop in the inbox. Save a local PNG, JPEG, GIF, or WebP copy under that name and run intake again. Folio stores the file by hash and puts it on the article. Folio does not download the picture. `review --short` and the GitHub run summary list the same pictures. A Markdown file with a remote picture is imported; before, intake refused the file.

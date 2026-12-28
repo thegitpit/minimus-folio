@@ -24,12 +24,15 @@ export const readReplaces = (value, statement, field) => {
   }))];
 };
 
-// The passages are the words a reader sees, including section patterns and alt text.
-const passagesOf = (review) => [normalize(review?.article?.title), ...searchContent(reviewDocument(review)).passages];
+// Saved articles can contain guidance that public search and reader copies omit.
+const passagesOf = (review, options) => [
+  normalize(review?.article?.title),
+  ...searchContent(reviewDocument(review), options).passages,
+];
 
 // Inline marks can split a sentence, but separate blocks cannot complete one another.
 export const statesSentence = (review, sentence) =>
-  passagesOf(review).some((passage) => passage.includes(sentence));
+  passagesOf(review, { includeGuidance: true }).some((passage) => passage.includes(sentence));
 
 // Preserve the old conservative check for leftover wording. Split text can
 // block an automatic replacement, but cannot establish a positive match.

@@ -38,7 +38,7 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     const body = page.locator('[contenteditable="true"]:visible');
     await expect(page.locator("[data-guide]")).toHaveCount(5);
     await expect(row("invite")).toContainText("Needs checking");
-    await expect(row("export")).toContainText("Untracked");
+    await expect(row("export")).toContainText("Not yet tracked");
     const filter = (name) => page.locator('[data-filter="' + name + '"]');
     const detail = page.locator("[data-detail]");
     const facts = page.locator("[data-facts]");
@@ -88,7 +88,7 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await expect(page.locator("[data-notice]")).toBeFocused();
     await expect(filter("outdated")).toBeDisabled();
     await expect(filter("current").locator("strong")).toHaveText("3");
-    await facts.getByText("Account limits · Current").click();
+    await facts.getByText("Account limits · Matches tracked facts").click();
     await expect(row("limits")).toHaveAttribute("aria-pressed", "true");
     await filter("untracked").click();
     await detail.getByText("Track a fact", { exact: false }).click();
@@ -101,7 +101,7 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await save();
     await expect(page.locator("[data-coverage]")).toContainText("5 of 5");
     await expect(detail.locator("small")).toHaveText("<b>File format</b>");
-    await expect(row("export")).toContainText("Current");
+    await expect(row("export")).toContainText("Matches tracked facts");
     await filter("facts").click();
     await facts.getByText("Stop tracking").last().click();
     await page.locator("[data-stop]").click();
@@ -172,7 +172,7 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await button(publication, "Publish sample");
     await expect(detail).toContainText("4 hours");
     await expect(detail).not.toContainText("6 hours");
-    await expect(row("share")).toContainText("Current");
+    await expect(row("share")).toContainText("Matches tracked facts");
     await button(detail, "Compare previous");
     await expect(detail.locator("article").first()).toContainText("6 hours");
     await expect(detail.locator("article").last()).toContainText("4 hours");
@@ -250,15 +250,43 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await expect(filter("ready")).toBeDisabled();
     await filter("needs-checking").click();
     await button(detail, "Check equivalent wording");
+    await expect(decision.getByRole("radio")).toHaveCount(1);
     await button(decision, "Confirm same meaning");
     await expect(decision.locator("[role=alert]")).toContainText("Select");
     await decision.getByLabel("An invitation lasts one week.").check();
     await button(decision, "Confirm same meaning");
-    await expect(row("invite")).toContainText("Current");
+    await expect(row("invite")).toContainText("Matches tracked facts");
     await expect(detail).toContainText("Confirmed");
     await nav("writer");
-    await body.fill("The invitation lasts for a day.");
-    await expect(row("invite")).toContainText("Needs checking");
+    for (const [id, text] of [
+      ["invite", "Invitations last a fortnight and cannot be resent."],
+      ["share", "A share link stops working after 4 hours. Share links never expire."],
+    ]) {
+      await row(id).click();
+      await body.fill(text);
+      await expect(row(id)).toContainText("Needs checking");
+      await nav("health");
+      await expect(detail).toContainText("possible conflict");
+      await expect(detail.getByRole("button", { name: /Check equivalent wording|Review changes/ })).toHaveCount(0);
+      await expect(publish).toBeHidden();
+      await nav("writer");
+    }
+    await row("invite").click();
+    await body.fill("An invitation lasts one week.");
+    await nav("health");
+    await button(detail, "Check equivalent wording");
+    await decision.getByLabel("An invitation lasts one week.").check();
+    await button(decision, "Confirm same meaning");
+    await button(detail, "Review changes");
+    await button(decision, "Approve and finish");
+    await publish.click();
+    await expect(publication.locator(".publication-change")).toHaveCount(1);
+    await expect(publication).toContainText("Invite a teammate");
+    await button(publication, "Publish sample");
+    await expect(row("invite")).toContainText("Matches tracked facts");
+    await row("share").click();
+    await expect(detail).toContainText("6 hours");
+    await expect(detail).not.toContainText("never expire");
     await reset();
     await page.locator("[data-history]").click();
     await expect(decision).toContainText("No decisions");
@@ -307,15 +335,15 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await dialog.locator("[name=title]").fill("Report format");
     await save();
     await expect(panel).toContainText("Report format");
-    await expect(row("export")).toContainText("Current");
+    await expect(row("export")).toContainText("Matches tracked facts");
     await panel.getByText("Review in Health", { exact: false }).click();
     await expect(page.locator("[data-coverage]")).toContainText("5 of 5");
     await page.locator("[data-reset]").click();
     await page.locator("dialog [value=reset]").click();
-    await expect(row("export")).toContainText("Untracked");
+    await expect(row("export")).toContainText("Not yet tracked");
     await nav("writer");
     await body.fill("A share link stops working after 4 hours.");
-    await expect(row("share")).toContainText("Current");
+    await expect(row("share")).toContainText("Matches tracked facts");
     await expect(row("share")).toContainText("Needs approval");
     await expect(row("limits")).toContainText("Outdated");
     await row("limits").click();
@@ -412,4 +440,58 @@ test("Sample publication rejects stale batches and rolls back only the latest re
   assert.equal(drafts.get(share).content[0].content[0].text, "Second publication");
   site.reset();
   assert.deepEqual(site.readerFor(share), sampleDocument(share));
+});
+
+test("Conflicting or unrelated passages cannot qualify a draft for publication", () => {
+  const { articles, entries } = sampleCenter();
+  const [share, , , invite] = articles;
+  for (const [guide, text] of [
+    [invite, "Invitations last a fortnight and cannot be resent."],
+    [invite, "Reports are available for one week."],
+    [invite, "An invitation lasts one week. They never expire."],
+    [invite, "An invitation lasts one week. Invitations are permanent."],
+    [invite, "Invitations never expire after 7 days."],
+    [invite, "An invitation lasts one week. Invitations expire after 14 days."],
+    [share, "A share link stops working after 4 hours. Share links never expire."],
+    [share, "A share link stops working after 4 hours. A share link lasts eight hours."],
+  ]) {
+    const review = createSampleReview(entries);
+    const id = entries.find((entry) => entry.articles.includes(guide.id)).id;
+    const draftFor = () => sampleDocument(guide, text);
+    const health = () => review.inspect(guide, draftFor(), false);
+    const site = createSamplePublication({ articles: [guide], draftFor, health });
+    assert.equal(health().draft.accuracy, "needs-checking", text);
+    for (const passage of [text, "An invitation lasts one week.", guide.question]) {
+      assert.equal(review.decide(guide, health(), "confirm", { id, text: passage }), false, text);
+    }
+    assert.equal(health().reviewable, false);
+    assert.equal(review.decide(guide, health(), "approve"), false);
+    assert.equal(site.plan().changes.length, 0);
+    assert.equal(site.publish(site.plan()), false);
+    assert.deepEqual(site.readerFor(guide), sampleDocument(guide));
+  }
+});
+
+test("Only matching body evidence survives through review, approval and publication", () => {
+  const { articles, entries } = sampleCenter();
+  const guide = articles.find((article) => article.id === "invite");
+  const review = createSampleReview(entries);
+  const evidence = { id: "invite", text: "An invitation lasts one week." };
+  const beforeReset = review.inspect(guide, sampleDocument(guide), true);
+  review.reset();
+  assert.equal(review.decide(guide, beforeReset, "confirm", evidence), false);
+  const draft = sampleDocument(guide);
+  draft.content[1].content[0].text = "Invitations last seven days.";
+  const health = () => review.inspect(guide, draft, false);
+  const site = createSamplePublication({ articles: [guide], draftFor: () => draft, health });
+  assert.equal(review.decide(guide, health(), "confirm", { ...evidence, text: draft.content[1].content[0].text }), false);
+  assert.equal(review.decide(guide, health(), "confirm", evidence), true);
+  assert.equal(review.decide(guide, health(), "approve"), true);
+  const plan = site.plan();
+  assert.equal(plan.changes.length, 1);
+  draft.content[3].content[0].text = "Invitations expire after 7 days.";
+  assert.equal(site.publish(plan), false);
+  assert.equal(health().publication, "needs-approval");
+  assert.equal(health().approvedAt, undefined);
+  assert.equal(site.plan().changes.length, 0);
 });

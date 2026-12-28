@@ -1,5 +1,4 @@
 import { action, element, showChanges } from "./sample-dashboard.js";
-import { searchContent } from "../scripts/search-content.js";
 
 export const createReviewControls = ({ articles, entries, health, review, draftFor, navigate }) => {
   const dialog = document.querySelector("[data-decision]");
@@ -65,13 +64,13 @@ export const createReviewControls = ({ articles, entries, health, review, draftF
     summary.focus();
   };
 
-  const confirm = (guide, state, entry) => {
+  const confirm = (guide, state, entry, candidates) => {
     open("Confirm equivalent wording");
     dialog.append(element("p", guide.title), element("small", "Tracked fact"), element("p", entry.statement),
       element("h3", "Which passage says the same thing?"));
     const list = document.createElement("fieldset");
     list.append(element("legend", "Choose one passage from the draft"));
-    for (const passage of searchContent(draftFor(guide)).passages) {
+    for (const passage of candidates) {
       const label = document.createElement("label");
       const radio = document.createElement("input");
       radio.type = "radio";
@@ -89,7 +88,10 @@ export const createReviewControls = ({ articles, entries, health, review, draftF
         error.textContent = "Select the equivalent wording or cancel to edit the guide.";
         return;
       }
-      if (!review.decide(guide, state, "confirm", { id: entry.id, text })) return;
+      if (!review.decide(guide, state, "confirm", { id: entry.id, text })) {
+        error.textContent = "This review changed. Cancel and check the draft again.";
+        return;
+      }
       dialog.close();
       if (!pending(guide) && queue.includes(guide)) {
         const next = queue.slice(queue.indexOf(guide) + 1).find(pending);
@@ -128,8 +130,8 @@ export const createReviewControls = ({ articles, entries, health, review, draftF
       const entry = related.find((item) => item.id === finding.factId);
       if (finding.confirmation) {
         box.append(element("p", "Confirmed " + finding.confirmation.at + " · " + finding.confirmation.text));
-      } else if (!finding.earlier && finding.status !== "current") {
-        box.append(element("p", entry.statement), action("Check equivalent wording", () => confirm(guide, state, entry)));
+      } else if (finding.candidates?.length) {
+        box.append(action("Check equivalent wording", () => confirm(guide, state, entry, finding.candidates)));
       }
     }
     if (state.approvedAt) {

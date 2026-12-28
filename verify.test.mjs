@@ -12282,3 +12282,32 @@ test("Review lists an approved article whose picture was not checked in a year",
   assert.equal(proposalDismissed(dismissed, { checked: "2025-10-01" }), false);
   assert.equal(withDismissal(dismissed, aged[0].proposal, true), null);
 });
+
+test("Documentation Health separates reader evidence, draft accuracy and revision approval", async () => {
+  const { documentationHealth, workflowEntries } = await import("./scripts/documentation-health.js");
+  const statement = "A share link stops working after 4 hours.";
+  const earlier = statement.replace("4", "6");
+  const fact = { id: "expiry", statement, replaces: [earlier], articles: ["links", "limits"], kind: "limit" };
+  const entries = workflowEntries({ version: 1, entries: [fact] });
+  const copy = (text) => ({ document: { type: "doc", content: [
+    { type: "paragraph", content: [{ type: "text", text }] },
+  ] } });
+  const input = { id: "links", entries, draft: copy(statement), draftRevision: "new",
+    published: copy(earlier), publishedRevision: "old", approvedRevision: "old" };
+  const check = (changes = {}) => documentationHealth({ ...input, ...changes });
+  assert.equal(check().readers.accuracy, "outdated");
+  assert.equal(check().readers.findings[0].earlier, earlier);
+  assert.equal(check().draft.accuracy, "current");
+  assert.equal(check().publication, "needs-approval");
+  assert.equal(check({ approvedRevision: "new" }).publication, "ready-to-publish");
+  assert.equal(check({ publishedRevision: "new", published: input.draft }).publication, "published");
+  assert.equal(check({ published: undefined }).readers.accuracy, "unknown");
+  assert.equal(check({ draftRevision: undefined }).publication, "unknown");
+  assert.equal(check({ id: "other" }).draft.accuracy, "untracked");
+  assert.equal(check({ id: "limits", draft: copy(earlier + " " + statement) }).draft.accuracy, "outdated");
+  assert.equal(check({ draft: copy(statement.replace("4", "3")) }).draft.accuracy, "needs-checking");
+  assert.equal(check({ draft: copy("Try another link.") }).draft.accuracy, "needs-checking");
+  assert.throws(() => workflowEntries({ version: 1, entries: [fact, fact] }), /once/);
+  const { build } = await import("esbuild");
+  await build({ entryPoints: ["scripts/documentation-health.js"], bundle: true, platform: "browser", write: false });
+});

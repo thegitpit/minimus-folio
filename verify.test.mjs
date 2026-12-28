@@ -4892,7 +4892,12 @@ test("Saved HTML, a Word file, and a ticket become center drafts", async () => {
     assert.equal(htmlArticle.article.title, "Reset the password");
     assert.match(JSON.stringify(htmlArticle.document), /Send a reset link/);
     assert.equal(htmlArticle.profile, "product");
-    assert.equal(report.intake.articles.find((article) => article.file === "page.html").skippedImages[0], "https://cdn.example/remote.png");
+    assert.deepEqual(report.intake.articles.find((article) => article.file === "page.html").skippedImages, [{
+      src: "https://cdn.example/remote.png",
+      dropAs: "remote.png",
+      alt: "Remote",
+    }]);
+    assert.equal(report.status, "needs-attention");
     const word = JSON.parse(await readFile(join(center, "articles", "inbox-install.json"), "utf8"));
     assert.equal(word.article.title, "Install the app");
     assert.match(JSON.stringify(word.document), /Open the installer/);
@@ -4902,6 +4907,80 @@ test("Saved HTML, a Word file, and a ticket become center drafts", async () => {
     assert.notEqual(solved.publishable, true);
     assert.equal(solved.notes.activity[0].title, "Started by");
     assert.equal(solved.notes.activity[0].body, "Inbox · ticket.txt");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Intake lists skipped remote images and takes a dropped local copy", async () => {
+  const root = await mkdtemp(join(tmpdir(), "folio-skipped-images-"));
+  try {
+    const center = join(root, "center");
+    const inboxDir = join(root, "inbox");
+    const config = join(root, "config.json");
+    await mkdir(join(center, "articles"), { recursive: true });
+    await mkdir(inboxDir);
+    await writeFile(join(center, "catalog.json"), JSON.stringify({ version: 1, articles: [] }));
+    await writeFile(join(inboxDir, "page.html"), `<h1 class="article-title">Reset the password</h1><section class="article-body"><p>Send a reset link.</p><img src="https://cdn.example/remote.png" alt="Remote"><img src="https://cdn.example/other/remote.png" alt="Other"></section>`);
+    await writeFile(join(inboxDir, "guide.md"), "# Guide\n\nOpen the screen.\n\n![Screen](https://cdn.example/screen.png)\n");
+    await writeFile(join(inboxDir, "articles.json"), JSON.stringify({
+      articles: [{ id: 9, title: "Reset", body: "<p>Send a link.</p><img src=\"https://cdn.example/desk.png\" alt=\"Desk\">", draft: false }],
+    }));
+    await writeFile(config, JSON.stringify({ center: "center", inbox: "inbox", out: "site" }));
+    const intake = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "intake", config], { encoding: "utf8" });
+    assert.equal(intake.status, 0, intake.stderr);
+    const report = JSON.parse(intake.stdout);
+    assert.equal(report.status, "needs-attention");
+    assert.deepEqual(report.intake.issues, []);
+    const html = report.intake.articles.find((article) => article.file === "page.html");
+    assert.deepEqual(html.skippedImages, [
+      { src: "https://cdn.example/remote.png", dropAs: "remote.png", alt: "Remote" },
+      { src: "https://cdn.example/other/remote.png", dropAs: "remote-2.png", alt: "Other" },
+    ]);
+    assert.deepEqual(report.intake.articles.find((article) => article.file === "guide.md").skippedImages, [{
+      src: "https://cdn.example/screen.png",
+      dropAs: "screen.png",
+      alt: "Screen",
+    }]);
+    assert.deepEqual(report.intake.articles.find((article) => article.id === "inbox-zendesk-9").skippedImages, [{
+      src: "https://cdn.example/desk.png",
+      dropAs: "desk.png",
+      alt: "Desk",
+    }]);
+    const listed = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "review", config, "--short"], { encoding: "utf8" });
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.match(listed.stdout, /inbox-page: a picture was left out\. https:\/\/cdn\.example\/remote\.png\. Drop a local copy named remote\.png in the inbox\./);
+    assert.match(listed.stdout, /Drop a local copy named remote-2\.png in the inbox\./);
+    assert.match(listed.stdout, /Drop a local copy named screen\.png in the inbox\./);
+    assert.match(listed.stdout, /Drop a local copy named desk\.png in the inbox\./);
+    const before = JSON.parse(await readFile(join(center, "articles", "inbox-page.json"), "utf8"));
+    assert.doesNotMatch(JSON.stringify(before.document), /cdn\.example/);
+    assert.doesNotMatch(JSON.stringify(before.document), /contentHash/);
+
+    await writeFile(join(inboxDir, "remote.png"), ONE_PIXEL_PNG);
+    await writeFile(join(inboxDir, "screen.png"), ONE_PIXEL_PNG);
+    const filled = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "intake", config], { encoding: "utf8" });
+    assert.equal(filled.status, 0, filled.stderr);
+    const next = JSON.parse(filled.stdout);
+    const page = next.intake.articles.find((article) => article.file === "page.html");
+    assert.equal(page.status, "updated");
+    assert.deepEqual(page.skippedImages, [{
+      src: "https://cdn.example/other/remote.png",
+      dropAs: "remote-2.png",
+      alt: "Other",
+    }]);
+    assert.equal(next.intake.articles.find((article) => article.file === "guide.md").skippedImages, undefined);
+    const saved = JSON.parse(await readFile(join(center, "articles", "inbox-page.json"), "utf8"));
+    const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+    assert.match(JSON.stringify(saved.document), new RegExp(hash));
+    assert.equal(JSON.stringify(saved.document).includes("https://cdn.example"), false);
+    assert.deepEqual(await readFile(join(center, "images", hash)), ONE_PIXEL_PNG);
+    const guide = JSON.parse(await readFile(join(center, "articles", "inbox-guide.json"), "utf8"));
+    assert.match(JSON.stringify(guide.document), new RegExp(hash));
+    const again = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "review", config, "--short"], { encoding: "utf8" });
+    assert.match(again.stdout, /Drop a local copy named remote-2\.png in the inbox\./);
+    assert.doesNotMatch(again.stdout, /Drop a local copy named remote\.png in the inbox\./);
+    assert.doesNotMatch(again.stdout, /Drop a local copy named screen\.png in the inbox\./);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

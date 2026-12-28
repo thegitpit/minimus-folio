@@ -279,7 +279,10 @@ export const readConfluenceZip = (bytes) => {
         continue;
       }
       if (!block.src || /^https?:/iu.test(block.src) || block.src.startsWith("//")) {
-        if (block.src) skippedImages.push(block.src);
+        if (block.src) {
+          skippedImages.push(block.src);
+          blocks.push({ type: "image", src: block.src, alt: block.alt || "" });
+        }
         continue;
       }
       let decoded = block.src.split("?")[0].split("#")[0];
@@ -294,11 +297,12 @@ export const readConfluenceZip = (bytes) => {
       const media = files.get(parts.join("/"));
       if (!media) {
         skippedImages.push(block.src);
+        blocks.push({ type: "image", src: block.src, alt: block.alt || "" });
         continue;
       }
       blocks.push({ type: "image-bytes", alt: block.alt || "Image", filename: parts.at(-1) || "image.png", bytes: media });
     }
-    if (!blocks.some((block) => block.type !== "image-bytes" && block.text)) continue;
+    if (!blocks.some((block) => block.type !== "image-bytes" && block.type !== "image" && block.text)) continue;
     pages.push({ title: confluenceTitle(html, name), blocks, skippedImages });
   }
   if (!pages.length) return { ok: false, error: "This zip has no Confluence page." };

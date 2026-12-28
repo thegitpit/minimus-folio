@@ -68,12 +68,25 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await expect(page.locator("[data-coverage]")).toContainText("4 of 5");
     await expect(filter("outdated").locator("strong")).toHaveText("2");
     await expect(filter("current").locator("strong")).toHaveText("1");
-    await page.locator("[data-review]").click();
-    await expect(page.locator("[data-guide]:visible")).toHaveCount(2);
+    const decision = page.locator("[data-decision]");
+    const button = (container, name) => container.getByRole("button", { name }).click();
+    const publish = page.locator("[data-publish]");
+    const publication = page.locator("[data-publication-dialog]");
+    const impact = page.locator("[data-impact]");
+    const breakdown = page.locator("[data-breakdown]");
+    const reviewReaders = page.getByRole("button", { name: "Review outdated guides" });
+    await expect(impact).toHaveText("3 published guides are out of date");
+    await expect(breakdown).toHaveText("2 drafts need work · 1 needs approval");
+    await reviewReaders.click();
+    await expect(page.locator("[data-guide]:visible")).toHaveCount(3);
+    await expect(row("restore")).toContainText("Reader · Outdated");
+    await expect(row("restore")).toContainText("Writer · Needs approval");
     await expect(detail.locator("del")).toHaveText("6");
     await expect(detail.locator("ins")).toHaveText("4");
     await detail.getByText("Next outdated guide", { exact: false }).click();
     await expect(row("limits")).toHaveAttribute("aria-pressed", "true");
+    await detail.getByText("Next outdated guide", { exact: false }).click();
+    await expect(row("restore")).toHaveAttribute("aria-pressed", "true");
     await filter("approval").click();
     await expect(page.locator("[data-guide]:visible")).toHaveCount(1);
     await expect(detail.locator("del")).toHaveText("14");
@@ -106,6 +119,25 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await facts.getByText("Stop tracking").last().click();
     await page.locator("[data-stop]").click();
     await expect(page.locator("[data-coverage]")).toContainText("4 of 5");
+    // Changing the share limit back to six hours left only Restore out of date.
+    await reviewReaders.click();
+    await button(detail, "Review changes");
+    await button(decision, "Approve and finish");
+    await expect(impact).toHaveText("1 published guide is out of date");
+    await expect(breakdown).toHaveText("1 ready to publish");
+    await publish.click();
+    await button(publication, "Publish sample");
+    await expect(detail).toContainText("30 days");
+    await nav("health");
+    await expect(impact).toContainText("No published guides flagged as outdated");
+    await expect(breakdown).toContainText("1 reader copy needs checking");
+    await expect(reviewReaders).toBeHidden();
+    await nav("reader");
+    await page.locator("[data-rollback]").click();
+    await button(publication, "Restore reader copies");
+    await expect(detail).toContainText("14 days");
+    await nav("health");
+    await expect(impact).toHaveText("1 published guide is out of date");
     await page.locator("[data-reset]").click();
     await page.locator("dialog [value=reset]").click();
     await expect(filter("outdated").locator("strong")).toHaveText("2");
@@ -121,16 +153,16 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     const toggle = page.locator("[data-panel-toggle]");
     const apply = panel.getByRole("button", { name: "Apply correction" });
     const undo = () => page.locator('[data-command="undo"]').click();
-    const decision = page.locator("[data-decision]");
     const summary = page.locator("[data-review-summary]");
-    const button = (container, name) => container.getByRole("button", { name }).click();
     const reset = async () => {
       await page.locator("[data-reset]").click();
       await page.locator("dialog [value=reset]").click();
       await expect(filter("ready").locator("strong")).toHaveText("0");
       await expect(filter("later").locator("strong")).toHaveText("0");
     };
-    await page.locator("[data-review]").click();
+    // Draft-only filtering retains a two-guide run independent of the reader queue.
+    await filter("outdated").click();
+    await expect(page.locator("[data-guide]:visible")).toHaveCount(2);
     await button(detail, "Open in Writer");
     if (width < 720) {
       await toggle.press("Enter");
@@ -138,6 +170,7 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
       await page.locator("[data-resume]").press("Enter");
       await expect(body).toBeFocused();
     }
+    await expect(row("restore").locator("span")).toBeVisible();
     await expect(panel.getByText("Review changes")).toHaveCount(0);
     await apply.click();
     await button(panel, "Review changes");
@@ -161,8 +194,6 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await expect(detail.locator("article").last()).toContainText("4 hours");
     await expect(detail.locator("article").first()).toContainText("6 hours");
     await nav("health");
-    const publish = page.locator("[data-publish]");
-    const publication = page.locator("[data-publication-dialog]");
     await publish.click();
     await expect(publication.locator(".publication-change")).toHaveCount(2);
     await expect(publication).not.toContainText("Restore a project");
@@ -209,7 +240,8 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     }
     await nav("health");
     await expect(filter("ready")).toBeDisabled();
-    await expect(page.locator("[data-coverage]")).toContainText("1 outdated reader copy");
+    await expect(impact).toHaveText("1 published guide is out of date");
+    await expect(breakdown).toHaveText("1 needs approval");
     await nav("reader");
     await page.locator("[data-rollback]").click();
     await button(publication, "Restore reader copies");
@@ -235,16 +267,35 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await expect(decision).toContainText("draft changed");
     await button(decision, "Close");
     await reset();
-    await page.locator("[data-review]").click();
+    await reviewReaders.click();
     await button(detail, "Save for later");
     await expect(row("limits")).toHaveAttribute("aria-pressed", "true");
     if (width < 720) await toggle.click();
     await apply.click();
     await button(panel, "Review changes");
+    await button(decision, "Approve and review next");
+    await expect(row("restore")).toHaveAttribute("aria-pressed", "true");
+    await expect(detail).toContainText("Reader copy · Outdated");
+    await button(detail, "Review changes");
     await button(decision, "Approve and finish");
     await expect(summary).toContainText("Saved for later · Share a project");
+    await expect(breakdown).toHaveText("1 draft needs work · 2 ready to publish");
+    await button(summary, "Dismiss");
+    await expect(reviewReaders).toBeFocused();
+    await nav("reader");
+    await expect(row("restore")).toContainText("Writer · Ready to publish");
+    await expect(row("restore")).toContainText("Reader · Outdated");
+    await expect(detail).toContainText("14 days");
+    await expect(detail).not.toContainText("30 days");
+    await nav("health");
+    await row("restore").click();
+    await button(detail, "Withdraw approval");
     await filter("later").click();
     await expect(row("share")).toHaveAttribute("aria-pressed", "true");
+    await button(detail, "Open in Writer");
+    await apply.click();
+    await nav("health");
+    await expect(filter("later")).toBeDisabled();
     await filter("ready").click();
     await button(detail, "Withdraw approval");
     await expect(filter("ready")).toBeDisabled();
@@ -494,4 +545,16 @@ test("Only matching body evidence survives through review, approval and publicat
   assert.equal(health().publication, "needs-approval");
   assert.equal(health().approvedAt, undefined);
   assert.equal(site.plan().changes.length, 0);
+});
+
+test("A deferral expires when the linked fact changes", () => {
+  const { articles, entries } = sampleCenter();
+  const guide = articles[0];
+  const review = createSampleReview(entries);
+  const inspect = () => review.inspect(guide, sampleDocument(guide), true);
+  assert.equal(review.decide(guide, inspect(), "later"), true);
+  assert.equal(inspect().later, true);
+  entries[0].statement = "A share link stops working after 3 hours.";
+  assert.equal(inspect().later, false);
+  assert.match(review.history[0].decision, /linked facts changed/);
 });

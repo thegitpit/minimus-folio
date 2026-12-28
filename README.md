@@ -638,7 +638,9 @@ Open the [five-guide sample](http://127.0.0.1:4399/?workspace=sample). Choose **
 
 **Skip to workspace** bypasses the header. Escape closes dialogs without accepting changes. On smaller screens, **Back to articles** returns to the selected guide in the list. In Writer, **Health** opens the article checks and **Return to draft** restores editing focus.
 
-In **Documentation Health**, filter draft accuracy separately from **Needs approval**. **Review outdated articles** opens the affected guides. Suggested revisions show what a tracked fact calls for. **Reader copy → draft** shows the actual changes in Writer.
+In **Documentation Health**, **Review outdated guides** lists published guides that still show earlier wording. The fresh sample has three. **Share a project** and **Account limits** need edits. **Restore a project** already has a corrected draft awaiting approval. Select **Outdated** under **Draft accuracy** to work on just the two drafts.
+
+The reader list pairs reader accuracy with the Writer revision’s status. **Ready to publish** means readers still see the earlier copy. Approval leaves the outdated reader count unchanged until publication. Suggested revisions show what a tracked fact calls for. **Reader copy → draft** shows the actual changes in Writer.
 
 Open **Tracked facts** to add, edit, relink or stop tracking a statement. Changing the share link expiration rechecks both linked guides without rewriting either one. **Not yet tracked** shows guides with no linked statements. Wording that needs human judgment appears under **Needs checking**.
 
@@ -646,7 +648,7 @@ In **Writer**, open **Health** to inspect a highlighted sentence, apply a known 
 
 Select one complete sentence (20–400 characters) in a paragraph and choose **Track this fact**. Review the wording and linked guides before saving. For example, in **Export a report** select “Reports download as CSV files.” to try tracking a new fact.
 
-Start **Review outdated articles**, open **Share a project** in Writer and apply the correction. **Review changes** shows the revision before **Approve and review next** opens **Account limits**. Use **Save for later** to skip a guide and resume it from **Saved for later**. The summary and **Ready to publish** list show approved sample drafts. Reader copies remain unchanged.
+Start **Review outdated guides**, open **Share a project** in Writer and apply the correction. **Review changes** shows the revision before **Approve and review next** opens **Account limits**. Approve its correction to continue to **Restore a project** in Health. Use **Save for later** to skip a guide and resume it from **Saved for later**. Editing the draft or changing its linked facts clears that deferral. The summary and **Ready to publish** list show approved sample drafts. Reader copies remain unchanged.
 
 In **Invite a teammate**, choose **Check equivalent wording**, select the passage about one week and confirm its meaning. Only complete body sentences with a matching subject and a recognized equivalent duration appear as choices. If a passage conflicts with a tracked limit, review it in Writer. For wording the sample cannot compare, use the exact tracked sentence.
 

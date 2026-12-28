@@ -22,8 +22,8 @@ export const createSampleReview = (entries) => {
   };
   const invalidate = (guide, reason) => {
     const previous = records.get(guide);
-    if (previous?.approved || previous?.confirmed.size) record(guide, "Review cleared · " + reason);
-    const next = { revision: (previous?.revision ?? 0) + 1, confirmed: new Map(), later: previous?.later };
+    if (previous?.approved || previous?.confirmed.size || previous?.later) record(guide, "Review cleared · " + reason);
+    const next = { revision: (previous?.revision ?? 0) + 1, confirmed: new Map(), later: false };
     records.set(guide, next);
     return next;
   };

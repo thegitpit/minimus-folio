@@ -1,3 +1,5 @@
+import { documentPlainText } from "../scripts/publication-revision.js";
+import { publicationLabel } from "./sample-review.js";
 import { DOMSerializer } from "@tiptap/pm/model";
 import { action, element, showChanges } from "./sample-dashboard.js";
 import { readerFiles } from "./sample-publication.js";
@@ -11,8 +13,8 @@ const renderCopy = (target, doc, schema) => {
     target.append(fragment);
   } else {
     // Guides never opened in Writer contain only the fixture's headings and paragraphs.
-    for (const block of doc.content) {
-      target.append(element(block.type === "heading" ? "h3" : "p", block.content[0].text));
+    for (const block of doc.content ?? []) {
+      target.append(element(block.type === "heading" ? "h3" : "p", documentPlainText(block)));
     }
   }
 };
@@ -126,6 +128,9 @@ export const createReader = ({ articles, publication, review, draftFor, navigate
       const button = action(name, () => show(mode));
       button.dataset.copy = mode;
       choices.append(button);
+    }
+    if (state.publication !== "published") {
+      target.append(element("p", "Writer · " + publicationLabel[state.publication] + ". Readers still see the previous version."));
     }
     target.append(choices, changes, copies);
     show("reader");

@@ -6,7 +6,7 @@ import { profileFields, supportDocument } from "../article-profile.js";
 import { compileCenterReview } from "../center-folder.js";
 import { compileArticleMarkdown, IMPORTED_DRAFT_MAX_BYTES } from "../draft-portability.js";
 import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
-import { earlierSentences, mayContainEarlier, readReplaces, recordSentences, replaceSentence, statesSentence } from "./article-facts.mjs";
+import { earlierSentences, mayContainSentence, readReplaces, recordSentences, replaceSentence, statesSentence } from "./article-facts.mjs";
 import { replaceCenterInput } from "./publish-center.mjs";
 import { receiptEntries, receiptEntry, releaseChangeDismissed } from "./publication-revision.js";
 
@@ -261,8 +261,8 @@ const noticePlan = (source, version) => {
   };
 };
 
-const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, version, plan }) => {
-  if (!plan.updates.length && !plan.articles.length && !plan.facts.length) return { updates: [], articles: [] };
+const prepareReleaseNotice = async ({ center, pathPrefix, category, sourcePath, version, plan }) => {
+  if (!plan.updates.length && !plan.articles.length && !plan.facts.length) return { updates: [], articles: [], writes: [] };
   if (!center) throw new Error("Set a center folder before a release notice names articles.");
   const catalogPath = join(center, "catalog.json");
   const catalogFile = await readCenterJson(catalogPath);
@@ -353,9 +353,12 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
       continue;
     }
     const earlier = earlierFor(review, item);
+    const present = item.factId && statesSentence(review, item.change);
+    if (item.factId && !present && mayContainSentence(review, item.change)) {
+      throw new Error(`The fact "${item.change}" appears across separate passages in ${row.id}. Edit that sentence in Writer first.`);
+    }
     // An article that already states the fact keeps its text. Only the record of the fact changes.
-    const stated = Boolean(item.factId) && !earlier.length && (!section || wroteSection(section, written))
-      && statesSentence(review, item.change);
+    const stated = present && !earlier.length && (!section || wroteSection(section, written));
     const alone = section?.length === 1 && nodeDigest(section[0]) === change;
     if (!earlier.length && factMatches && (alone || (stated && listsDigest(written, change)))) {
       results.set(item, { id: row.id, action: "unchanged", ...noted });
@@ -363,7 +366,7 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
     }
     let document = earlier.length ? withoutEarlier(review, earlier, item.change) : review.document.value;
     const replaced = { ...review, document: { ...review.document, value: document } };
-    const kept = earlier.find((sentence) => mayContainEarlier(replaced, sentence));
+    const kept = earlier.find((sentence) => mayContainSentence(replaced, sentence));
     if (kept) throw new Error(`Folio cannot replace "${kept}" in ${row.id}. Edit that sentence in Writer first.`);
     // A change takes the place of its own earlier version. What the release said about anything else stays.
     const otherChanges = written.filter((entry) => entry.factId !== item.factId);
@@ -458,12 +461,11 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
     else rows.push(nextRow);
     articles.push({ id: item.id, path, profile: item.profile, action: current.value ? "updated" : "created" });
   }
-  if (!writes.length) return { updates, articles };
-  await mkdir(join(center, "articles"), { recursive: true });
-  for (const write of writes) await replaceCenterInput(write.path, write.next, write.previous);
   const nextCatalog = json({ ...catalog, articles: rows });
-  if (nextCatalog !== catalogFile.text) await replaceCenterInput(catalogPath, nextCatalog, catalogFile.text);
-  return { updates, articles };
+  if (writes.length && nextCatalog !== catalogFile.text) {
+    writes.push({ path: catalogPath, next: nextCatalog, previous: catalogFile.text });
+  }
+  return { updates, articles, writes };
 };
 
 export const generateReleaseNotes = async ({ inbox, center, pathPrefix = "/guides", category = "Guides", source }) => {
@@ -488,9 +490,12 @@ export const generateReleaseNotes = async ({ inbox, center, pathPrefix = "/guide
         throw new Error(`The inbox file ${file} contains authored edits or has a different owner. Keep a copy and reconcile it before regenerating.`);
       }
     }
-    await replaceCenterInput(path, contents, previous);
     action = previous === null ? "created" : "updated";
   }
-  const notice = await applyReleaseNotice({ center, pathPrefix, category, sourcePath: source, version, plan });
+  // Validate the entire batch before touching the inbox or any center file.
+  const { writes, ...notice } = await prepareReleaseNotice({ center, pathPrefix, category, sourcePath: source, version, plan });
+  if (previous !== contents) await replaceCenterInput(path, contents, previous);
+  if (writes.length) await mkdir(join(center, "articles"), { recursive: true });
+  for (const write of writes) await replaceCenterInput(write.path, write.next, write.previous);
   return { version, file, path, action, ...notice };
 };

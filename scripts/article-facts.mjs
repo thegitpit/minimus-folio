@@ -34,10 +34,9 @@ const passagesOf = (review, options) => [
 export const statesSentence = (review, sentence) =>
   passagesOf(review, { includeGuidance: true }).some((passage) => passage.includes(sentence));
 
-// Preserve the old conservative check for leftover wording. Split text can
-// block an automatic replacement, but cannot establish a positive match.
-export const mayContainEarlier = (review, sentence) =>
-  statesSentence(review, sentence)
+// Joined fragments can block automatic drafting, but cannot establish a match.
+export const mayContainSentence = (review, sentence) =>
+  normalize(passagesOf(review, { includeGuidance: true }).join(" ")).includes(sentence)
   || normalize(`${review?.article?.title || ""} ${articlePlainText(reviewDocument(review))}`).includes(sentence);
 
 // Folio records each sentence it drafts for a fact, so a later change knows what to replace.
@@ -54,7 +53,7 @@ export const recordSentences = (review, factId, sentences) => {
 // A sentence that another fact now states is not an earlier version of this one.
 export const earlierSentences = (review, { factId, statement, replaces = [], others = [] }) => (
   [...new Set([...replaces, ...recordedSentences(review, factId)])]
-    .filter((sentence) => !overlaps(sentence, statement) && mayContainEarlier(review, sentence))
+    .filter((sentence) => !overlaps(sentence, statement) && mayContainSentence(review, sentence))
     .filter((sentence) => !others.some((other) => other.includes(sentence)))
 );
 

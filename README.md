@@ -510,7 +510,9 @@ An article is also stale while an earlier version of the sentence remains, even 
 node scripts/folio-local.mjs draft-workflow folio-local.json app-workflow.json --version 1.6.0
 ```
 
-`draft-workflow` writes an unapproved release draft for each stale sentence. The new sentence takes the place of the earlier one, and bold text and links around the changed words stay. The first time a sentence changes, add the earlier one to the entry:
+`draft-workflow` writes an unapproved release draft for each stale sentence. The new sentence takes the place of the earlier one, and bold text and links around the changed words stay. If the statement appears only across separate passages, Folio stops before writing the batch. In Writer, put the complete sentence in a single passage, then run the check again.
+
+The first time a sentence changes, add the earlier one to the entry:
 
 ```json
 {

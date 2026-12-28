@@ -174,6 +174,7 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await expect(panel.getByText("Review changes")).toHaveCount(0);
     await apply.click();
     await button(panel, "Review changes");
+    await expect(decision).toContainText("Check the whole guide before approving");
     await expect(decision.locator("del")).toHaveText("6");
     await expect(decision.locator("ins")).toHaveText("4");
     await button(decision, "Cancel");
@@ -311,6 +312,8 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
     await nav("writer");
     for (const [id, text] of [
       ["invite", "Invitations last a fortnight and cannot be resent."],
+      ["invite", "Invitations expire after 7 days. They remain valid forever."],
+      ["invite", "Invitations expire after 7 days. Invitations last until Friday."],
       ["share", "A share link stops working after 4 hours. Share links never expire."],
     ]) {
       await row(id).click();
@@ -323,8 +326,16 @@ test("The sample workspace is opt-in and keeps edits out of real drafts and read
       await nav("writer");
     }
     await row("invite").click();
-    await body.fill("An invitation lasts one week.");
+    await body.fill("An invitation lasts one week. Pending invitations can be resent once.");
     await nav("health");
+    await filter("facts").click();
+    await button(facts, "Track a fact");
+    await dialog.locator("[name=title]").fill("Resending invitations");
+    await dialog.locator("textarea").fill("Pending invitations can be resent once.");
+    await dialog.locator("[value=invite]").check();
+    await save();
+    await filter("all").click();
+    await row("invite").click();
     await button(detail, "Check equivalent wording");
     await decision.getByLabel("An invitation lasts one week.").check();
     await button(decision, "Confirm same meaning");
@@ -498,6 +509,12 @@ test("Conflicting or unrelated passages cannot qualify a draft for publication",
   const [share, , , invite] = articles;
   for (const [guide, text] of [
     [invite, "Invitations last a fortnight and cannot be resent."],
+    [invite, "Invitations expire after 7 days. They remain valid forever."],
+    [invite, "They never expire. Invitations expire after 7 days."],
+    [invite, "Invitations expire after 7 days. Invitations last until Friday."],
+    [invite, "Invitations last until Friday. Invitations expire after 7 days."],
+    [invite, "An invitation lasts one week. It remains valid indefinitely."],
+    [share, "A share link stops working after 4 hours. They remain valid forever."],
     [invite, "Reports are available for one week."],
     [invite, "An invitation lasts one week. They never expire."],
     [invite, "An invitation lasts one week. Invitations are permanent."],
@@ -557,4 +574,42 @@ test("A deferral expires when the linked fact changes", () => {
   entries[0].statement = "A share link stops working after 3 hours.";
   assert.equal(inspect().later, false);
   assert.match(review.history[0].decision, /linked facts changed/);
+});
+
+test("Separate linked facts can share a subject without concealing conflicting lifetimes", () => {
+  const { entries, articles } = sampleCenter();
+  const guide = articles.find((row) => row.id === "invite");
+  const resend = "Pending invitations can be resent once.";
+  entries.push({ id: "resend", kind: "step", statement: resend, articles: [guide.id], replaces: [] });
+  const review = createSampleReview(entries);
+  const draftFor = () => sampleDocument(guide, guide.fact + " " + resend);
+  const health = () => review.inspect(guide, draftFor(), false);
+  const site = createSamplePublication({ articles: [guide], draftFor, health });
+  assert.equal(health().draft.accuracy, "needs-checking");
+  assert.equal(review.decide(guide, health(), "confirm", { id: "invite", text: guide.fact }), true);
+  assert.equal(health().draft.accuracy, "current");
+  assert.equal(review.decide(guide, health(), "approve"), true);
+  assert.equal(site.publish(site.plan()), true);
+  assert.equal(review.inspect(guide, draftFor(), true, site.readerFor(guide)).readers.accuracy, "current");
+
+  const conflict = "Invitations expire after 14 days.";
+  entries.push({ id: "another-limit", kind: "limit", statement: conflict, articles: [guide.id], replaces: [] });
+  const changed = review.inspect(guide, sampleDocument(guide, guide.fact + " " + resend + " " + conflict), false);
+  assert.equal(changed.draft.accuracy, "needs-checking");
+  assert.equal(review.decide(guide, changed, "confirm", { id: "invite", text: guide.fact }), false);
+  assert.equal(review.decide(guide, changed, "approve"), false);
+});
+
+test("Unrelated numbers and durations do not block a supported lifetime", () => {
+  const { articles, entries } = sampleCenter();
+  const [share, , , invite] = articles;
+  const review = createSampleReview(entries);
+  for (const [guide, text] of [
+    [invite, "Invitations expire after 7 days. The invitation email is 2 sentences long."],
+    [invite, "Invitations expire after 7 days. Reports last 3 days. They remain valid forever."],
+    [share, "A share link stops working after 4 hours. You can share 3 projects."],
+  ]) {
+    const state = review.inspect(guide, sampleDocument(guide, text), false);
+    assert.equal(state.reviewable, true, text);
+  }
 });

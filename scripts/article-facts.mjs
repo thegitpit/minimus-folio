@@ -27,10 +27,15 @@ export const readReplaces = (value, statement, field) => {
 // The passages are the words a reader sees, including section patterns and alt text.
 const passagesOf = (review) => [normalize(review?.article?.title), ...searchContent(reviewDocument(review)).passages];
 
-export const statesSentence = (review, sentence) => (
-  normalize(`${review?.article?.title || ""} ${articlePlainText(reviewDocument(review))}`).includes(sentence)
-  || passagesOf(review).some((passage) => passage.includes(sentence))
-);
+// Inline marks can split a sentence, but separate blocks cannot complete one another.
+export const statesSentence = (review, sentence) =>
+  passagesOf(review).some((passage) => passage.includes(sentence));
+
+// Preserve the old conservative check for leftover wording. Split text can
+// block an automatic replacement, but cannot establish a positive match.
+export const mayContainEarlier = (review, sentence) =>
+  statesSentence(review, sentence)
+  || normalize(`${review?.article?.title || ""} ${articlePlainText(reviewDocument(review))}`).includes(sentence);
 
 // Folio records each sentence it drafts for a fact, so a later change knows what to replace.
 const recordedSentences = (review, factId) => {
@@ -46,7 +51,7 @@ export const recordSentences = (review, factId, sentences) => {
 // A sentence that another fact now states is not an earlier version of this one.
 export const earlierSentences = (review, { factId, statement, replaces = [], others = [] }) => (
   [...new Set([...replaces, ...recordedSentences(review, factId)])]
-    .filter((sentence) => !overlaps(sentence, statement) && statesSentence(review, sentence))
+    .filter((sentence) => !overlaps(sentence, statement) && mayContainEarlier(review, sentence))
     .filter((sentence) => !others.some((other) => other.includes(sentence)))
 );
 

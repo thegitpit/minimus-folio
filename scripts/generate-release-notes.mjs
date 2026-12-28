@@ -6,7 +6,7 @@ import { profileFields, supportDocument } from "../article-profile.js";
 import { compileCenterReview } from "../center-folder.js";
 import { compileArticleMarkdown, IMPORTED_DRAFT_MAX_BYTES } from "../draft-portability.js";
 import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
-import { earlierSentences, readReplaces, recordSentences, replaceSentence, statesSentence } from "./article-facts.mjs";
+import { earlierSentences, mayContainEarlier, readReplaces, recordSentences, replaceSentence, statesSentence } from "./article-facts.mjs";
 import { replaceCenterInput } from "./publish-center.mjs";
 import { receiptEntries, receiptEntry, releaseChangeDismissed } from "./publication-revision.js";
 
@@ -363,7 +363,7 @@ const applyReleaseNotice = async ({ center, pathPrefix, category, sourcePath, ve
     }
     let document = earlier.length ? withoutEarlier(review, earlier, item.change) : review.document.value;
     const replaced = { ...review, document: { ...review.document, value: document } };
-    const kept = earlier.find((sentence) => statesSentence(replaced, sentence));
+    const kept = earlier.find((sentence) => mayContainEarlier(replaced, sentence));
     if (kept) throw new Error(`Folio cannot replace "${kept}" in ${row.id}. Edit that sentence in Writer first.`);
     // A change takes the place of its own earlier version. What the release said about anything else stays.
     const otherChanges = written.filter((entry) => entry.factId !== item.factId);

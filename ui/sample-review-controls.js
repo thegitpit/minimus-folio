@@ -152,7 +152,8 @@ export const createReviewControls = ({ articles, entries, health, review, draftF
         for (const finding of state.draft.findings) {
           if (finding.confirmation) dialog.append(element("p", "Confirmed equivalent · " + finding.confirmation.text));
         }
-        dialog.append(element("p", "Approval applies to this draft only. Reader copies stay unchanged."));
+        dialog.append(element("p", "Check the whole guide before approving. Folio checks only tracked facts."),
+          element("p", "Approval applies to this draft only. Reader copies stay unchanged."));
         if (next) dialog.append(element("p", "Next · " + next.title));
         show(next ? "Approve and review next →" : "Approve and finish", () => advance("approve"));
       });

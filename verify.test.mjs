@@ -10879,6 +10879,42 @@ test("Two facts on one article do not overwrite or question each other", async (
   }
 });
 
+test("Workflow evidence stays within a title or a single passage across inline formatting", async () => {
+  const statement = "Invitations expire after 7 days.";
+  const marked = { type: "paragraph", content: [
+    { type: "text", text: "Invitations expire after " },
+    { type: "text", text: "7 days", marks: [{ type: "bold" }] },
+    { type: "text", text: "." },
+  ] };
+  const center = await factCenter({
+    joined: [paragraph("7 days. Other text.")],
+    split: [paragraph("Invitations expire after"), paragraph("7 days.")],
+    marked: [marked], title: [paragraph("Other text.")],
+  });
+  try {
+    for (const [id, title] of [["joined", "Invitations expire after"], ["title", statement]]) {
+      const article = JSON.parse(await center.raw(id));
+      article.article.title = title;
+      await writeFile(center.path(id), JSON.stringify(article));
+    }
+    await center.write([{ id: "expiry", kind: "limit", statement, articles: ["joined", "split", "marked", "title"] }]);
+    const result = center.check();
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(result.report.stale.map((row) => row.articleId).sort(), ["joined", "split"]);
+
+    // Never append a new limit alongside an ambiguous earlier one.
+    const before = await center.raw("split");
+    await center.write([{ id: "expiry", kind: "limit", statement: "Invitations expire after 5 days.",
+      replaces: [statement], articles: ["split"] }]);
+    const draft = center.draft("1.1.0");
+    assert.equal(draft.status, 1);
+    assert.match(draft.stderr, /Edit that sentence in Writer/);
+    assert.equal(await center.raw("split"), before);
+  } finally {
+    await rm(center.temporary, { recursive: true, force: true });
+  }
+});
+
 test("An app workflow check separates an outdated sentence from another true fact", async () => {
   const free = "The Free plan keeps at most 3 open projects.";
   const pro = "The Pro plan keeps at most 10 open projects.";

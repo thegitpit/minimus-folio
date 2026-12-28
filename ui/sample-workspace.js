@@ -2,7 +2,8 @@ import { createWriterEditor } from "../writer-engine.js";
 import { documentationHealth } from "../scripts/documentation-health.js";
 import { sampleCenter, sampleDocument } from "./sample-center.js";
 
-const accuracy = { current: "Current", outdated: "Outdated", "needs-checking": "Needs checking", untracked: "Untracked" };
+import { accuracy, createDashboard } from "./sample-dashboard.js";
+
 const label = (state) => state.publication === "published" ? "Published" : "Needs approval";
 
 // Entered before Writer opens any draft, folder or storage. Only fixture text goes into markup.
@@ -26,6 +27,21 @@ export const mountSampleWorkspace = () => {
       <small>Sample help center · Changes last until reload</small>
       <h1 tabindex="-1"></h1>
       <p data-summary></p>
+      <div data-dashboard>
+        <div class="sample-tabs">
+          <button data-filter="all">Articles <strong></strong></button>
+          <button data-filter="facts">Tracked facts <strong></strong></button>
+          <button data-filter="approval">Needs approval <strong></strong></button>
+          <button class="sample-primary" data-review>Review outdated articles →</button>
+        </div>
+        <div class="sample-filters" role="group" aria-label="Filter draft accuracy">
+          ${Object.entries(accuracy).map(([key, text]) =>
+            `<button data-filter="${key}"><span>${text}</span><strong></strong></button>`).join("")}
+        </div>
+        <p data-coverage></p>
+        <div role="status" data-notice></div>
+      </div>
+      <div data-facts hidden></div>
       <div class="sample-grid">
         <aside aria-label="Sample guides"><h2>Articles</h2></aside>
         <section aria-label="Selected guide">
@@ -48,6 +64,27 @@ export const mountSampleWorkspace = () => {
     <dialog aria-labelledby="reset-title"><h2 id="reset-title">Reset all five guides?</h2>
       <p>This discards edits in the sample only.</p>
       <form method="dialog"><button value="cancel">Cancel</button> <button value="reset">Reset sample</button></form>
+    </dialog>
+    <dialog data-fact-dialog aria-labelledby="fact-heading">
+      <form>
+        <h2 id="fact-heading" data-fact-heading></h2>
+        <p>Changing a fact rechecks linked guides. It leaves drafts and reader copies untouched.</p>
+        <label>Fact name<input name="title" required maxlength="70"></label>
+        <label>Kind<select name="kind"><option value="limit">Limit</option>
+          <option value="step">Step</option><option value="default">Default</option></select></label>
+        <label>Current wording<textarea name="statement" required minlength="20" maxlength="400" rows="3"
+          aria-describedby="fact-help"></textarea></label>
+        <p id="fact-help">Use a complete sentence of 20 to 400 characters ending in punctuation.</p>
+        <fieldset><legend>Linked guides</legend><div data-links></div></fieldset>
+        <p role="alert" data-error></p>
+        <button type="button" data-cancel-fact>Cancel</button>
+        <button type="submit" class="sample-primary">Save and recheck</button>
+      </form>
+    </dialog>
+    <dialog data-stop-dialog aria-labelledby="stop-title">
+      <h2 id="stop-title">Stop tracking this fact?</h2>
+      <p data-stop-message></p>
+      <form method="dialog"><button>Cancel</button><button type="button" data-stop>Stop tracking</button></form>
     </dialog>`;
   const find = (selector) => document.querySelector(selector);
   const queue = find("aside");
@@ -60,9 +97,10 @@ export const mountSampleWorkspace = () => {
     rows.set(guide, row);
   }
 
+  const draftFor = (guide) => editors.get(guide)?.editor.getJSON() ?? sampleDocument(guide, guide.draftFact);
   const health = (guide) => {
     const active = editors.get(guide);
-    const draft = active?.editor.getJSON() ?? sampleDocument(guide, guide.draftFact);
+    const draft = draftFor(guide);
     // Compare against the editor's normalized initial document, including marks.
     const unchanged = active ? active.editor.state.doc.eq(active.readerDoc) : !guide.draftFact;
     return documentationHealth({
@@ -99,13 +137,13 @@ export const mountSampleWorkspace = () => {
   };
 
   const render = () => {
+    dashboard.update(view === "health", selected, rows);
     const state = health(selected);
     const writing = view === "writer";
     const reading = view === "reader";
     find("h1").textContent = writing ? "Writer" : reading ? "Published help center" : "Is my documentation up to date?";
-    find("[data-summary]").textContent = writing ? "Edits stay in this sample. Switch guides without losing your draft."
-      : reading ? "These are the original reader copies. Edits stay in Writer."
-        : "Four of five guides have tracked facts. Select a guide to compare its draft with the reader copy.";
+    if (writing || reading) find("[data-summary]").textContent = writing ? "Edits stay in this sample. Switch guides without losing your draft."
+      : "These are the original reader copies. Edits stay in Writer.";
     for (const button of document.querySelectorAll("nav button")) {
       button.setAttribute("aria-current", button.dataset.view === view ? "page" : "false");
     }
@@ -120,17 +158,14 @@ export const mountSampleWorkspace = () => {
         node.textContent = block.content[0].text;
         detail.append(node);
       }
-    } else {
-      const fact = entries.find((entry) => entry.articles.includes(selected.id));
-      detail.innerHTML = `<p>Draft · ${accuracy[state.draft.accuracy]} · ${label(state)}</p>
-        <p>Reader copy · ${accuracy[state.readers.accuracy]}</p>
-        <div class="sample-fact"><small>${fact ? "Tracked fact" : "Untracked"}</small>
-          <p>${fact?.statement ?? "No facts are tracked for this guide."}</p></div>
-        <h3>What readers see</h3><p>${selected.fact}</p>
-        <button class="sample-primary" data-view="writer">Open in Writer →</button>`;
+    } else if (find("[data-facts]").hidden) {
+      dashboard.details(detail, selected, state);
     }
     refresh();
   };
+  const dashboard = createDashboard({
+    articles, entries, health, render, draftFor, selectGuide: (guide) => { selected = guide; },
+  });
 
   document.body.addEventListener("click", (event) => {
     const button = event.target.closest("button");
@@ -142,9 +177,12 @@ export const mountSampleWorkspace = () => {
       find("dialog").showModal();
     } else if (guide || next) {
       if (guide) selected = articles.find((article) => article.id === guide);
-      if (next) view = next;
+      if (next) {
+        if (view === "health") dashboard.leave();
+        view = next;
+      }
       render();
-      if (matchMedia("(max-width: 800px)").matches) {
+      if (matchMedia("(max-width: 800px)").matches && next !== "health") {
         find("[data-title]").focus({ preventScroll: true });
         find("section").scrollIntoView();
       } else if (next) {
@@ -157,6 +195,8 @@ export const mountSampleWorkspace = () => {
     event.target.returnValue = "";
     for (const { editor } of editors.values()) editor.destroy();
     editors.clear();
+    dashboard.reset();
+    entries.splice(0, entries.length, ...sampleCenter().entries);
     find("[data-editors]").replaceChildren();
     selected = articles[0];
     view = "health";

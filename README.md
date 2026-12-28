@@ -636,6 +636,10 @@ node dist-sample/serve.mjs --port 4399
 
 Open the [five-guide sample](http://127.0.0.1:4399/?workspace=sample). Select **Restore a project** and compare the 30-day draft in Writer with the 14-day copy in **View help center**. Edit **Share a project** to change 6 hours to 4. **Account limits** still needs its own edit.
 
+In **Documentation Health**, filter draft accuracy separately from **Needs approval**. **Review outdated articles** opens the affected guides. Suggested revisions show what a tracked fact calls for. **Reader copy → draft** shows the actual changes in Writer.
+
+Open **Tracked facts** to add, edit, relink or stop tracking a statement. Changing the share link expiration rechecks both linked guides without rewriting either one. **Untracked** shows guides with no linked statements. Wording that needs human judgment appears under **Needs checking**.
+
 Sample changes live in memory until you reset, reload or leave. The sample uses the Writer editor with a limited toolbar. It does not open a center folder, approve revisions or publish. A normal build excludes the workspace, even with the query parameter.
 
 ### Checks and packaging

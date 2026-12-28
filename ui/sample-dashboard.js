@@ -64,6 +64,7 @@ export const createDashboard = ({ controls: decisions, articles, entries, health
   let editing;
   let nextId = 1;
   let returnFilter = "all";
+  let visible = [];
 
   const edit = (entry, guide, statement = "") => {
     editing = entry;
@@ -174,48 +175,70 @@ export const createDashboard = ({ controls: decisions, articles, entries, health
     }
   };
 
+  const showImpact = (behind, states) => {
+    const affected = behind.map((guide) => states.get(guide));
+    const approval = affected.filter((state) => state.reviewable).length;
+    const approved = affected.filter((state) => state.publication === "ready-to-publish").length;
+    const edits = behind.length - approval - approved;
+    const uncertain = [...states.values()].filter((state) => state.readers.accuracy === "needs-checking").length;
+    const untracked = [...states.values()].filter((state) => state.readers.accuracy === "untracked").length;
+    find("[data-impact]").textContent = !behind.length ? "No published guides flagged as outdated"
+      : behind.length === 1 ? "1 published guide is out of date" : behind.length + " published guides are out of date";
+    find("[data-breakdown]").textContent = behind.length ? [
+      edits && edits + (edits === 1 ? " draft needs work" : " drafts need work"),
+      approval && approval + (approval === 1 ? " needs approval" : " need approval"),
+      approved && approved + " ready to publish",
+    ].filter(Boolean).join(" · ") : [
+      uncertain && uncertain + (uncertain === 1 ? " reader copy needs checking" : " reader copies need checking"),
+      untracked && untracked + (untracked === 1 ? " guide without tracked facts" : " guides without tracked facts"),
+    ].filter(Boolean).join(" · ") || "All published guides match their tracked facts.";
+  };
+
   const update = (active, selected, rows) => {
     controls.hidden = !active;
     facts.hidden = !active || filter !== "facts";
     find(".sample-grid").hidden = !facts.hidden;
     find("[data-notice]").textContent = "";
+    find("aside h2").textContent = "Articles";
     for (const row of rows.values()) row.hidden = false;
     if (!active) return;
     const states = new Map(articles.map((guide) => [guide, health(guide)]));
     const matching = (key) => articles.filter((guide) => {
       const state = states.get(guide);
+      if (key === "readers") return state.readers.accuracy === "outdated";
       if (key === "approval") return state.reviewable;
       if (key === "ready") return state.publication === "ready-to-publish";
       if (key === "later") return state.later;
       return key === "all" || state.draft.accuracy === key;
     });
-    const outdated = matching("outdated");
-    const pending = matching("approval").length;
+    const behind = matching("readers");
+    showImpact(behind, states);
     const ready = matching("ready").length;
     const publish = find("[data-publish]");
-    publish.hidden = ready === 0;
+    publish.hidden = !ready;
     publish.textContent = "Review publication (" + ready + ")";
-    const behind = [...states.values()].filter((state) => state.readers.accuracy === "outdated").length;
-    find("[data-summary]").textContent = (outdated.length === 1 ? "1 outdated draft" : outdated.length + " outdated drafts")
-      + " · " + pending + (pending === 1 ? " revision needs approval" : " revisions need approval")
-      + (ready ? " · " + ready + " ready to publish" : "");
     const start = find("[data-review]");
-    start.hidden = !outdated.length;
-    start.classList.toggle("sample-primary", ready === 0);
+    start.hidden = !behind.length;
+    start.classList.toggle("sample-primary", !ready);
     start.onclick = () => {
-      decisions.begin(outdated);
-      filter = "outdated";
-      selectGuide(outdated[0]);
+      const pending = behind.filter((guide) => states.get(guide).publication !== "ready-to-publish");
+      const immediate = pending.filter((guide) => !states.get(guide).later);
+      const run = immediate.length ? immediate : pending;
+      decisions.begin(run);
+      filter = "readers";
+      selectGuide(run[0] ?? behind[0]);
       render();
       find("[data-title]").focus();
     };
     find("[data-coverage]").textContent = (articles.length - matching("untracked").length) + " of " + articles.length
-      + " guides have tracked facts · " + behind + (behind === 1 ? " outdated reader copy" : " outdated reader copies");
+      + " guides have tracked facts";
     if (returnFilter !== "all") {
       filter = matching(returnFilter).includes(selected) ? returnFilter : "all";
       returnFilter = "all";
     }
     if (filter !== "facts" && !matching(filter).length) filter = "all";
+    start.setAttribute("aria-pressed", String(filter === "readers"));
+    if (filter === "readers") find("aside h2").textContent = "Outdated reader copies";
     for (const button of controls.querySelectorAll("[data-filter]")) {
       const key = button.dataset.filter;
       const count = key === "facts" ? entries.length : matching(key).length;
@@ -231,7 +254,7 @@ export const createDashboard = ({ controls: decisions, articles, entries, health
     }
     if (!facts.hidden) return showFacts();
     facts.replaceChildren();
-    const visible = matching(filter);
+    visible = matching(filter);
     for (const [guide, row] of rows) row.hidden = !visible.includes(guide);
     if (!visible.includes(selected)) selectGuide(visible[0]);
   };
@@ -260,14 +283,13 @@ export const createDashboard = ({ controls: decisions, articles, entries, health
     }
     const open = element("button", "Open in Writer →");
     open.dataset.view = "writer";
-    open.className = "sample-primary";
+    if (!state.reviewable && !state.approvedAt) open.className = "sample-primary";
     const reader = element("button", "View reader copy");
     reader.dataset.view = "reader";
     decisions.render(detail, guide, state);
     detail.append(open, reader);
-    if (filter === "outdated") {
-      const outdated = articles.filter((item) => health(item).draft.accuracy === "outdated");
-      const next = outdated[outdated.indexOf(guide) + 1];
+    if (filter === "outdated" || filter === "readers") {
+      const next = visible[visible.indexOf(guide) + 1];
       if (next) detail.append(action("Next outdated guide →", () => {
         selectGuide(next);
         render();
@@ -289,5 +311,8 @@ export const createDashboard = ({ controls: decisions, articles, entries, health
     returnFilter = filter === "facts" ? "all" : filter;
     filter = "all";
   };
-  return { update, details, reset, leave, edit, openGuide: review, factName: (id) => names.get(id) };
+  return {
+    update, details, reset, leave, edit, openGuide: review,
+    reviewingReaders: () => filter === "readers", factName: (id) => names.get(id),
+  };
 };

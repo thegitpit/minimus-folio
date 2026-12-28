@@ -34,21 +34,24 @@ export const mountSampleWorkspace = () => {
       <h1 tabindex="-1"></h1>
       <p data-summary></p>
       <div data-dashboard>
-        <div class="sample-tabs">
+        <div class="sample-priority">
+          <div><h2 data-impact></h2><p data-breakdown></p></div>
+          <button data-review>Review outdated guides →</button>
+          <button class="sample-primary" data-publish hidden>Review publication</button>
+        </div>
+        <div class="sample-tabs" role="group" aria-label="Articles and review status">
           <button data-filter="all">Articles <strong></strong></button>
           <button data-filter="facts">Tracked facts <strong></strong></button>
           <button data-filter="approval">Needs approval <strong></strong></button>
           <button data-filter="ready">Ready to publish <strong></strong></button>
           <button data-filter="later">Saved for later <strong></strong></button>
           <button data-history>History</button>
-          <button class="sample-primary" data-publish hidden>Review publication</button>
-          <button class="sample-primary" data-review>Review outdated articles →</button>
         </div>
+        <div class="sample-coverage"><strong>Draft accuracy</strong><span data-coverage></span></div>
         <div class="sample-filters" role="group" aria-label="Filter draft accuracy">
           ${Object.entries(accuracy).map(([key, text]) =>
             `<button data-filter="${key}"><span>${text}</span><strong></strong></button>`).join("")}
         </div>
-        <p data-coverage></p>
         <div data-review-summary tabindex="-1"></div>
         <div role="status" tabindex="-1" data-notice></div>
       </div>
@@ -154,16 +157,19 @@ export const mountSampleWorkspace = () => {
   };
   const publication = createSamplePublication({ articles, draftFor, health });
   const refresh = () => {
+    const showReaders = view === "reader" || (view === "health" && dashboard.reviewingReaders());
     let attention = 0;
     for (const [guide, row] of rows) {
       const state = health(guide);
       if (state.draft.accuracy !== "current" || state.publication !== "published") attention++;
       row.setAttribute("aria-pressed", String(guide === selected));
-      row.querySelector("span").textContent = view === "reader" ? "Published" : publicationLabel[state.publication] + (state.later ? " · Later" : "");
+      const stage = publicationLabel[state.publication];
+      row.querySelector("span").textContent = (showReaders && state.publication !== "published"
+        ? "Writer · " + stage : stage) + (state.later ? " · Later" : "");
       const tag = row.querySelector("small");
-      const copy = view === "reader" ? state.readers : state.draft;
+      const copy = showReaders ? state.readers : state.draft;
       tag.dataset.accuracy = copy.accuracy;
-      tag.textContent = accuracy[copy.accuracy];
+      tag.textContent = (showReaders ? "Reader · " : "") + accuracy[copy.accuracy];
     }
     find("[data-count]").textContent = String(attention);
     if (view === "writer") writerHealth.update();
@@ -195,6 +201,7 @@ export const mountSampleWorkspace = () => {
     const reading = view === "reader";
     reader.update(reading);
     find("h1").textContent = writing ? "Writer" : reading ? "Published help center" : "Is my documentation up to date?";
+    find("[data-summary]").hidden = !writing && !reading;
     if (writing || reading) find("[data-summary]").textContent = writing ? "Edits stay in this sample. Switch guides without losing your draft."
       : "Published in this sample only. Compare a guide with its draft or the previous publication.";
     for (const button of document.querySelectorAll("nav button")) {
@@ -268,7 +275,7 @@ export const mountSampleWorkspace = () => {
       if (guide) selected = articles.find((article) => article.id === guide);
       controls.select(selected);
       if (next) {
-        if (view === "health") dashboard.leave();
+        if (view === "health" && next !== view) dashboard.leave();
         view = next;
       }
       render();

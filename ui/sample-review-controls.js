@@ -59,10 +59,12 @@ export const createReviewControls = ({ articles, entries, health, review, draftF
     }
     summary.append(element("p", "Reader copies are unchanged."), action("Dismiss", () => {
       clear();
-      document.querySelector("[data-filter][aria-pressed=true]").focus();
+      document.querySelector("[data-dashboard] [aria-pressed=true]").focus();
     }));
     summary.focus();
   };
+
+  const advanceTo = (guide) => navigate(guide, health(guide).reviewable ? "health" : "writer");
 
   const confirm = (guide, state, entry, candidates) => {
     open("Confirm equivalent wording");
@@ -95,7 +97,7 @@ export const createReviewControls = ({ articles, entries, health, review, draftF
       dialog.close();
       if (!pending(guide) && queue.includes(guide)) {
         const next = queue.slice(queue.indexOf(guide) + 1).find(pending);
-        if (next) navigate(next, "writer");
+        if (next) advanceTo(next);
         else finish(guide);
       } else navigate(guide);
     });
@@ -112,7 +114,8 @@ export const createReviewControls = ({ articles, entries, health, review, draftF
     const box = element("div", "");
     box.className = "review-actions";
     if (run.length > 1 && pending(guide)) {
-      box.append(element("small", "Guide " + (index + 1) + " of " + run.length));
+      const label = position < 0 ? "Related guide " : "Guide ";
+      box.append(element("small", label + (index + 1) + " of " + run.length));
       if (next) box.append(element("p", "Next · " + next.title));
     }
     const advance = (decision) => {
@@ -123,7 +126,7 @@ export const createReviewControls = ({ articles, entries, health, review, draftF
       }
       dialog.close();
       queue = run;
-      if (next) navigate(next, "writer");
+      if (next) advanceTo(next);
       else finish(guide);
     };
     for (const finding of state.draft.findings) {

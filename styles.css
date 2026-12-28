@@ -6569,7 +6569,6 @@ textarea:focus-visible,
   }
 
   .site-design__frame {
-    width: 100% !important;
     height: 100%;
     min-height: 16rem;
   }

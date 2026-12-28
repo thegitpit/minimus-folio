@@ -3754,6 +3754,11 @@ import {
       };
       saveTheme.disabled = true;
       try {
+        if (themeFilesystem && folder) {
+          const latest = await readCenterTheme(themeFilesystem);
+          folder.themeCanApply = latest.canApply !== false;
+          folder.themeOriginalBytes = latest.originalBytes || null;
+        }
         if (folder?.themeCanApply === false) {
           const original = folder.themeOriginalBytes;
           if (original) downloadBlob(new Blob([original], { type: "application/json" }), "theme.json");
@@ -3804,6 +3809,9 @@ import {
         ready: true,
         siteTitle: folder.catalog?.title || folder.folderName || "Help Center",
         theme: theme.effective || theme.values,
+        themeCanApply: theme.canApply !== false,
+        themeOriginalBytes: theme.originalBytes || null,
+        themeNotes: theme.notes || [],
         articles: folder.previewArticles || [],
         categoryDescriptions: folder.catalog?.categoryDescriptions || {},
         images,
@@ -3822,9 +3830,8 @@ import {
       if (!back) return;
       if (back.surface) showSurface(back.surface, { preserveDrawer: true });
       window.scrollTo(0, back.scroll || 0);
-      const entry = document.querySelector("[data-action='open-site-design']");
-      if (articlesDialog && !articlesDialog.open) openArticlesDialog();
-      entry?.focus();
+      const editor = writerMount?.querySelector("[contenteditable='true']") || writerTitle;
+      editor?.focus();
     },
   });
   const openSiteDesign = async () => {
@@ -4048,6 +4055,9 @@ import {
         document: article.document,
         related: article.metadata?.related || [],
         metadata: article.metadata,
+        profile: article.metadata?.profile,
+        confidence: article.metadata?.confidence,
+        movedFrom: article.catalogRow?.movedFrom || [],
       })),
       galleryImages: opened.galleryImages || [],
       layout: "stack",
@@ -4341,6 +4351,16 @@ import {
           matchedCenterCopies.set(input.id, reviewFingerprint(input));
           const choice = pendingCenterArticles.get(input.id);
           if (choice) updateCenterChoice({ ...choice, title: input.title, needsConfirm: false });
+          const preview = folder.previewArticles?.find((article) => article.id === input.id);
+          if (preview) {
+            preview.document = input.document;
+            preview.title = input.title || preview.title;
+            preview.publishable = input.publishable === true;
+            preview.related = result.metadata?.related ?? preview.related;
+            preview.metadata = result.metadata ?? preview.metadata;
+            preview.profile = result.metadata?.profile ?? preview.profile;
+            preview.confidence = result.metadata?.confidence ?? preview.confidence;
+          }
           const stored = folder.queueArticles?.find((article) => article.id === input.id);
           if (stored) {
             stored.document = input.document;

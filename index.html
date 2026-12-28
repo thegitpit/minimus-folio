@@ -740,7 +740,7 @@
 
     <div class="toast" data-toast hidden role="status" aria-live="polite"></div>
 
-    <section class="site-design" data-site-design hidden aria-labelledby="site-design-heading">
+    <section class="site-design" data-site-design hidden role="dialog" aria-modal="true" aria-labelledby="site-design-heading">
       <header class="site-design__top">
         <button class="quiet-button" type="button" data-action="close-site-design" data-site-design-back>Back to Writer</button>
         <div>
@@ -793,6 +793,7 @@
             <p data-site-design-logo-note></p>
             <div data-site-design-logos></div>
           </fieldset>
+          <p data-site-design-theme-note hidden role="status"></p>
           <button class="primary-soft" type="button" data-action="download-site-design">Download theme.json</button>
           <p data-site-design-status hidden role="status"></p>
         </aside>

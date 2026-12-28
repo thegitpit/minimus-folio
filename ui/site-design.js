@@ -3,6 +3,7 @@ import { downloadBlob } from "./export-drawer.js";
 import { buildDesignPreviewPage, designPreviewSummary, effectiveDesignTheme } from "./design-preview.js";
 
 const WIDTHS = [1280, 768, 390];
+const THEME_COLOR = /^#[0-9A-Fa-f]{6}$/u;
 
 const fieldValue = (root, name) => root.querySelector(`[data-site-design-${name}]`)?.value ?? "";
 
@@ -11,6 +12,12 @@ const bytesToDataUrl = (bytes, type) => {
   let binary = "";
   for (const value of view) binary += String.fromCharCode(value);
   return `data:${type || "image/png"};base64,${btoa(binary)}`;
+};
+
+const showStatus = (status, text) => {
+  if (!status) return;
+  status.hidden = !text;
+  status.textContent = text || "";
 };
 
 export const createSiteDesign = ({
@@ -23,6 +30,7 @@ export const createSiteDesign = ({
   const frameScroll = root.querySelector("[data-site-design-frame-scroll]");
   const summary = root.querySelector("[data-site-design-summary]");
   const status = root.querySelector("[data-site-design-status]");
+  const themeNote = root.querySelector("[data-site-design-theme-note]");
   const logoList = root.querySelector("[data-site-design-logos]");
   const empty = root.querySelector("[data-site-design-empty]");
   const workspace = root.querySelector("[data-site-design-workspace]");
@@ -45,7 +53,7 @@ export const createSiteDesign = ({
       const swatch = root.querySelector(`[data-site-design-swatch="${name}"]`);
       const picker = root.querySelector(`[data-site-design-picker="${name}"]`);
       const value = input?.value.trim() || "";
-      const valid = /^#[0-9A-Fa-f]{6}$/u.test(value);
+      const valid = THEME_COLOR.test(value);
       if (swatch) swatch.style.background = valid ? value : "transparent";
       if (picker && valid) picker.value = value.toLowerCase();
     }
@@ -99,6 +107,7 @@ export const createSiteDesign = ({
     frame.className = "site-design__frame";
     frame.dataset.siteDesignFrame = "";
     frame.title = "Published page preview";
+    frame.tabIndex = -1;
     frame.setAttribute("sandbox", "");
     frameScroll.append(frame);
     return frame;
@@ -160,6 +169,9 @@ export const createSiteDesign = ({
     paintSwatches();
   };
 
+  const focusable = () => [...root.querySelectorAll("button, input, select, textarea, [href], [tabindex]:not([tabindex='-1'])")]
+    .filter((element) => !element.disabled && element.getClientRects().length > 0);
+
   const open = async () => {
     session = await getSession?.();
     root.hidden = false;
@@ -183,6 +195,13 @@ export const createSiteDesign = ({
     };
     fillFields(session.theme);
     renderLogos(session.theme?.logo || "");
+    if (themeNote) {
+      const blocked = session.themeCanApply === false;
+      themeNote.hidden = !blocked && !(session.themeNotes || []).length;
+      themeNote.textContent = blocked
+        ? `${(session.themeNotes || []).join(" ")} This theme.json cannot be replaced. Download the original file, repair it, then try again.`.trim()
+        : (session.themeNotes || []).join(" ");
+    }
     view = "home";
     width = 1280;
     renderPreview();
@@ -195,6 +214,28 @@ export const createSiteDesign = ({
     delete document.body.dataset.siteDesignOpen;
     session = null;
     onClose?.();
+  };
+
+  const downloadDesign = () => {
+    if (!session?.ready) return;
+    if (session.themeCanApply === false) {
+      const original = session.themeOriginalBytes;
+      if (original) downloadBlob(new Blob([original], { type: "application/json" }), "theme.json");
+      showStatus(status, "Downloaded the original theme.json. Repair it, then download a new design. The center folder is unchanged.");
+      return;
+    }
+    const fields = currentFields();
+    if (![fields.background, fields.text, fields.link].every((value) => THEME_COLOR.test(String(value || "").trim()))) {
+      showStatus(status, "Enter six-digit hex colors before downloading theme.json.");
+      return;
+    }
+    const compiled = compileCenterTheme({
+      ...fields,
+      imageHashes: (session.images || []).map((image) => image.hash),
+    });
+    downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme.json");
+    const notes = compiled.notes?.length ? ` ${compiled.notes.join(" ")}` : "";
+    showStatus(status, `Downloaded theme.json. The center folder is unchanged. Place the file beside catalog.json, then publish to update the public site.${notes}`);
   };
 
   root.addEventListener("input", (event) => {
@@ -218,16 +259,7 @@ export const createSiteDesign = ({
     }
     if (action === "download-site-design") {
       event.preventDefault();
-      if (!session?.ready) return;
-      const compiled = compileCenterTheme({
-        ...currentFields(),
-        imageHashes: (session.images || []).map((image) => image.hash),
-      });
-      downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme.json");
-      if (status) {
-        status.hidden = false;
-        status.textContent = "Downloaded theme.json. The center folder is unchanged. Place the file beside catalog.json, then publish to update the public site.";
-      }
+      downloadDesign();
       return;
     }
     const viewButton = event.target.closest("[data-site-design-view]");
@@ -242,10 +274,27 @@ export const createSiteDesign = ({
       renderPreview();
     }
   });
-  root.addEventListener("keydown", (event) => {
+  document.addEventListener("keydown", (event) => {
+    if (root.hidden) return;
     if (event.key === "Escape") {
       event.preventDefault();
       close();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const items = focusable();
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    } else if (!root.contains(document.activeElement)) {
+      event.preventDefault();
+      first.focus();
     }
   });
 

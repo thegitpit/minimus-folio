@@ -84,7 +84,7 @@ ${descriptionTag}${canonicalTag}${robots}${openGraph}
   [data-center-search-results] span { display: block; font-size: .85rem; }
   [data-center-search-results] p { margin: .2rem 0 0; font-size: .95rem; }
   [data-center-search-status] { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
-  .related-articles { margin-top: 2rem; }
+${preview ? "  a { pointer-events: none; cursor: default; }\n  form, form * { pointer-events: none; }\n" : ""}  .related-articles { margin-top: 2rem; }
   .related-articles h2 { font-size: 1.15rem; }
   .preview-figure { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 8rem; margin: 1.5rem 0 0; padding: 1rem; border: 1px dashed #867f70; }
   .preview-figure figcaption { margin: 0; }
@@ -110,8 +110,8 @@ ${descriptionTag}${canonicalTag}${robots}${openGraph}
   <nav aria-label="Categories">${categoryLinks}</nav>
   <main>
     <form role="search">
-      <label>Search <input type="search" data-center-search></label>
-      <button type="submit">Search</button>
+      <label>Search <input type="search" data-center-search${preview ? " disabled" : ""}></label>
+      <button type="submit"${preview ? " disabled" : ""}>Search</button>
     </form>
     <div data-center-search-status role="status"></div>
     <p data-center-search-empty hidden>${NO_MATCH_MESSAGE}</p>

@@ -13,6 +13,12 @@ import { escapeHTML, themeLayout } from "./reader-frame.js";
 const CATALOG_PATH = /^\/[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/u;
 const CENTER_ID = /^[a-z0-9-]+$/u;
 
+export const updatedStamp = (value) => {
+  const text = String(value ?? "").trim();
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : "";
+};
+
 export const clipDescription = (value) => {
   const text = String(value || "").replace(/\s+/gu, " ").trim();
   if (!text || /[\u0000-\u001f\u007f]/u.test(text)) return "";
@@ -252,25 +258,56 @@ const relatedMatch = (name, lookup) => (
   (CENTER_ID.test(name) ? lookup.byId.get(name) : null) || (CATALOG_PATH.test(name) ? lookup.byPath.get(name) : null)
 );
 
+const stripPublishBase = (name, base) => {
+  const value = String(name || "");
+  if (!base || base === "/") return value;
+  const prefix = base.endsWith("/") ? base.slice(0, -1) : base;
+  if (value === prefix) return "/";
+  if (value.startsWith(`${prefix}/`)) return value.slice(prefix.length) || "/";
+  return value;
+};
+
+const relatedMatchAny = (name, lookup, base) => {
+  const direct = relatedMatch(name, lookup);
+  if (direct) return direct;
+  const stripped = stripPublishBase(name, base);
+  return stripped !== name ? relatedMatch(stripped, lookup) : null;
+};
+
+const liveRelatedPages = (published, slugFor, base) => {
+  const pages = [...published];
+  if (!slugFor) return pages;
+  for (const [name, slug] of slugFor) {
+    pages.push({
+      id: "",
+      path: `/categories/${slug}`,
+      title: name,
+      href: categoryHref(base || "/", slug),
+    });
+  }
+  return pages;
+};
+
 // Public related links name only pages readers can open. Catalog titles for unpublished
 // or unresolved targets stay in private warnings.
-const resolveRelatedTargets = (article, { published, addressable, moved, unpublished }) => {
+const resolveRelatedTargets = (article, { published = [], addressable = [], moved = [], unpublished = new Set(), slugFor, base } = {}) => {
   const names = relatedNames(article.related);
-  const live = relatedLookup(published, moved, new Map(published.map((item) => [item.id, item])));
+  const livePages = liveRelatedPages(published, slugFor, base);
+  const live = relatedLookup(livePages, moved, new Map(published.map((item) => [item.id, item])));
   const catalog = relatedLookup(addressable, moved, new Map(addressable.map((item) => [item.id, item])));
   const links = [];
   const issues = [];
   const seen = new Set();
   for (const name of names) {
-    const page = relatedMatch(name, live);
-    if (page?.id === article.id) continue;
+    const page = relatedMatchAny(name, live, base);
+    if (page?.id && page.id === article.id) continue;
     if (page) {
       if (seen.has(page.path)) continue;
       seen.add(page.path);
       links.push({ destination: page.path, linkText: page.title, href: page.href });
       continue;
     }
-    const match = relatedMatch(name, catalog);
+    const match = relatedMatchAny(name, catalog, base);
     if (match?.id === article.id) continue;
     const destination = match?.path || name;
     if (seen.has(destination)) continue;
@@ -290,7 +327,7 @@ const resolveRelatedTargets = (article, { published, addressable, moved, unpubli
 const renderRelatedArticles = (article, context, relatedIndex) => {
   const names = relatedNames(article.related);
   if (!names.length) return "";
-  const { links, issues } = resolveRelatedTargets(article, relatedIndex);
+  const { links, issues } = resolveRelatedTargets(article, { ...relatedIndex, base: relatedIndex?.base || context.base });
   context.unresolvedRelated.push(...issues);
   const items = [];
   for (const { href, destination, linkText } of links) {

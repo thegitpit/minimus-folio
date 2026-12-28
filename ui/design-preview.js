@@ -13,22 +13,34 @@ import {
   renderHomeMain,
   renderRelatedArticles,
   siteFileHref,
+  updatedStamp,
 } from "../scripts/reader-content.js";
 import { escapeHTML, renderReaderFrame } from "../scripts/reader-frame.js";
 import { resolveTheme, decodeTheme } from "../scripts/site-theme.js";
 import { slotsForArticle } from "../scripts/screenshot-slot.js";
+import { documentPlainText, SEARCH_DRAFT_STUB } from "../scripts/publication-revision.js";
+import { profileAllowsPublish } from "../article-profile.js";
+
+const articleCanPublish = (article) => {
+  if (article?.publishable !== true || !article.path || !article.id) return false;
+  const profile = article.profile || article.metadata?.profile;
+  const confidence = article.confidence || article.metadata?.confidence;
+  if (!profileAllowsPublish(profile, confidence)) return false;
+  return documentPlainText(article.document) !== SEARCH_DRAFT_STUB;
+};
 
 const publishedArticles = (articles = []) => articles
-  .filter((article) => article?.publishable === true && article.path && article.id)
+  .filter(articleCanPublish)
   .map((article) => ({
     id: article.id,
     title: article.title || article.id,
     path: article.path,
     category: String(article.category || "").trim(),
-    updated: article.updated || "",
+    updated: updatedStamp(article.updated),
     document: article.document || { type: "doc", content: [] },
     related: article.related || article.metadata?.related || [],
     screenshotSlots: article.screenshotSlots || [],
+    movedFrom: Array.isArray(article.movedFrom) ? article.movedFrom : [],
   }));
 
 const categoryMap = (articles) => {
@@ -88,9 +100,14 @@ export const buildDesignPreviewPage = ({
   }));
   const unpublished = new Set(
     articles
-      .filter((article) => article?.publishable !== true)
+      .filter((article) => !articleCanPublish(article))
       .flatMap((article) => [article.id, article.path].filter(Boolean)),
   );
+  const moved = articles.flatMap((article) => (
+    (Array.isArray(article.movedFrom) ? article.movedFrom : [])
+      .map((from) => ({ from, id: article.id }))
+      .filter((entry) => entry.from)
+  ));
   const slugFor = categoryMap(published);
   const descriptions = descriptionMap(categoryDescriptions);
   const resolved = effectiveDesignTheme(theme, imageHashes);
@@ -138,8 +155,10 @@ export const buildDesignPreviewPage = ({
       renderRelatedArticles(article, context, {
         published,
         addressable: published,
-        moved: [],
+        moved,
         unpublished,
+        slugFor,
+        base,
       }),
     ].filter(Boolean).join("\n");
     const related = body.includes('class="related-articles"') ? body : "";

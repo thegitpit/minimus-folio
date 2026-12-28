@@ -28,6 +28,7 @@ import {
   renderHomeMain,
   renderRelatedArticles,
   siteFileHref,
+  updatedStamp,
 } from "./reader-content.js";
 import { documentPlainText, publicationCanonicalJSON, publicationContent, relatedNames, SEARCH_DRAFT_STUB } from "./publication-revision.js";
 import {
@@ -99,12 +100,6 @@ export const imageExtension = (bytes) => {
     && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
   ) return "webp";
   return "bin";
-};
-
-const updatedStamp = (value) => {
-  const text = String(value ?? "").trim();
-  const parsed = Date.parse(text);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : "";
 };
 
 // The passages of a page Folio published, read back from its HTML. Related article titles are not part of the text.
@@ -1115,7 +1110,7 @@ const renderPublicSite = ({
       unresolvedRelated: [],
     };
     const articleBody = renderBlocks(publicArticleBlocks(article), context);
-    const related = renderRelatedArticles(article, context, { published, addressable, moved, unpublished });
+    const related = renderRelatedArticles(article, context, { published, addressable, moved, unpublished, slugFor, base });
     const body = [articleBody, related].filter(Boolean).join("\n");
     publicArticles.push({
       id: article.id,

@@ -1,3 +1,4 @@
+import { mountSampleWorkspace } from "./ui/sample-workspace.js";
 import { guides, PRACTICE_MISTAKE, guideHTML, earlierRevision, related, catalog, SAMPLE_COMPARISON_ORIGIN } from "./guides.js";
 import { createDraftSummary, writeDraftSummary, removeDraftSummary, readDraftSummary, TEMPLATE_DOCUMENT_IDS } from "./draft-summary.js";
 import { compileArticleHealth, linkAuthorityForDocument } from "./article-health.js";
@@ -124,6 +125,10 @@ import {
   "use strict";
 
   const launchQuery = new URLSearchParams(window.location.search);
+  if (__SAMPLE_WORKSPACE__ && launchQuery.get("workspace") === "sample") {
+    mountSampleWorkspace();
+    return;
+  }
   const appBasePath = (() => {
     const scriptSrc = document.querySelector('script[src$="app.js"]')?.src;
     return new URL("./", scriptSrc || document.baseURI).pathname.replace(/\/+$/u, "");

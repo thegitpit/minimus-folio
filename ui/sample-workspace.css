@@ -1,0 +1,86 @@
+.sample-workspace {
+  background: #f7f3e9;
+  font: 1rem/1.5 "Atkinson Hyperlegible Next", sans-serif;
+  overflow-wrap: anywhere;
+  & header { background: var(--folio-surface); border-bottom: 1px solid var(--line); }
+  & header > div, & main { width: min(1200px, 93%); margin: auto; }
+  & header > div, & header strong, & nav, & .sample-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  & header > div { justify-content: space-between; min-height: 74px; padding-block: 10px; }
+  & header strong, & :is(h1, h2, h3) { font-family: Archivo, sans-serif; letter-spacing: -.035em; line-height: 1.18; }
+  & header strong { font-size: 1.25rem; }
+  & button, & a { color: var(--accent); font-weight: 650; }
+  & button { background: transparent; border: 0; border-radius: 8px; padding: 9px 14px; min-height: 43px; }
+  & button:hover { text-decoration: underline; }
+  & button[aria-current=page], & button[aria-pressed=true] { color: var(--accent-dark); background: var(--accent-soft); }
+  & [data-count], & .sample-primary { background: var(--accent); color: white; }
+  & [data-count] { border-radius: 20px; padding: 1px 7px; }
+  & main { padding: 32px 0; }
+  & small { color: var(--accent); font: bold .75rem Archivo, sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+  & h1 { font-size: clamp(2rem, 4vw, 2.7rem); margin: 8px 0; }
+  & h1:focus { outline: none; }
+  & p { color: var(--muted); margin: 6px 0 18px; }
+  & .sample-grid, & dialog {
+    background: var(--folio-surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    color: var(--ink);
+  }
+  & dialog::backdrop { background: #172e2c73; }
+  & .sample-grid {
+    display: grid;
+    grid-template-columns: minmax(310px, 1fr) minmax(0, 2fr);
+    margin: 25px 0 16px;
+    overflow: hidden;
+  }
+  & aside { border-right: 1px solid var(--line); }
+  & aside h2 { font-size: 1.2rem; padding: 20px; margin: 0; }
+  & aside button {
+    width: 100%;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+    text-align: left;
+    padding: 19px;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 4px;
+    color: var(--ink);
+  }
+  & aside button[aria-pressed=true] { box-shadow: inset 4px 0 var(--accent); }
+  & aside button:focus-visible { outline-offset: -4px; }
+  & aside span { grid-column: 1; font-size: .91rem; font-weight: 450; color: var(--muted); }
+  & aside small {
+    grid-area: 1 / 2;
+    text-transform: none;
+    letter-spacing: 0;
+    font: 650 .85rem "Atkinson Hyperlegible Next", sans-serif;
+    padding: 5px 9px;
+    background: var(--state-success-soft);
+    border-radius: 6px;
+  }
+  & [data-accuracy=outdated] { color: #934224; background: #fae7dc; }
+  & [data-accuracy=needs-checking] { color: #745109; background: #fbefcb; }
+  & [data-accuracy=untracked] { color: #4f5386; background: #eeedf9; }
+  & section { min-width: 0; padding: clamp(18px, 3vw, 40px); }
+  & [data-title] { margin: 0 0 18px; font-size: 1.9rem; }
+  & .sample-fact { background: #f6f1e4; border-radius: 9px; padding: 18px; margin: 24px 0; }
+  & .sample-fact p { margin-bottom: 0; color: var(--ink); font-size: 1.15rem; }
+  & .sample-tools { border-block: 1px solid var(--line); padding: 8px 0; margin-bottom: 18px; }
+  & .sample-tools button { padding-inline: 8px; }
+  & .writer-document__body { min-height: 320px; }
+  @media (max-width: 800px) {
+    & nav { order: 3; width: 100%; gap: 0; justify-content: space-between; }
+    & nav button { padding-inline: 4px; font-size: .84rem; flex: 1 1 0; }
+    & nav button:nth-child(2) { flex-grow: 1.8; }
+    & .sample-grid { grid-template-columns: minmax(0, 1fr); }
+    & aside { border-bottom: 1px solid var(--line); border-right: 0; }
+    & aside h2 { padding: 12px 16px; }
+    & aside button { padding: 9px 16px; }
+    & main { padding-block: 16px; }
+  }
+}

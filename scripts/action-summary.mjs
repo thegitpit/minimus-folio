@@ -1,7 +1,7 @@
 // What a run says: the summary page, the annotations beside it, and the text other parts of the action share.
 
 import { describeChecks } from "./center-checks.mjs";
-import { describeReferences } from "./folio-local.mjs";
+import { describeReferences, describeSkippedImages } from "./folio-local.mjs";
 import { visible } from "./short-review.mjs";
 
 // GitHub drops a run summary over 1 MiB, so long articles are left to the file they came from.
@@ -31,6 +31,7 @@ export const describeProblems = ({ report, skipped }) => [...new Set([
   ...(report.publish?.blockers || []).map(({ id, reason }) => (id ? `${id}: ${reason}` : reason)),
   ...(report.publish?.blockers.length ? describeReferences(report.publish) : []),
   ...(report.intake?.issues || []).map(({ file, reason }) => `${file}: ${reason}`),
+  ...describeSkippedImages(report.intake?.articles),
   ...(report.publish?.held || []).flatMap(describeReferences),
   ...skipped.map(({ id, path, reason }) => `${id || path || "catalog.json"}: ${reason}`),
   ...describeChecks(report.checks),

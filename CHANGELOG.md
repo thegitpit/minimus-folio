@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - A saved **Blank article**, and an edited **How-to article** or article goal, is listed in **My drafts** under its title, and can be opened, duplicated, or deleted there. Its card under **Templates and starters** shows the title and says **Continue writing**. Before, these drafts were saved but not listed.
+- Intake lists each remote picture it left out, with the filename to drop in the inbox. Save a local PNG, JPEG, GIF, or WebP copy under that name and run intake again. Folio stores the file by hash and puts it on the article. Folio does not download the picture. `review --short` and the GitHub run summary list the same pictures. A Markdown file with a remote picture is imported; before, intake refused the file.
 
 ## [1.3.1]
 

@@ -87,6 +87,116 @@ const pictureSource = ({ inbox, source, src, path, hash }) => ({
   hash, path: relative(inbox, path).split(sep).join("/"), linked: resolve(dirname(join(inbox, source)), src) !== path,
 });
 
+const textBlock = (text) => ({ type: "paragraph", content: text ? [{ type: "text", text }] : [] });
+
+const isRemoteImageSrc = (src) => /^https?:/iu.test(src) || String(src || "").startsWith("//");
+
+const skippedDropName = (src, used) => {
+  let raw = "";
+  try {
+    const parsed = URL.parse(String(src).startsWith("//") ? `https:${src}` : src);
+    const last = (parsed?.pathname || String(src)).split("/").filter(Boolean).at(-1) || "";
+    raw = decodeURIComponent(last.split("?")[0].split("#")[0]);
+  } catch {
+    raw = basename(String(src).split("?")[0].split("#")[0]);
+  }
+  raw = basename(raw).replace(/[^\w.\-]+/gu, "-").replace(/^\.+/, "") || "image";
+  if (!/\.(?:png|jpe?g|gif|webp)$/iu.test(raw)) {
+    const extra = extname(raw);
+    raw = `${extra ? raw.slice(0, -extra.length) : raw}.png`;
+  }
+  const stem = raw.replace(/\.[^.]+$/u, "");
+  const extension = raw.slice(stem.length).toLowerCase();
+  let name = `${stem}${extension}`;
+  let next = 2;
+  while (used.has(name.toLowerCase())) name = `${stem}-${next++}${extension}`;
+  used.add(name.toLowerCase());
+  return name;
+};
+
+const skippedImageRecords = (skipped = []) => {
+  const used = new Set();
+  return skipped.map((item) => {
+    const src = typeof item === "string" ? item : String(item?.src || "");
+    const alt = typeof item === "object" && item?.alt ? String(item.alt) : "";
+    const dropAs = typeof item === "object" && item?.dropAs ? String(item.dropAs) : skippedDropName(src, used);
+    if (typeof item === "object" && item?.dropAs) used.add(dropAs.toLowerCase());
+    return { src, dropAs, ...(alt ? { alt } : {}) };
+  }).filter((item) => item.src);
+};
+
+const findDroppedImage = async (inbox, source, dropAs) => {
+  const candidates = [join(dirname(join(inbox, source)), dropAs), join(inbox, dropAs)];
+  for (const candidate of candidates) {
+    try {
+      const path = await realpath(candidate);
+      if (contains(inbox, path) && (await lstat(path)).isFile()) return path;
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+  }
+  return "";
+};
+
+const imagePlaceholders = (document) => {
+  const found = [];
+  const visit = (node) => {
+    if (node?.type === "assetBlock" && !node.attrs?.contentHash) found.push(node);
+    for (const child of node?.content || []) visit(child);
+  };
+  visit(document);
+  return found;
+};
+
+const dropEmptyImages = (document) => {
+  const visit = (node) => {
+    if (!Array.isArray(node?.content)) return;
+    node.content = node.content.filter((child) => !(child.type === "assetBlock" && !child.attrs?.contentHash));
+    for (const child of node.content) visit(child);
+  };
+  visit(document);
+  if (!document.content.length) document.content.push(textBlock(""));
+};
+
+const settleSkippedImages = async (prepared, source, inbox) => {
+  const skipped = skippedImageRecords(prepared.skippedImages);
+  const images = prepared.images instanceof Map ? prepared.images : new Map();
+  const pictures = [...(prepared.pictures || [])];
+  if (!skipped.length) {
+    dropEmptyImages(prepared.document);
+    return { ...prepared, images, pictures, skippedImages: [] };
+  }
+  const placeholders = imagePlaceholders(prepared.document);
+  const remaining = [];
+  for (let index = 0; index < skipped.length; index += 1) {
+    const record = skipped[index];
+    const node = placeholders[index];
+    const path = await findDroppedImage(inbox, source, record.dropAs);
+    if (!path || !node) {
+      remaining.push(record);
+      continue;
+    }
+    const info = inspectWriterLocalImageFile({ name: basename(path), size: (await lstat(path)).size });
+    if (!info.ok) throw new Error(`${record.dropAs}: ${info.reason}`);
+    const bytes = await readFile(path);
+    if (imageExtension(bytes) === "bin") throw new Error(`Unrecognized image bytes: ${record.dropAs}`);
+    const hash = digest(bytes);
+    images.set(hash, bytes);
+    pictures.push(pictureSource({ inbox, source, src: record.dropAs, path, hash }));
+    node.attrs = {
+      ...node.attrs,
+      src: "",
+      assetId: writerLocalImageAssetId(hash),
+      localStaged: true,
+      contentHash: hash,
+      filename: basename(path),
+      alt: node.attrs.alt || record.alt || basename(path),
+    };
+  }
+  dropEmptyImages(prepared.document);
+  return { ...prepared, images, pictures, skippedImages: remaining };
+};
+
 const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
   const parsed = parseImportedMarkdown(raw, { filename: source });
   if (!parsed.ok) throw new Error(parsed.error);
@@ -96,6 +206,7 @@ const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
   setHeadingAnchors(document);
   const images = new Map();
   const pictures = [];
+  const skippedImages = [];
   const visit = async (node) => {
     for (const mark of node.marks || []) {
       if (mark.type !== "link" || !mark.attrs?.href) continue;
@@ -115,42 +226,44 @@ const prepareMarkdown = async (source, raw, inbox, sourcePaths) => {
     }
     if (node.type === "assetBlock") {
       const src = node.attrs?.src || "";
-      if (!src || src.startsWith("/") || src.includes("\\") || URL.parse(src)) {
+      if (isRemoteImageSrc(src)) {
+        skippedImages.push({ src, alt: node.attrs.alt || "" });
+        node.attrs = { ...node.attrs, src: "" };
+      } else if (!src || src.startsWith("/") || src.includes("\\") || URL.parse(src)) {
         throw new Error("Image sources must be paths inside the Markdown inbox.");
+      } else {
+        let decoded = src;
+        try {
+          decoded = decodeURIComponent(src);
+        } catch {
+          throw new Error("Image sources must be paths inside the Markdown inbox.");
+        }
+        const path = await realpath(resolve(dirname(join(inbox, source)), decoded));
+        if (!contains(inbox, path) || !(await lstat(path)).isFile()) {
+          throw new Error(`Image must be a regular file inside the Markdown inbox: ${src}`);
+        }
+        const info = inspectWriterLocalImageFile({ name: basename(path), size: (await lstat(path)).size });
+        if (!info.ok) throw new Error(`${src}: ${info.reason}`);
+        const bytes = await readFile(path);
+        if (imageExtension(bytes) === "bin") throw new Error(`Unrecognized image bytes: ${src}`);
+        const hash = digest(bytes);
+        images.set(hash, bytes);
+        pictures.push(pictureSource({ inbox, source, src: decoded, path, hash }));
+        node.attrs = {
+          ...node.attrs,
+          src: "",
+          assetId: writerLocalImageAssetId(hash),
+          localStaged: true,
+          contentHash: hash,
+          filename: basename(path),
+        };
       }
-      let decoded = src;
-      try {
-        decoded = decodeURIComponent(src);
-      } catch {
-        throw new Error("Image sources must be paths inside the Markdown inbox.");
-      }
-      const path = await realpath(resolve(dirname(join(inbox, source)), decoded));
-      if (!contains(inbox, path) || !(await lstat(path)).isFile()) {
-        throw new Error(`Image must be a regular file inside the Markdown inbox: ${src}`);
-      }
-      const info = inspectWriterLocalImageFile({ name: basename(path), size: (await lstat(path)).size });
-      if (!info.ok) throw new Error(`${src}: ${info.reason}`);
-      const bytes = await readFile(path);
-      if (imageExtension(bytes) === "bin") throw new Error(`Unrecognized image bytes: ${src}`);
-      const hash = digest(bytes);
-      images.set(hash, bytes);
-      pictures.push(pictureSource({ inbox, source, src: decoded, path, hash }));
-      node.attrs = {
-        ...node.attrs,
-        src: "",
-        assetId: writerLocalImageAssetId(hash),
-        localStaged: true,
-        contentHash: hash,
-        filename: basename(path),
-      };
     }
     for (const child of node.content || []) await visit(child);
   };
   await visit(document);
-  return { document, title, images, pictures, ...identity, category: namedCategory, related: parsed.related || [] };
+  return { document, title, images, pictures, skippedImages, ...identity, category: namedCategory, related: parsed.related || [] };
 };
-
-const textBlock = (text) => ({ type: "paragraph", content: text ? [{ type: "text", text }] : [] });
 
 const blocksToDocument = (blocks) => ({
   type: "doc",
@@ -202,8 +315,8 @@ const stageBlockImages = async (document, source, inbox) => {
     if (node.type === "assetBlock" && node.attrs?.src) {
       const staged = await stageLocalImage(node.attrs.src, source, inbox);
       if (staged.skipped) {
-        if (staged.skipped) skippedImages.push(staged.skipped);
-        parent.content.splice(index, 1);
+        skippedImages.push({ src: staged.skipped, alt: node.attrs.alt || "" });
+        node.attrs = { ...node.attrs, src: "" };
         return;
       }
       images.set(staged.hash, staged.bytes);
@@ -218,8 +331,7 @@ const stageBlockImages = async (document, source, inbox) => {
         alt: node.attrs.alt || staged.filename,
       };
     }
-    const children = [...(node.content || [])];
-    for (let child = children.length - 1; child >= 0; child -= 1) await visit(children[child], node, child);
+    for (const child of node.content || []) await visit(child, node, 0);
   };
   await visit(document, null, 0);
   if (!document.content.length) document.content.push(textBlock(""));
@@ -281,8 +393,9 @@ const materializeBlocks = (blocks, skippedImages = [], profile = "product") => {
   const skipped = [...skippedImages];
   const next = [];
   for (const block of blocks) {
-    if (block.type === "image" && (!block.src || /^https?:/iu.test(block.src) || block.src.startsWith("//"))) {
-      if (block.src) skipped.push(block.src);
+    if (block.type === "image") {
+      if (block.src) skipped.push({ src: block.src, alt: block.alt || "" });
+      next.push({ type: "image", src: "", alt: block.alt || "Image" });
       continue;
     }
     if (block.type !== "image-bytes") {
@@ -295,12 +408,12 @@ const materializeBlocks = (blocks, skippedImages = [], profile = "product") => {
     next.push({ type: "image", src: "", alt: block.alt || "Image", hash, filename: block.filename });
   }
   const document = blocksToDocument(next);
-  const embedded = next.filter((block) => block.hash);
+  const embedded = next.filter((block) => block.type === "image");
   let cursor = 0;
   for (const node of document.content) {
     if (node.type !== "assetBlock") continue;
     const sourceBlock = embedded[cursor++];
-    if (!sourceBlock) continue;
+    if (!sourceBlock?.hash) continue;
     node.attrs = {
       ...node.attrs,
       src: "",
@@ -311,7 +424,7 @@ const materializeBlocks = (blocks, skippedImages = [], profile = "product") => {
     };
   }
   setHeadingAnchors(document);
-  return { document, images, skippedImages: skipped, profile };
+  return { document, images, pictures: [], skippedImages: skipped, profile };
 };
 
 const piece = (path, title, prepared) => ({ path, prepared: { ...prepared, title } });
@@ -327,7 +440,7 @@ const expandInboxFile = async (file, bytes, inbox, sourcePaths, pathPrefix) => {
         if (!parsed.ok) throw new Error(parsed.error);
         setHeadingAnchors(parsed.document);
         return piece(`${pathPrefix}/changelog-${slug(section.title)}`, parsed.title || section.title, {
-          document: parsed.document, images: new Map(), skippedImages: [], profile: "product",
+          document: parsed.document, images: new Map(), pictures: [], skippedImages: [], profile: "product",
         });
       });
     }
@@ -335,29 +448,29 @@ const expandInboxFile = async (file, bytes, inbox, sourcePaths, pathPrefix) => {
   if (extension === ".zip") {
     const parsed = readConfluenceZip(bytes);
     if (!parsed.ok) throw new Error(parsed.error);
-    return parsed.pages.map((page) => piece(
+    return Promise.all(parsed.pages.map(async (page) => piece(
       `${pathPrefix}/confluence-${slug(page.title)}`,
       page.title,
-      materializeBlocks(page.blocks, page.skippedImages),
-    ));
+      await settleSkippedImages(materializeBlocks(page.blocks), file, inbox),
+    )));
   }
   if (/^openapi\.(?:json|ya?ml)$/iu.test(base)) {
     const parsed = readOpenApi(bytes.toString("utf8"));
     if (!parsed.ok) throw new Error(parsed.error);
-    return parsed.articles.map((article) => piece(
+    return Promise.all(parsed.articles.map(async (article) => piece(
       `${pathPrefix}/openapi-${slug(article.slug)}`,
       article.title,
-      materializeBlocks(article.blocks, [], "reference"),
-    ));
+      await settleSkippedImages(materializeBlocks(article.blocks, [], "reference"), file, inbox),
+    )));
   }
   if (/^(?:articles|zendesk-articles)\.json$/iu.test(base)) {
     const parsed = readZendeskBackup(bytes.toString("utf8"));
     if (!parsed.ok) throw new Error(parsed.error);
-    return parsed.articles.map((article) => piece(
+    return Promise.all(parsed.articles.map(async (article) => piece(
       `${pathPrefix}/zendesk-${slug(String(article.id || article.title))}`,
       article.title,
-      materializeBlocks(article.blocks),
-    ));
+      await settleSkippedImages(materializeBlocks(article.blocks), file, inbox),
+    )));
   }
   const path = articlePathFor(file, pathPrefix);
   const prepared = extension === ".html"
@@ -367,7 +480,7 @@ const expandInboxFile = async (file, bytes, inbox, sourcePaths, pathPrefix) => {
       : extension === ".txt"
         ? prepareTicket(file, bytes.toString("utf8"))
         : await prepareMarkdown(file, bytes.toString("utf8"), inbox, sourcePaths);
-  return [{ path, prepared }];
+  return [{ path, prepared: await settleSkippedImages(prepared, file, inbox) }];
 };
 
 const prepareTicket = (source, raw) => {
@@ -858,7 +971,7 @@ const runConfiguredWorkflow = async (config, {
     const checks = intakeOnly ? null : await checkCenter(config, report.publish, { installed: !report.publish.blockers.length });
     if (checks) report.checks = checks;
     if (intakeOnly ? report.intake.issues.length : report.publish.blockers.length) report.status = "blocked";
-    else if (report.intake.issues.length || report.publish?.held.length || describeChecks(report.checks).length) report.status = "needs-attention";
+    else if (report.intake.issues.length || remainingSkippedImages(report.intake) || report.publish?.held.length || describeChecks(report.checks).length) report.status = "needs-attention";
   } catch (error) {
     report.status = "failed";
     report.error = error.message;
@@ -956,6 +1069,7 @@ export const reviewLocalWorkflow = async (configPath, id) => {
     format: "minimus-folio-local-review-queue.v1",
     items: center.accepted.map(reviewQueueItem).filter(({ status }) => status !== "approved"),
     inboxChanges: intake.articles.filter(({ status }) => status !== "unchanged"),
+    skippedImages: intake.articles.filter((article) => article.skippedImages?.length).map(({ file, id, skippedImages }) => ({ file, id, skippedImages })),
     inboxIssues: intake.issues,
     inboxMissing: intake.missing || [],
     held: publish.held || [],
@@ -997,6 +1111,19 @@ export const describeReferences = ({ linkWarnings = [], omittedImages = [] }) =>
   ...omittedImages.map(({ id, reason }) => `${id}: a picture is left out. ${sentence(reason)}`),
 ];
 
+export const describeSkippedImages = (articles = []) => articles.flatMap((article) => (
+  (article.skippedImages || []).map((item) => {
+    const src = typeof item === "string" ? item : item.src;
+    const dropAs = typeof item === "object" && item?.dropAs ? item.dropAs : "";
+    const who = article.id || article.file;
+    return dropAs
+      ? `${who}: a picture was left out. ${src}. Drop a local copy named ${dropAs} in the inbox.`
+      : `${who}: a picture was left out. ${src}.`;
+  })
+));
+
+const remainingSkippedImages = (intake) => (intake?.articles || []).some((article) => article.skippedImages?.length);
+
 // What a person reads before approving one article: the changes since the last approval, or all of a new article.
 const describeWaiting = async (config, article) => {
   const item = reviewQueueItem(article);
@@ -1023,7 +1150,7 @@ export const readWaitingArticles = async (config) => {
 // The review as plain text. Without an article ID it shows what changed in each approved article and names the new ones.
 export const shortLocalReview = async (configPath, id) => {
   const config = await readConfig(configPath);
-  const [center, { inboxIssues, inboxMissing, held, publishBlockers, linkWarnings, omittedImages, checks }] = await Promise.all([
+  const [center, { inboxIssues, inboxMissing, held, publishBlockers, linkWarnings, omittedImages, checks, skippedImages }] = await Promise.all([
     readCenterRevisions(config.center),
     reviewLocalWorkflow(configPath),
   ]);
@@ -1050,6 +1177,7 @@ export const shortLocalReview = async (configPath, id) => {
     ...inboxIssues.map(({ file, id: conflict, reason }) => (
       `${file}: ${reason}${conflict ? ` ${commandLine("reconcile", configPath, conflict)}` : ""}`
     )),
+    ...describeSkippedImages(skippedImages),
     ...inboxMissing.map(({ file, id: page }) => `${file} was deleted, but the page of ${page} is still public.`),
     ...held.flatMap(describeReferences),
     ...center.skipped.map((row) => `${row.id || row.path || "catalog.json"}: ${row.reason}`),

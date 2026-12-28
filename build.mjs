@@ -1,4 +1,5 @@
 import {
+  appendFile,
   readFile,
   writeFile,
   copyFile,
@@ -15,7 +16,8 @@ import { guides } from "./guides.js";
 import { createArticleHealthLinkAuthority } from "./article-health-link-authority.js";
 import { validateDemoAllowlist } from "./scripts/package-demo.mjs";
 import { publishCenter } from "./scripts/publish-center.mjs";
-const out = "dist-demo";
+const sampleWorkspace = process.argv.includes("--sample-workspace");
+const out = sampleWorkspace ? "dist-sample" : "dist-demo";
 await rm(out, { recursive: true, force: true });
 await mkdir(out + "/assets", { recursive: true });
 const paths = guides.map((g) => g.path);
@@ -43,6 +45,7 @@ for (const f of [
   ...assets.map((a) => "assets/" + a),
 ])
   await copyFile(f, out + "/" + f);
+if (sampleWorkspace) await appendFile(out + "/styles.css", await readFile("ui/sample-workspace.css"));
 for (const f of ["serve.mjs", "README.txt"])
   await copyFile("demo/" + f, out + "/" + f);
 await copyFile("scripts/publish-center.mjs", out + "/publish-center.mjs");
@@ -98,6 +101,7 @@ const result = await build({
   legalComments: "inline",
   target: ["chrome120", "safari17"],
   define: {
+    __SAMPLE_WORKSPACE__: JSON.stringify(sampleWorkspace),
     __PACKAGE_VERSION__: JSON.stringify(packageVersion),
     __SOURCE_REVISION__: JSON.stringify(revision),
     __CATALOG_DIGEST__: JSON.stringify(digest),

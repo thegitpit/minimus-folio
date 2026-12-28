@@ -625,6 +625,19 @@ node dist-demo/serve.mjs
 
 Open [Minimus Folio](http://127.0.0.1:4173/). Installing dependencies can require internet access.
 
+### Development sample workspace
+
+Build the separate sample and serve it locally.
+
+```sh
+node build.mjs --sample-workspace
+node dist-sample/serve.mjs --port 4399
+```
+
+Open the [five-guide sample](http://127.0.0.1:4399/?workspace=sample). Select **Restore a project** and compare the 30-day draft in Writer with the 14-day copy in **View help center**. Edit **Share a project** to change 6 hours to 4. **Account limits** still needs its own edit.
+
+Sample changes live in memory until you reset, reload or leave. The sample uses the Writer editor with a limited toolbar. It does not open a center folder, approve revisions or publish. A normal build excludes the workspace, even with the query parameter.
+
 ### Checks and packaging
 
 Verification uses `tar` to extract the portable archive. The full browser test also uses Chromium and a POSIX `unzip` command.

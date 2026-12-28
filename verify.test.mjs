@@ -37,7 +37,7 @@ import { compileRelatedLinkFinder } from "./related-link-finder.js";
 import { compileArticlePackage, serializeArticlePackage } from "./article-package.js";
 import { compileArticleHealth, FOLIO_ARTICLE_HEALTH_VERSION, EDITORIAL_HEALTH_CHECK_IDS } from "./article-health.js";
 import { intakeIdentity, sectionBody, supportDocument } from "./article-profile.js";
-import { readConfluenceZip, readOpenApi, readSavedArticleHtml, readDocx, readTicketText, readZip, readZendeskBackup, splitChangelog } from "./scripts/inbox-sources.mjs";
+import { readConfluenceZip, readGitBookExport, readHelpScoutExport, readIntercomExport, readOpenApi, readSavedArticleHtml, readDocx, readTicketText, readZip, readZendeskBackup, splitChangelog } from "./scripts/inbox-sources.mjs";
 import {
   FOLIO_REVIEW_BUNDLE_VERSION,
   compileLocalReviewData,
@@ -4607,6 +4607,119 @@ paths:
   }
 });
 
+test("Intercom, Help Scout, and GitBook file exports become drafts", async () => {
+  const intercom = readIntercomExport(JSON.stringify({
+    type: "list",
+    data: [
+      { type: "article", id: "3", title: "Reset", body: "<p>Send a link.</p><img src=\"https://cdn.example/remote.png\" alt=\"Remote\">", state: "published", url: "https://help.example/en/articles/3-reset" },
+      { type: "article", id: "4", title: "Secret", body: "<p>Hidden.</p>", state: "draft" },
+    ],
+  }));
+  assert.equal(intercom.ok, true, intercom.error);
+  assert.equal(intercom.skippedDrafts, 1);
+  assert.equal(intercom.articles[0].title, "Reset");
+  assert.equal(intercom.articles[0].movedFrom, "/en/articles/3-reset");
+  assert.equal(readIntercomExport(JSON.stringify({ type: "list", data: [{ type: "article", id: "3", title: "Reset", body: "", state: "published" }] })).error, "This Intercom export has no article body. Save each article, not only the list.");
+
+  const scout = readHelpScoutExport(JSON.stringify({
+    article: { id: "abc", name: "Share", text: "<p>Send the invite.</p>", status: "published", publicUrl: "https://docs.example/article/100-share" },
+  }));
+  assert.equal(scout.ok, true, scout.error);
+  assert.equal(scout.articles[0].title, "Share");
+  assert.equal(scout.articles[0].movedFrom, "/article/100-share");
+  assert.equal(readHelpScoutExport(JSON.stringify({
+    articles: { items: [{ id: "abc", name: "Share", publicUrl: "https://docs.example/article/100-share", status: "published" }] },
+  })).error, "This Help Scout export has no article text. Save each article, not only the list.");
+
+  const zip = (files) => Buffer.concat(files.map(([name, content]) => {
+    const data = Buffer.from(content);
+    const compressed = deflateRawSync(data);
+    const nameBuf = Buffer.from(name);
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(8, 8);
+    header.writeUInt32LE(compressed.length, 18);
+    header.writeUInt32LE(data.length, 22);
+    header.writeUInt16LE(nameBuf.length, 26);
+    return Buffer.concat([header, nameBuf, compressed]);
+  }));
+  const packed = zip([
+    ["SUMMARY.md", "# Summary\n\n## Guides\n\n* [Install](install.md)\n"],
+    ["install.md", "# Install\n\nOpen the installer.\n\n![Screen](.gitbook/assets/screen.png)\n\n![Remote](https://cdn.example/gitbook.png)\n"],
+    [".gitbook/assets/screen.png", ONE_PIXEL_PNG],
+    [".gitbook.yaml", "root: ./\n\nredirects:\n  old-install: install.md\n"],
+  ]);
+  const gitbook = readGitBookExport(readZip(packed));
+  assert.equal(gitbook.ok, true, gitbook.error);
+  assert.equal(gitbook.pages[0].title, "Install");
+  assert.equal(gitbook.pages[0].category, "Guides");
+  assert.deepEqual(gitbook.pages[0].movedFrom, ["/install", "/old-install"]);
+
+  const root = await mkdtemp(join(tmpdir(), "folio-hosted-help-"));
+  try {
+    const center = join(root, "center");
+    const inboxDir = join(root, "inbox");
+    await mkdir(center);
+    await mkdir(join(inboxDir, "book", ".gitbook", "assets"), { recursive: true });
+    await writeFile(join(center, "catalog.json"), JSON.stringify({ version: 1, articles: [] }));
+    await writeFile(join(inboxDir, "intercom-articles.json"), JSON.stringify({
+      type: "list",
+      data: [{ type: "article", id: "3", title: "Reset", body: "<p>Send a link.</p><img src=\"https://cdn.example/remote.png\" alt=\"Remote\">", state: "published", url: "https://help.example/en/articles/3-reset" }],
+    }));
+    await writeFile(join(inboxDir, "helpscout-articles.json"), JSON.stringify({
+      article: { id: "abc", name: "Share", text: "<p>Send the invite.</p>", status: "published", publicUrl: "https://docs.example/article/100-share" },
+    }));
+    await writeFile(join(inboxDir, "book.zip"), packed);
+    await writeFile(join(inboxDir, "book", "SUMMARY.md"), "# Summary\n\n* [Folder install](folder.md)\n");
+    await writeFile(join(inboxDir, "book", "folder.md"), "# Folder install\n\nUse the folder export.\n\n![Folder](.gitbook/assets/folder.png)\n");
+    await writeFile(join(inboxDir, "book", ".gitbook", "assets", "folder.png"), ONE_PIXEL_PNG);
+    await writeFile(join(inboxDir, "CHANGELOG.md"), "## 1.4.0\n\nKeep the changelog.\n");
+    await writeFile(join(root, "config.json"), JSON.stringify({ center: "center", inbox: "inbox", out: "site" }));
+    const intake = spawnSync(process.execPath, [resolve("scripts/folio-local.mjs"), "intake", join(root, "config.json")], { encoding: "utf8" });
+    assert.equal(intake.status, 0, intake.stderr);
+    const report = JSON.parse(intake.stdout);
+    assert.deepEqual(report.intake.issues, []);
+    const ids = report.intake.articles.map((article) => article.id).sort();
+    assert.deepEqual(ids, [
+      "inbox-changelog-1-4-0",
+      "inbox-gitbook-book-folder",
+      "inbox-gitbook-install",
+      "inbox-helpscout-abc",
+      "inbox-intercom-3",
+    ]);
+    const intercomArticle = JSON.parse(await readFile(join(center, "articles", "inbox-intercom-3.json"), "utf8"));
+    assert.match(JSON.stringify(intercomArticle.document), /Send a link/);
+    assert.deepEqual(report.intake.articles.find((article) => article.id === "inbox-intercom-3").skippedImages, [{
+      src: "https://cdn.example/remote.png",
+      dropAs: "remote.png",
+      alt: "Remote",
+    }]);
+    const scoutArticle = JSON.parse(await readFile(join(center, "articles", "inbox-helpscout-abc.json"), "utf8"));
+    assert.match(JSON.stringify(scoutArticle.document), /Send the invite/);
+    const zipArticle = JSON.parse(await readFile(join(center, "articles", "inbox-gitbook-install.json"), "utf8"));
+    assert.match(JSON.stringify(zipArticle.document), /Open the installer/);
+    assert.match(JSON.stringify(zipArticle.document), /contentHash/);
+    assert.deepEqual(report.intake.articles.find((article) => article.id === "inbox-gitbook-install").skippedImages, [{
+      src: "https://cdn.example/gitbook.png",
+      dropAs: "gitbook.png",
+      alt: "Remote",
+    }]);
+    const folderArticle = JSON.parse(await readFile(join(center, "articles", "inbox-gitbook-book-folder.json"), "utf8"));
+    assert.match(JSON.stringify(folderArticle.document), /Use the folder export/);
+    assert.match(JSON.stringify(folderArticle.document), /contentHash/);
+    const catalog = JSON.parse(await readFile(join(center, "catalog.json"), "utf8"));
+    assert.deepEqual(catalog.articles.find((row) => row.id === "inbox-intercom-3").movedFrom, ["/en/articles/3-reset"]);
+    assert.deepEqual(catalog.articles.find((row) => row.id === "inbox-helpscout-abc").movedFrom, ["/article/100-share"]);
+    assert.equal(catalog.articles.find((row) => row.id === "inbox-gitbook-install").category, "Guides");
+    assert.equal((await readdir(join(center, "images"))).length, 1);
+    assert.equal(await readFile(join(center, "articles", "inbox-book-folder.json"), "utf8").catch((error) => error.code), "ENOENT");
+    assert.equal(report.status, "needs-attention");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("Inbox intake keeps a section marker, a local image, and a Started by note", async () => {
   const root = await mkdtemp(join(tmpdir(), "folio-inbox-writer-"));
   try {
@@ -6862,7 +6975,7 @@ test("Local watcher notices every file that intake and publish read", async () =
     const hash = "a".repeat(64);
     const inputs = [
       "inbox/setup/install.md", "inbox/setup/page.html", "inbox/guide.docx", "inbox/ticket.txt", "inbox/space.zip",
-      "inbox/openapi.yaml", "inbox/articles.json", "inbox/setup/.pictures/toolbar.png",
+      "inbox/openapi.yaml", "inbox/articles.json", "inbox/intercom-articles.json", "inbox/helpscout-articles.json", "inbox/setup/.pictures/toolbar.png",
       "center/theme.json", "center/images/slots.json", `center/images/${hash}`, "center/articles/share.json", `center/.folio-approved/${hash}.json`,
     ];
     inputs.push("app-workflow.json");

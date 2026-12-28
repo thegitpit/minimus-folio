@@ -7,7 +7,11 @@ import { intakeIdentity, profileAllowsPublish, profileFields } from "../article-
 import { compileCenterReview } from "../center-folder.js";
 import { notesWithStartedBy, startedByNote } from "../review-bundle.js";
 import { parseImportedMarkdown } from "../draft-portability.js";
-import { readConfluenceZip, readDocx, readOpenApi, readSavedArticleHtml, readTicketText, readZendeskBackup, splitChangelog } from "./inbox-sources.mjs";
+import {
+  gitBookOwnedFiles, looksLikeGitBookFiles, looksLikeHelpScoutExport, looksLikeIntercomExport, readConfluenceZip, readDocx, readGitBookExport,
+  readHelpScoutExport, readIntercomExport, readOpenApi, readSavedArticleHtml, readTicketText, readZendeskBackup, readZip,
+  resolveExportImage, splitChangelog,
+} from "./inbox-sources.mjs";
 import { inspectWriterLocalImageFile, writerLocalImageAssetId } from "../local-image-drop.js";
 import { compileRevisionComparison } from "../revision-compare.js";
 import { appWorkflowStatus, checkAppWorkflow, draftAppWorkflow } from "./app-workflow.mjs";
@@ -429,6 +433,84 @@ const materializeBlocks = (blocks, skippedImages = [], profile = "product") => {
 
 const piece = (path, title, prepared) => ({ path, prepared: { ...prepared, title } });
 
+const hostedPieces = async (articles, prefix, file, inbox) => Promise.all(articles.map(async (article) => piece(
+  `${prefix}-${slug(String(article.id || article.title))}`,
+  article.title,
+  await settleSkippedImages({
+    ...materializeBlocks(article.blocks),
+    ...(article.movedFrom ? { movedFrom: [article.movedFrom] } : {}),
+  }, file, inbox),
+)));
+
+const readInboxTree = async (inbox, root) => {
+  const files = new Map();
+  const walk = async (directory, folder) => {
+    const entries = await readdir(directory, { withFileTypes: true }).catch((error) => {
+      if (error?.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      if (entry.name === "node_modules" || entry.name === ".git") continue;
+      const path = folder ? `${folder}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) await walk(join(directory, entry.name), path);
+      else if (entry.isFile()) files.set(path, await readFile(join(inbox, path)));
+    }
+  };
+  await walk(root ? join(inbox, root) : inbox, root);
+  return files;
+};
+
+const gitBookRootOf = (file) => file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+
+const prepareGitBookPages = async (parsed, source, inbox, pathPrefix) => Promise.all(parsed.pages.map(async (page) => {
+  const markdown = parseImportedMarkdown(page.markdown, { filename: page.file });
+  if (!markdown.ok) throw new Error(markdown.error);
+  const title = (page.title || markdown.title || "Untitled article").slice(0, 240);
+  setHeadingAnchors(markdown.document);
+  const images = new Map();
+  const skippedImages = [];
+  const visit = (node) => {
+    if (node.type === "assetBlock") {
+      const src = node.attrs?.src || "";
+      if (isRemoteImageSrc(src)) {
+        skippedImages.push({ src, alt: node.attrs.alt || "" });
+        node.attrs = { ...node.attrs, src: "" };
+      } else {
+        const found = resolveExportImage(parsed.files, page.file, src);
+        if (!found) throw new Error(`Image must be a file inside the GitBook export: ${src}`);
+        if (imageExtension(found.bytes) === "bin") throw new Error(`Unrecognized image bytes: ${src}`);
+        const hash = digest(found.bytes);
+        images.set(hash, Buffer.from(found.bytes));
+        node.attrs = {
+          ...node.attrs,
+          src: "",
+          assetId: writerLocalImageAssetId(hash),
+          localStaged: true,
+          contentHash: hash,
+          filename: found.filename,
+          alt: node.attrs.alt || found.filename,
+        };
+      }
+    }
+    for (const child of node.content || []) visit(child);
+  };
+  visit(markdown.document);
+  const stem = page.file.replace(/\.md$/iu, "").replace(/\/README$/iu, "").replaceAll("/", "-");
+  return piece(
+    `${pathPrefix}/gitbook-${slug(stem) || slug(title)}`,
+    title,
+    await settleSkippedImages({
+      document: markdown.document,
+      images,
+      pictures: [],
+      skippedImages,
+      profile: "product",
+      category: page.category || "",
+      ...(page.movedFrom?.length ? { movedFrom: page.movedFrom } : {}),
+    }, source, inbox),
+  );
+}));
+
 const expandInboxFile = async (file, bytes, inbox, sourcePaths, pathPrefix) => {
   const base = basename(file);
   const extension = extname(file).toLowerCase();
@@ -446,6 +528,17 @@ const expandInboxFile = async (file, bytes, inbox, sourcePaths, pathPrefix) => {
     }
   }
   if (extension === ".zip") {
+    let files;
+    try {
+      files = readZip(bytes);
+    } catch (error) {
+      throw new Error(error.message);
+    }
+    if (looksLikeGitBookFiles(files)) {
+      const parsed = readGitBookExport(files);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return prepareGitBookPages(parsed, file, inbox, pathPrefix);
+    }
     const parsed = readConfluenceZip(bytes);
     if (!parsed.ok) throw new Error(parsed.error);
     return Promise.all(parsed.pages.map(async (page) => piece(
@@ -453,6 +546,12 @@ const expandInboxFile = async (file, bytes, inbox, sourcePaths, pathPrefix) => {
       page.title,
       await settleSkippedImages(materializeBlocks(page.blocks), file, inbox),
     )));
+  }
+  if (/^SUMMARY\.md$/iu.test(base)) {
+    const files = await readInboxTree(inbox, gitBookRootOf(file));
+    const parsed = readGitBookExport(files);
+    if (!parsed.ok) throw new Error(parsed.error);
+    return prepareGitBookPages(parsed, file, inbox, pathPrefix);
   }
   if (/^openapi\.(?:json|ya?ml)$/iu.test(base)) {
     const parsed = readOpenApi(bytes.toString("utf8"));
@@ -462,6 +561,16 @@ const expandInboxFile = async (file, bytes, inbox, sourcePaths, pathPrefix) => {
       article.title,
       await settleSkippedImages(materializeBlocks(article.blocks, [], "reference"), file, inbox),
     )));
+  }
+  if (/^intercom-articles\.json$/iu.test(base) || (/^(?:articles|zendesk-articles)\.json$/iu.test(base) && looksLikeIntercomExport(bytes.toString("utf8")))) {
+    const parsed = readIntercomExport(bytes.toString("utf8"));
+    if (!parsed.ok) throw new Error(parsed.error);
+    return hostedPieces(parsed.articles, `${pathPrefix}/intercom`, file, inbox);
+  }
+  if (/^helpscout-articles\.json$/iu.test(base) || (/^(?:articles|zendesk-articles)\.json$/iu.test(base) && looksLikeHelpScoutExport(bytes.toString("utf8")))) {
+    const parsed = readHelpScoutExport(bytes.toString("utf8"));
+    if (!parsed.ok) throw new Error(parsed.error);
+    return hostedPieces(parsed.articles, `${pathPrefix}/helpscout`, file, inbox);
   }
   if (/^(?:articles|zendesk-articles)\.json$/iu.test(base)) {
     const parsed = readZendeskBackup(bytes.toString("utf8"));
@@ -546,7 +655,15 @@ export const importMarkdownInbox = async ({
   const catalogText = await readText(catalogPath);
   const catalog = JSON.parse(catalogText);
   if (!Array.isArray(catalog?.articles)) throw new Error("The center must contain a catalog.json with an articles array.");
-  const names = (await listInboxFiles(inbox)).filter(({ kind }) => kind === "source").map((file) => file.path);
+  const listed = (await listInboxFiles(inbox)).filter(({ kind }) => kind === "source").map((file) => file.path);
+  const gitbookOwned = new Set();
+  for (const summary of listed.filter((file) => /^SUMMARY\.md$/iu.test(basename(file)))) {
+    const tree = await readInboxTree(inbox, gitBookRootOf(summary));
+    for (const ownedFile of gitBookOwnedFiles(tree)) {
+      if (ownedFile !== summary) gitbookOwned.add(ownedFile);
+    }
+  }
+  const names = listed.filter((file) => !gitbookOwned.has(file));
   const sourcePaths = new Map(names.map((file) => [file, articlePathFor(file, pathPrefix)]));
   const owned = await readInboxArticles(center, catalog);
   // A link to a file that is gone keeps the address it had. The published page leads from there to where the article is.
@@ -633,11 +750,12 @@ export const importMarkdownInbox = async ({
         const next = { ...row, id, path, category: nextCategory, updated: stamp };
         if (prepared.job) next.job = prepared.job;
         else delete next.job;
+        if (!Array.isArray(row?.movedFrom) && prepared.movedFrom?.length) next.movedFrom = prepared.movedFrom;
         return next;
       };
       const input = digest(JSON.stringify([
         bytes.toString("utf8"), document, Array.from(images.keys()), nextCategory, path,
-        prepared.profile || "", prepared.job || "",
+        prepared.profile || "", prepared.job || "", prepared.movedFrom || [],
       ]));
       if (previous?.dismissed?.inbox?.[file] === input) {
         articles.push({ file, id, status: "dismissed", reason: "This inbox file was marked not relevant." });

@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 // Intake reads these files and the watcher waits for them. Both use this list, so a file type added here reaches both.
 const SOURCE = /\.(?:md|markdown|html|docx|txt|zip)$/iu;
-const NAMED_SOURCE = /^(?:openapi\.(?:json|ya?ml)|articles\.json|zendesk-articles\.json)$/iu;
+const NAMED_SOURCE = /^(?:openapi\.(?:json|ya?ml)|articles\.json|zendesk-articles\.json|intercom-articles\.json|helpscout-articles\.json)$/iu;
 const IMAGE = /\.(?:png|jpe?g|gif|webp)$/iu;
 const SKIPPED_FOLDERS = new Set(["node_modules", ".git"]);
 

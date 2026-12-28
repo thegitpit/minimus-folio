@@ -138,9 +138,11 @@ https://github.com/thegitpit/minimus-folio/blob/main/README.md#publish-from-gith
 
 The source checkout includes the local inbox, JSON review queue, watcher,
 Chromium verification, release-note drafts, and section pattern reference.
-Intake lists remote pictures it left out. Drop a local copy in the inbox
-under the filename it names, then run intake again. Folio does not download
-the picture.
+Intake reads Markdown, saved Zendesk, Word, tickets, Confluence, OpenAPI,
+changelog, a saved Intercom or Help Scout JSON export, and a GitBook
+Markdown export. Folio does not crawl a live help URL. Intake lists remote
+pictures it left out. Drop a local copy in the inbox under the filename it
+names, then run intake again. Folio does not download the picture.
 A screenshot recipe can write PNGs of pages on this machine into center
 slots. An HTML file has to be in the recipe's folder or the center folder.
 A list names each slot. A password stops the command before it

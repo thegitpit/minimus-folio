@@ -9780,6 +9780,64 @@ test("Publish copies locale, description, canonical, sitemap, and robots, includ
   });
 });
 
+const sitemapRows = (xml) => [...xml.matchAll(/<url>([\s\S]*?)<\/url>/gu)].map(([, body]) => ({
+  loc: body.match(/<loc>([^<]*)<\/loc>/u)?.[1] || "",
+  lastmod: body.match(/<lastmod>([^<]*)<\/lastmod>/u)?.[1] || "",
+}));
+
+test("Publish sitemap lastmod matches the published article and omits an empty date", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writeFile(join(center, "articles", "cash.json"), publishReviewJSON({
+      id: "cash", title: "Cash and accrual", body: "Cash records money when it moves.", publishable: true,
+    }));
+    await writeFile(join(center, "articles", "save.json"), publishReviewJSON({
+      id: "save", title: "Save the file", body: "Save writes a forecast file.", publishable: true,
+    }));
+    await writeFile(join(center, "articles", "tax.json"), publishReviewJSON({
+      id: "tax", title: "Tax notes", body: "Tax is recorded with the invoice.", publishable: true,
+    }));
+    await writeFile(join(center, "catalog.json"), JSON.stringify({
+      version: 1,
+      articles: [
+        centerRow("cash", "/help/cash", "Forecast", "2026-12-01T00:00:00.000Z"),
+        centerRow("save", "/help/save", "Forecast", "2026-12-08T12:30:00.000Z"),
+        centerRow("tax", "/help/tax", "Tax", ""),
+      ],
+    }));
+    runPublishCenter(center, out, ["--base", "/docs/"]);
+    const listed = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
+    const rows = sitemapRows(await readFile(join(out, "sitemap.xml"), "utf8"));
+    const byLoc = Object.fromEntries(rows.map((row) => [row.loc, row.lastmod]));
+    assert.equal(listed.articles.find((item) => item.id === "cash").updated, "2026-12-01T00:00:00.000Z");
+    assert.equal(listed.articles.find((item) => item.id === "save").updated, "2026-12-08T12:30:00.000Z");
+    assert.equal(listed.articles.find((item) => item.id === "tax").updated, "");
+    assert.equal(byLoc["/docs/help/cash"], listed.articles.find((item) => item.id === "cash").updated);
+    assert.equal(byLoc["/docs/help/save"], listed.articles.find((item) => item.id === "save").updated);
+    assert.equal(byLoc["/docs/help/tax"], "");
+    assert.equal(byLoc["/docs/categories/forecast"], "2026-12-08T12:30:00.000Z");
+    assert.equal(byLoc["/docs/categories/tax"], "");
+    assert.equal(byLoc["/docs/"], "2026-12-08T12:30:00.000Z");
+    assert.match(await readFile(join(out, "help/cash/index.html"), "utf8"), /datetime="2026-12-01T00:00:00.000Z"/);
+    assert.doesNotMatch(await readFile(join(out, "help/tax/index.html"), "utf8"), /<time datetime=/);
+    assert.doesNotMatch(await readFile(join(out, "sitemap.xml"), "utf8"), /<loc>\/docs\/help\/tax<\/loc><lastmod>/);
+
+    await writeFile(join(center, "catalog.json"), JSON.stringify({
+      version: 1,
+      articles: [
+        centerRow("cash", "/help/cash", "Forecast", "not-a-date"),
+        centerRow("save", "/help/save", "Forecast", ""),
+        centerRow("tax", "/help/tax", "Tax", "also-invalid"),
+      ],
+    }));
+    runPublishCenter(center, out, ["--base", "/docs/"]);
+    const undated = sitemapRows(await readFile(join(out, "sitemap.xml"), "utf8"));
+    assert.equal(undated.every((row) => row.lastmod === ""), true);
+    assert.doesNotMatch(await readFile(join(out, "sitemap.xml"), "utf8"), /<lastmod>/);
+    const undatedList = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
+    assert.equal(undatedList.articles.every((item) => item.updated === ""), true);
+  });
+});
+
 const writeForecastHelp = async (center, paths) => {
   for (const id of Object.keys(paths)) {
     await writeFile(join(center, "articles", `${id}.json`), publishReviewJSON({

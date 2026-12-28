@@ -73,6 +73,7 @@
   & aside span { grid-column: 1; font-size: .91rem; font-weight: 450; color: var(--muted); }
   & aside small {
     grid-area: 1 / 2;
+    max-width: 9em;
     text-transform: none;
     letter-spacing: 0;
     font: 650 .85rem "Atkinson Hyperlegible Next", sans-serif;

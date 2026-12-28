@@ -640,7 +640,7 @@ Open the [five-guide sample](http://127.0.0.1:4399/?workspace=sample). Choose **
 
 In **Documentation Health**, filter draft accuracy separately from **Needs approval**. **Review outdated articles** opens the affected guides. Suggested revisions show what a tracked fact calls for. **Reader copy → draft** shows the actual changes in Writer.
 
-Open **Tracked facts** to add, edit, relink or stop tracking a statement. Changing the share link expiration rechecks both linked guides without rewriting either one. **Untracked** shows guides with no linked statements. Wording that needs human judgment appears under **Needs checking**.
+Open **Tracked facts** to add, edit, relink or stop tracking a statement. Changing the share link expiration rechecks both linked guides without rewriting either one. **Not yet tracked** shows guides with no linked statements. Wording that needs human judgment appears under **Needs checking**.
 
 In **Writer**, open **Health** to inspect a highlighted sentence, apply a known correction or jump to another guide that tracks the same fact. **Undo** reverses the correction. Repeated or uncertain wording needs manual review. **Writing & links** lists local checks for the current draft.
 
@@ -648,7 +648,11 @@ Select one complete sentence (20–400 characters) in a paragraph and choose **T
 
 Start **Review outdated articles**, open **Share a project** in Writer and apply the correction. **Review changes** shows the revision before **Approve and review next** opens **Account limits**. Use **Save for later** to skip a guide and resume it from **Saved for later**. The summary and **Ready to publish** list show approved sample drafts. Reader copies remain unchanged.
 
-In **Invite a teammate**, choose **Check equivalent wording**, select the passage about one week and confirm its meaning. **History** records decisions and times. You can withdraw approval. A draft edit (including undo) or a change to its linked fact requirements clears its approval and wording confirmations.
+In **Invite a teammate**, choose **Check equivalent wording**, select the passage about one week and confirm its meaning. Only complete body sentences with a matching subject and a recognized equivalent duration appear as choices. If a passage conflicts with a tracked limit, review it in Writer. For wording the sample cannot compare, use the exact tracked sentence.
+
+**Matches tracked facts** covers linked statements only. The sample checks for exact sentences and confirmed duration wording. It flags some related numbers and negations for review. These English wording checks can miss contradictions or flag unrelated limits. Check the whole guide before approving. The local publisher’s checks are unchanged.
+
+**History** records decisions and times. You can withdraw approval. A draft edit (including undo) or a change to its linked fact requirements clears its approval and wording confirmations.
 
 **Review publication** compares all ready revisions with their current reader copies. **Publish sample** updates those guides together in this tab. Open **View help center** for the current text. **Compare draft** shows the Writer version alongside it. **Compare previous** appears on guides changed in the last publication. **Undo last publication** restores that reader set once, keeping drafts and still-valid approvals. The next publication replaces the rollback point.
 

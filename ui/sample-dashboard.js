@@ -3,7 +3,7 @@ import { compileRevisionComparison } from "../revision-compare.js";
 import { workflowEntries } from "../scripts/documentation-health.js";
 
 export const accuracy = {
-  outdated: "Outdated", "needs-checking": "Needs checking", untracked: "Untracked", current: "Current",
+  outdated: "Outdated", "needs-checking": "Needs checking", untracked: "Not yet tracked", current: "Matches tracked facts",
 };
 
 export const element = (tag, text) => {
@@ -151,7 +151,7 @@ export const createDashboard = ({ controls: decisions, articles, entries, health
       card.append(element("h3", "Linked guides"));
       for (const guide of articles.filter((item) => entry.articles.includes(item.id))) {
         const finding = health(guide).draft.findings.find((item) => item.factId === entry.id);
-        const status = finding.earlier ? "Outdated" : finding.status === "current" ? "Current" : "Needs checking";
+        const status = finding.earlier ? "Outdated" : finding.status === "current" ? accuracy.current : "Needs checking";
         card.append(action(guide.title + " · " + status + " →", () => review(guide)));
       }
       const stop = action("Stop tracking", () => {
@@ -246,10 +246,12 @@ export const createDashboard = ({ controls: decisions, articles, entries, health
         const duplicate = statesSentence({ document: draftFor(guide) }, entry.statement);
         card.append(element("h3", duplicate ? "Remove earlier wording" : "Suggested revision"),
           comparison(finding.earlier, duplicate ? "" : entry.statement));
+      } else if (finding.conflict) {
+        card.append(element("h3", "Check this possible conflict in Writer"), element("p", finding.conflict));
       } else if (finding.similar) {
         card.append(element("h3", "Check this similar wording"), element("p", finding.similar));
       } else if (finding.status !== "current") {
-        card.append(element("p", "Check the meaning in Writer. The exact wording was not found."));
+        card.append(element("p", "Check the meaning in Writer. Use the tracked sentence if no equivalent wording is available."));
       }
       detail.append(card);
     }

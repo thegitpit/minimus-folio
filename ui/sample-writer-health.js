@@ -118,7 +118,7 @@ export const createWriterHealth = ({ entries, articles, dashboard, health, contr
       const card = element("div", "");
       card.className = "sample-fact";
       card.append(element("small", dashboard.factName(entry.id)));
-      const before = finding.earlier || finding.similar;
+      const before = finding.earlier || finding.conflict || finding.similar;
       const matches = before ? locations(doc, before) : [];
       const stated = statesSentence(review, entry.statement);
       if (finding.earlier && !stated) card.append(comparison(before, entry.statement));
@@ -141,7 +141,8 @@ export const createWriterHealth = ({ entries, articles, dashboard, health, contr
         apply.className = "sample-primary";
         card.append(apply);
       } else if (finding.status !== "current") {
-        const note = matches.length > 1 ? "Multiple matches. Review each occurrence in Writer."
+        const note = finding.conflict ? "Check the wording manually. Possible conflict · " + finding.conflict
+          : matches.length > 1 ? "Multiple matches. Review each occurrence in Writer."
           : finding.earlier && stated ? "Both versions appear. Review the earlier wording."
             : "Check the wording manually. The meaning may already match.";
         card.append(element("p", note));

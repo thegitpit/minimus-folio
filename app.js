@@ -3989,6 +3989,20 @@ import {
       const next = await readDesignSession(live.folder, live.identity, null, !peek, watch);
       return live.folder === centerFolderContext ? next : { ready: false };
     },
+    readAppliedTheme: async (session) => {
+      const live = liveDesign(session);
+      if (!live) return { ready: false };
+      const folder = live.folder;
+      const { theme, baseline } = await readCenterThemeSnapshot(folder.themeFilesystem);
+      if (liveDesign(session) !== live || folder !== centerFolderContext) return { ready: false };
+      return {
+        ready: true,
+        baseline,
+        theme: theme.effective || theme.values,
+        themeCanApply: theme.canApply !== false,
+        themeStatus: theme.status,
+      };
+    },
     onSaveDraft: async ({ session, fields, draftId, parent, baseline, logoAsset }) => {
       const live = liveDesign(session);
       if (!live) return { ok: false, error: "This design session is no longer active. Export the draft to keep a copy." };

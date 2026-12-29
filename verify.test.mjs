@@ -18644,3 +18644,146 @@ test("K03 v1 review: cancel, folder changes, and pointer activation stay bound t
     }, { theme, context: { viewport: size } });
   }
 });
+
+const k03HoldTheme = (page) => page.evaluate(() => {
+  const proto = FileSystemFileHandle.prototype;
+  const original = proto.getFile;
+  const gate = new Promise((resolve) => { window.k03ReleaseTheme = resolve; });
+  window.k03ThemeHeld = false;
+  proto.getFile = async function held(...args) {
+    if (this.name === "theme.json" && !window.k03ThemeHeld) {
+      window.k03ThemeHeld = true;
+      await gate;
+    }
+    return original.apply(this, args);
+  };
+});
+
+test("K03 applied copy: confirmation and retry use the live applied theme", async (t) => {
+  const logoBytes = await d07Png(20, 10);
+  const logo = d07Hash(logoBytes);
+  const theme = k03V1Theme(logo);
+  for (const engineName of ["chromium", "firefox", "webkit"]) {
+    await withD06Engine(t, engineName, async ({ first, open, page }) => {
+      await d07Write(first, `images/${logo}`, logoBytes);
+      const downloads = k03Downloads(first);
+      const ui = await open(first);
+      const other = await open(await page());
+      await other.background.fill("#222222");
+      await other.design.locator("[data-site-design-show-name]").check();
+      await other.review();
+      await ui.background.fill("#123456");
+      await ui.action("export-site-design-v1").click();
+      await expect(ui.design.locator("[data-site-design-v1-review]")).toContainText("hidden site name");
+      await k03HoldLogo(first, logo);
+      await ui.action("confirm-site-design-v1").click();
+      await first.waitForFunction(() => window.k03Held);
+      assert.match(await other.confirm(), /Applied theme\.json/);
+      const applied = JSON.parse(await d06Theme(first));
+      assert.equal(applied.background, "#222222");
+      assert.equal(applied.brand.showName, true);
+      await first.bringToFront();
+      await first.evaluate(() => window.k03ReleaseRead());
+      await expect(ui.status).toContainText("Nothing was exported");
+      await expect(ui.design.locator("[data-site-design-v1-review]")).toBeHidden();
+      assert.deepEqual(downloads, []);
+      assert.equal(await ui.background.inputValue(), "#123456");
+      assert.equal(JSON.parse(await d06Theme(first)).background, "#222222");
+    }, { theme });
+
+    await withD06Engine(t, engineName, async ({ first, open, page }) => {
+      await d07Write(first, `images/${logo}`, logoBytes);
+      const downloads = k03Downloads(first);
+      const ui = await open(first);
+      await ui.background.fill("#123456");
+      await ui.action("export-site-design-v1").click();
+      await expect(ui.design.locator("[data-site-design-v1-review]")).toBeVisible();
+      const other = await open(await page());
+      await other.background.fill("#222222");
+      await other.design.locator("[data-site-design-show-name]").check();
+      await other.review();
+      assert.match(await other.confirm(), /Applied theme\.json/);
+      await first.bringToFront();
+      await ui.action("confirm-site-design-v1").click();
+      await expect(ui.status).toContainText("Nothing was exported");
+      assert.deepEqual(downloads, []);
+      await ui.action("export-site-design-v1").click();
+      const panel = ui.design.locator("[data-site-design-v1-review]");
+      await expect(panel).toContainText("#222222");
+      await expect(panel).toContainText("Unsaved edits are not included");
+      await expect(panel).not.toContainText("hidden site name");
+      const [download] = await Promise.all([
+        first.waitForEvent("download"),
+        ui.action("confirm-site-design-v1").click(),
+      ]);
+      const copied = JSON.parse(await readFile(await download.path(), "utf8"));
+      assert.equal(download.suggestedFilename(), "theme-v1.json");
+      assert.equal(copied.version, 1);
+      assert.equal(copied.background, "#222222");
+      assert.equal(copied.logo, logo);
+      assert.equal(Object.hasOwn(copied, "brand"), false);
+      assert.equal(Object.hasOwn(copied, "showName"), false);
+      assert.equal(await ui.background.inputValue(), "#123456");
+      assert.deepEqual(downloads, ["theme-v1.json"]);
+      await ui.review();
+      assert.match(await ui.confirm(), /changed after this design was reviewed/);
+      assert.equal(JSON.parse(await d06Theme(first)).background, "#222222");
+    }, { theme });
+
+    await withD06Engine(t, engineName, async ({ first, open }) => {
+      await d07Write(first, `images/${logo}`, logoBytes);
+      const ui = await open(first);
+      await ui.action("export-site-design-v1").click();
+      const panel = ui.design.locator("[data-site-design-v1-review]");
+      await expect(panel).toBeVisible();
+      await expect(panel).not.toContainText("Unsaved edits");
+      await ui.action("remove-site-design-logo").click();
+      await expect(panel).toContainText("Unsaved edits are not included");
+      await ui.design.locator(`[data-site-design-logo][value="${logo}"]`).check();
+      await expect(panel).not.toContainText("Unsaved edits");
+      await d07Pick(ui, await d07Png(12, 6));
+      await expect(panel).toContainText("Unsaved edits are not included");
+      await first.evaluate(async (hash) => {
+        const folder = await window.showDirectoryPicker();
+        await (await folder.getDirectoryHandle("images")).removeEntry(hash);
+      }, logo);
+      const downloads = k03Downloads(first);
+      await ui.action("confirm-site-design-v1").click();
+      await expect(ui.status).toContainText("not exported");
+      assert.equal(await panel.isVisible(), false);
+      assert.deepEqual(downloads, []);
+    }, { theme });
+
+    await withD06Engine(t, engineName, async ({ first, open }) => {
+      await d07Write(first, `images/${logo}`, logoBytes);
+      const downloads = k03Downloads(first);
+      const ui = await open(first);
+      await ui.action("export-site-design-v1").click();
+      await expect(ui.design.locator("[data-site-design-v1-review]")).toBeVisible();
+      await k03HoldTheme(first);
+      await ui.action("confirm-site-design-v1").click();
+      await first.waitForFunction(() => window.k03ThemeHeld);
+      await ui.action("cancel-site-design-v1").click();
+      await first.evaluate(() => window.k03ReleaseTheme());
+      await expect(ui.status).toContainText("not exported");
+      assert.deepEqual(downloads, []);
+    }, { theme });
+
+    await withD06Engine(t, engineName, async ({ first, open }) => {
+      await d07Write(first, `images/${logo}`, logoBytes);
+      const downloads = k03Downloads(first);
+      const ui = await open(first);
+      await ui.action("export-site-design-v1").click();
+      await expect(ui.design.locator("[data-site-design-v1-review]")).toBeVisible();
+      await k03HoldTheme(first);
+      await ui.action("confirm-site-design-v1").click();
+      await first.waitForFunction(() => window.k03ThemeHeld);
+      await ui.design.locator("[data-site-design-back]").click();
+      await expect(ui.design).toBeHidden();
+      await first.evaluate(() => window.k03ReleaseTheme());
+      assert.deepEqual(downloads, []);
+      const again = await open(first);
+      await expect(again.design.locator("[data-site-design-v1-review]")).toBeHidden();
+    }, { theme });
+  }
+});

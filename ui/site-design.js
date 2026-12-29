@@ -30,6 +30,7 @@ export const createSiteDesign = ({
   root,
   getSession,
   refreshSession,
+  readAppliedTheme,
   checkLogo,
   onClose,
   onSaveDraft,
@@ -786,6 +787,18 @@ export const createSiteDesign = ({
       : "";
     snapshot.textContent = `This copy uses the applied theme.json, background ${v1Review.fields.background}.${unsaved ? " Unsaved edits are not included." : ""}${limit}`;
   };
+  const readApplied = async (epoch, token) => {
+    const live = await Promise.resolve(readAppliedTheme?.(session)).catch(() => null);
+    if (!v1Current(epoch, token)) return null;
+    return live;
+  };
+  const appliedProblem = (live) => {
+    if (!live?.ready) return "This center is no longer open. The v1 copy was not exported.";
+    if (live.baseline?.state === "absent") return "theme.json is missing. The v1 copy was not exported.";
+    if (live.baseline?.state === "unreadable" || live.themeCanApply === false) return "theme.json cannot be exported as a v1 copy. The v1 copy was not exported.";
+    if (designFields(live.theme || {}).version !== 2) return "This center is no longer theme format 2. The v1 copy was not exported.";
+    return "";
+  };
   const folderLogoProblem = async (hash, epoch, token) => {
     if (!hash) return "";
     const found = await Promise.resolve(checkLogo?.(session, hash)).catch(() => null);
@@ -798,21 +811,39 @@ export const createSiteDesign = ({
     return decoded.ok ? "" : `This image cannot be used as a logo. ${decoded.reason}`;
   };
   const openV1Review = async () => {
-    if (!session?.ready || session.theme?.version !== 2 || busy || v1Pending) return;
+    if (!session?.ready || busy || v1Pending) return;
     clearV1Review();
     const epoch = v1Epoch;
     const token = sessionToken;
-    const fields = designFields(session.theme);
-    const baseline = session.baseline;
     const snapshotOnly = session.verified !== true;
     v1Pending = true;
+    let live = await readApplied(epoch, token);
+    if (!live) return;
+    let issue = appliedProblem(live);
+    if (issue) {
+      v1Pending = false;
+      showStatus(status, issue);
+      return;
+    }
+    let fields = designFields(live.theme);
     const problem = await folderLogoProblem(fields.logo, epoch, token);
     if (!v1Current(epoch, token) || problem === null) return;
-    v1Pending = false;
     if (problem) {
+      v1Pending = false;
       showStatus(status, `${problem} The v1 copy was not exported.`);
       return;
     }
+    live = await readApplied(epoch, token);
+    if (!live) return;
+    issue = appliedProblem(live);
+    if (issue) {
+      v1Pending = false;
+      showStatus(status, issue);
+      return;
+    }
+    fields = designFields(live.theme);
+    const baseline = live.baseline;
+    v1Pending = false;
     const losses = ["theme format 2"];
     if (fields.showName === false) losses.push("hidden site name");
     v1Review = { epoch, token, fields, baseline, losses, snapshotOnly, unsaved: false };
@@ -836,13 +867,6 @@ export const createSiteDesign = ({
     v1Pending = true;
     const confirm = root.querySelector("[data-action='confirm-site-design-v1']");
     if (confirm) confirm.disabled = true;
-    const live = await refreshSession?.(session, { peek: true }).catch(() => null);
-    if (!v1Current(epoch, token) || v1Review !== review) return;
-    if (!live?.ready || !baselinesMatch(review.baseline, live.baseline) || !sameDesign(designFields(live.theme || {}), review.fields)) {
-      clearV1Review();
-      showStatus(status, "The applied theme changed. Review the v1 copy again. Nothing was exported.");
-      return;
-    }
     const problem = await folderLogoProblem(review.fields.logo, epoch, token);
     if (!v1Current(epoch, token) || v1Review !== review || problem === null) return;
     if (problem) {
@@ -850,7 +874,15 @@ export const createSiteDesign = ({
       showStatus(status, `${problem} The v1 copy was not exported.`);
       return;
     }
-    const hashes = (live.images || session.images || []).map((image) => image.hash);
+    const live = await readApplied(epoch, token);
+    if (!live || v1Review !== review) return;
+    const issue = appliedProblem(live);
+    if (issue || !baselinesMatch(review.baseline, live.baseline) || !sameDesign(designFields(live.theme || {}), review.fields)) {
+      clearV1Review();
+      showStatus(status, issue || "The applied theme changed. Review the v1 copy again. Nothing was exported.");
+      return;
+    }
+    const hashes = review.fields.logo ? [review.fields.logo] : [];
     const compiled = compileCenterTheme({ ...review.fields, version: 1, imageHashes: hashes });
     if (review.fields.logo && compiled.theme.logo !== review.fields.logo) {
       clearV1Review();
@@ -934,6 +966,7 @@ export const createSiteDesign = ({
     draft.privateLogo = result.asset.hash;
     renderLogos(result.asset.hash);
     applied = false;
+    if (v1Review) paintV1Warning();
     paintState();
     renderPreview();
   };
@@ -1387,7 +1420,8 @@ export const createSiteDesign = ({
       if (reviewed) hideReview();
       renderLogos("");
       applied = false;
-      showStatus(status, "");
+      if (v1Review) paintV1Warning();
+      else showStatus(status, "");
       paintState();
       renderPreview();
       logoChoose?.focus();

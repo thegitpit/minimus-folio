@@ -7,6 +7,7 @@ import {
   themeRepairLosses,
   themeWriteBlocked,
 } from "./scripts/site-theme.js";
+import { inspectLogoImage, isCleanPng } from "./scripts/logo-image.js";
 import { isCenterArticleId, upsertCenterArticle } from "./center-library.js";
 import { isCustomDraftId } from "./draft-library.js";
 import { profileAllowsPublish, profileFields } from "./article-profile.js";
@@ -390,7 +391,46 @@ const decodeBackupBytes = (value) => {
   }
 };
 
-const verifyLogoBytes = async (filesystem, logo) => {
+const storageProblem = (error, fallback) => {
+  const name = error?.name || "";
+  if (name === "QuotaExceededError" || error?.code === "ENOSPC") return "There is not enough storage space for the logo.";
+  if (name === "NotAllowedError" || name === "SecurityError" || error?.code === "EACCES" || error?.code === "EPERM") {
+    return "Folio does not have permission to save the logo in this folder.";
+  }
+  return fallback;
+};
+
+// A logo chosen from the device, already normalized, that is not yet part of the center.
+const pendingLogoAsset = async (input) => {
+  const asset = input.logoAsset;
+  if (!asset) return { asset: null };
+  const hash = String(asset.hash || "");
+  const bytes = asset.bytes == null ? new Uint8Array() : asBytes(asset.bytes);
+  if (!THEME_IMAGE_HASH.test(hash) || String(input.logo ?? "").trim().toLowerCase() !== hash) {
+    return { error: "The chosen logo does not match the reviewed design. Review it again before applying." };
+  }
+  const info = inspectLogoImage(bytes, { strict: true });
+  if (!info.ok || !isCleanPng(bytes)) return { error: info.reason || "The chosen logo is not a cleaned PNG image." };
+  if (await sha256(bytes) !== hash) return { error: "The chosen logo does not match its image bytes." };
+  return { asset: { hash, bytes } };
+};
+
+const logoTarget = async (filesystem, asset) => {
+  let existing;
+  try {
+    existing = await filesystem.readFile(imagePath(asset.hash));
+  } catch (error) {
+    return { error: storageProblem(error, "The logo's place in the center folder could not be read. The center was left unchanged.") };
+  }
+  if (existing == null) return { present: false };
+  const view = asBytes(existing);
+  if (!view.byteLength || !sameThemeBytes(view, asset.bytes)) {
+    return { error: `images/${asset.hash} already holds different or empty bytes. Folio left that file and theme.json unchanged.` };
+  }
+  return { present: true };
+};
+
+const verifyLogoBytes = async (filesystem, logo, { keep = false } = {}) => {
   const hash = String(logo || "").trim().toLowerCase();
   if (!hash) return { ok: true };
   if (!THEME_IMAGE_HASH.test(hash)) return { ok: false, error: "The logo is not an image hash already in this center." };
@@ -406,6 +446,8 @@ const verifyLogoBytes = async (filesystem, logo) => {
   if (await sha256(asBytes(bytes)) !== hash) {
     return { ok: false, error: "The selected logo does not match its image bytes." };
   }
+  const info = inspectLogoImage(asBytes(bytes), { strict: !keep });
+  if (!info.ok) return { ok: false, error: `This image cannot be used as a logo. ${info.reason}` };
   return { ok: true };
 };
 
@@ -446,7 +488,7 @@ const storedBytesMatch = (stored, expected) => {
 };
 
 // The one replacement path for Apply and recovery. The caller holds the center write lock.
-const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind, sourceOperationId, recheck, backupError, staleError }) => {
+const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind, sourceOperationId, recheck, backupError, staleError, asset = null }) => {
   const { filesystem } = input;
   const operation = {
     operationId: crypto.randomUUID(),
@@ -493,6 +535,7 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
     await abandon();
     return refuseThemeWrite(compiled, guardError);
   }
+  let assetWritten = false;
   const beginCommit = () => {
     if (typeof input.beginCommit !== "function") return "";
     try {
@@ -501,6 +544,47 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
       return "This design session could not be verified. The center was left unchanged.";
     }
   };
+  const leftAsset = () => (assetWritten ? { assetWritten: asset.hash, wrote: true } : {});
+  const assetNote = () => (assetWritten ? ` The new logo file images/${asset.hash} stays in the folder for inspection or a later Apply.` : "");
+  if (asset) {
+    const target = await logoTarget(filesystem, asset);
+    if (target.error) {
+      await abandon();
+      return refuseThemeWrite(compiled, target.error);
+    }
+    if (!target.present) {
+      const live = await themeBytesState(filesystem);
+      if (!baselineMatches({ state: current.state, bytes: current.bytes }, live)) {
+        await abandon();
+        return refuseThemeWrite(compiled, staleError, { stale: true, currentBytes: live.bytes });
+      }
+      const sessionError = beginCommit();
+      if (sessionError) {
+        await abandon();
+        return refuseThemeWrite(compiled, sessionError);
+      }
+      let problem = "";
+      try {
+        const created = typeof filesystem.createFile === "function"
+          ? await filesystem.createFile(imagePath(asset.hash), asset.bytes)
+          : (await filesystem.writeFile(imagePath(asset.hash), asset.bytes), true);
+        if (created === false) problem = `images/${asset.hash} appeared while the logo was being saved. Folio left that file unchanged.`;
+        else assetWritten = true;
+      } catch (error) {
+        problem = storageProblem(error, "The logo could not be saved in the center folder.");
+        const remains = await filesystem.readFile(imagePath(asset.hash)).catch(() => null);
+        assetWritten = remains != null;
+      }
+      if (!problem) {
+        const stored = await filesystem.readFile(imagePath(asset.hash)).catch(() => null);
+        if (stored == null || !sameThemeBytes(stored, asset.bytes)) problem = "The saved logo file does not match the reviewed image.";
+      }
+      if (problem) {
+        await abandon();
+        return refuseThemeWrite(compiled, `${problem} theme.json was not changed.${assetNote()}`, leftAsset());
+      }
+    }
+  }
   let failed = false;
   let refused = null;
   if (typeof filesystem.replaceFileIf === "function") {
@@ -531,8 +615,8 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
   if (refused) {
     await abandon();
     return refused.stale
-      ? refuseThemeWrite(compiled, staleError, { stale: true, currentBytes: refused.currentBytes })
-      : refuseThemeWrite(compiled, refused.error);
+      ? refuseThemeWrite(compiled, `${staleError}${assetNote()}`, { stale: true, currentBytes: refused.currentBytes, ...leftAsset() })
+      : refuseThemeWrite(compiled, `${refused.error}${assetNote()}`, leftAsset());
   }
   const readback = await themeBytesState(filesystem);
   const outcome = readback.bytes && sameThemeBytes(readback.bytes, proposed)
@@ -550,24 +634,24 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
   };
   if (!failed && outcome === "verified-proposed") {
     const receipt = await finish("verified");
-    return { ok: true, wrote: true, ...compiled, digest: operation.proposedDigest, backup, receipt, operationId: operation.operationId };
+    return { ok: true, wrote: true, ...compiled, digest: operation.proposedDigest, backup, receipt, operationId: operation.operationId, ...leftAsset() };
   }
   if (outcome === "verified-proposed") {
     const receipt = await finish("closed-with-error");
     return refuseThemeWrite(compiled, uncertainThemeMessage(outcome), {
       uncertain: true, outcome, currentBytes: readback.bytes, backup, receipt, wrote: true,
-      digest: operation.proposedDigest, operationId: operation.operationId,
+      digest: operation.proposedDigest, operationId: operation.operationId, ...leftAsset(),
     });
   }
   const untouched = outcome === "verified-original" || (current.state === "absent" && outcome === "absent");
   if (untouched) {
     await abandon();
-    return refuseThemeWrite(compiled, uncertainThemeMessage("verified-original"), {
-      uncertain: false, outcome: "verified-original", currentBytes: readback.bytes,
+    return refuseThemeWrite(compiled, `${uncertainThemeMessage("verified-original")}${assetNote()}`, {
+      uncertain: false, outcome: "verified-original", currentBytes: readback.bytes, ...leftAsset(),
     });
   }
-  return refuseThemeWrite(compiled, uncertainThemeMessage(outcome), {
-    uncertain: true, outcome, currentBytes: readback.bytes, backup: operation, operationId: operation.operationId, wrote: true,
+  return refuseThemeWrite(compiled, `${uncertainThemeMessage(outcome)}${assetNote()}`, {
+    uncertain: true, outcome, currentBytes: readback.bytes, backup: operation, operationId: operation.operationId, wrote: true, ...leftAsset(),
   });
 };
 
@@ -575,7 +659,10 @@ const sameThemeFields = (left, right) => THEME_FIELDS.every((name) => String(lef
 
 export const applyCenterDesign = async (input = {}) => {
   const filesystem = input.filesystem;
-  const imageHashes = await listCenterImageHashes(filesystem);
+  const pending = await pendingLogoAsset(input);
+  const asset = pending.asset || null;
+  const withAsset = (hashes) => (asset && !hashes.includes(asset.hash) ? [...hashes, asset.hash] : hashes);
+  const imageHashes = withAsset(await listCenterImageHashes(filesystem));
   const compiled = compileCenterTheme({ ...input, imageHashes });
   if (!centerThemeWritable(filesystem)) {
     return refuseThemeWrite(compiled, "This center folder is read-only. Download theme.json and place it beside catalog.json.");
@@ -589,6 +676,10 @@ export const applyCenterDesign = async (input = {}) => {
   }
   if (input.requireProposal && (!input.reviewedBytes || !input.reviewedDigest || !input.centerId || typeof input.guard !== "function")) {
     return refuseThemeWrite(compiled, "This review is incomplete. Review the design again. The center was left unchanged.");
+  }
+  if (pending.error) return refuseThemeWrite(compiled, pending.error);
+  if (asset && input.logoApproved !== asset.hash) {
+    return refuseThemeWrite(compiled, "Review the new logo file before applying it. The center was left unchanged.");
   }
   const requestedError = requestedDesignError(input, imageHashes);
   if (requestedError) return refuseThemeWrite(compiled, requestedError);
@@ -619,12 +710,18 @@ export const applyCenterDesign = async (input = {}) => {
         originalBytes: decoded.bytes,
       });
     }
+    const keptLogo = decoded ? resolveTheme(decoded).effective.logo : "";
     const checkProposal = async () => {
-      const hashes = await listCenterImageHashes(filesystem);
+      const hashes = withAsset(await listCenterImageHashes(filesystem));
       const error = requestedDesignError(input, hashes);
       if (error) return error;
-      const logoCheck = await verifyLogoBytes(filesystem, input.logo);
-      if (!logoCheck.ok) return logoCheck.error;
+      if (asset) {
+        const target = await logoTarget(filesystem, asset);
+        if (target.error) return target.error;
+      } else {
+        const logoCheck = await verifyLogoBytes(filesystem, input.logo, { keep: Boolean(keptLogo) && keptLogo === compiled.theme.logo });
+        if (!logoCheck.ok) return logoCheck.error;
+      }
       const fresh = compileCenterTheme({ ...input, imageHashes: hashes });
       if (!sameThemeBytes(fresh.bytes, compiled.bytes)) return "The design changed after review. Review it again before applying.";
       if (reviewedBytes && !sameThemeBytes(reviewedBytes, compiled.bytes)) return "The design changed after review. Review it again before applying.";
@@ -645,7 +742,7 @@ export const applyCenterDesign = async (input = {}) => {
       });
     }
     return replaceThemeUnderLock({
-      input, compiled, current, proposed: compiled.bytes, kind: "apply", recheck: checkProposal,
+      input, compiled, current, proposed: compiled.bytes, kind: "apply", recheck: checkProposal, asset,
       backupError: "The previous theme could not be backed up, so the center was left unchanged.",
       staleError,
     });
@@ -1705,9 +1802,26 @@ export const createFileSystemAccessPort = (rootHandle) => {
     await commit(handle, bytes);
     return null;
   };
+  // Writes a new file and refuses to replace one that is already there.
+  const createFile = async (path, bytes) => {
+    const parts = relativePath(path).split("/").filter(Boolean);
+    const name = parts.pop();
+    const directory = await directoryHandle(rootHandle, parts, { create: true });
+    try {
+      await directory.getFileHandle(name);
+      return false;
+    } catch (error) {
+      if (!missingFile(error)) throw error;
+    }
+    const handle = await directory.getFileHandle(name, { create: true });
+    if ((await handle.getFile()).size > 0) return false;
+    await commit(handle, bytes);
+    return true;
+  };
   return {
     kind: "file-system-access",
     replaceFileIf,
+    createFile,
     async canWrite() {
       if (typeof rootHandle.queryPermission !== "function") return true;
       return await rootHandle.queryPermission({ mode: "readwrite" }) === "granted";

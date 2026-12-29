@@ -1,0 +1,187 @@
+// Browser side of a Site Design logo: decoding, normalizing, private storage, and the transfer archive.
+import { cleanPng, inspectLogoImage, isCleanPng, LOGO_LIMITS } from "../scripts/logo-image.js";
+import { bytesDigest } from "./design-session.js";
+import { storeOnlyZip } from "./export-drawer.js";
+
+const HASH = /^[a-f0-9]{64}$/u;
+
+export const decodeLogo = async (bytes, type) => {
+  const blob = new Blob([bytes], { type });
+  if (typeof createImageBitmap === "function") {
+    try {
+      return await createImageBitmap(blob, { imageOrientation: "from-image" });
+    } catch (error) {
+      if (error?.name !== "TypeError") throw error;
+      return createImageBitmap(blob);
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return image;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+};
+
+const sizeOf = (image) => ({ width: image.naturalWidth || image.width, height: image.naturalHeight || image.height });
+
+const encodePng = async (image, width, height) => {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("canvas");
+  context.clearRect(0, 0, width, height);
+  context.drawImage(image, 0, 0, width, height);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw new Error("encode");
+  return new Uint8Array(await blob.arrayBuffer());
+};
+
+export const verifyLogoDecodes = async (bytes, { strict = true } = {}) => {
+  const info = inspectLogoImage(bytes, { strict });
+  if (!info.ok) return info;
+  try {
+    const image = await decodeLogo(bytes, info.type);
+    const { width, height } = sizeOf(image);
+    image.close?.();
+    const same = (width === info.width && height === info.height) || (width === info.height && height === info.width);
+    if (!width || !height || !same) return { ok: false, reason: "The image could not be decoded." };
+    return info;
+  } catch {
+    return { ok: false, reason: "The image could not be decoded." };
+  }
+};
+
+export const normalizeLogoFile = async (file) => {
+  if (!file) return { ok: false, reason: "Choose an image file." };
+  if (!file.size) return { ok: false, reason: "The image file is empty." };
+  if (file.size > LOGO_LIMITS.bytes) return { ok: false, reason: "The image is larger than 1 MiB." };
+  let source;
+  try {
+    source = new Uint8Array(await file.arrayBuffer());
+  } catch {
+    return { ok: false, reason: "Folio could not read that file. Check that it is still available and choose it again." };
+  }
+  const info = inspectLogoImage(source, { strict: true });
+  if (!info.ok) return info;
+  let image;
+  try {
+    image = await decodeLogo(source, info.type);
+  } catch {
+    return { ok: false, reason: "The image could not be decoded." };
+  }
+  const { width, height } = sizeOf(image);
+  const same = (width === info.width && height === info.height) || (width === info.height && height === info.width);
+  if (!width || !height || !same) {
+    image.close?.();
+    return { ok: false, reason: "The image could not be decoded." };
+  }
+  let encoded;
+  try {
+    encoded = cleanPng(await encodePng(image, width, height));
+  } catch {
+    encoded = null;
+  } finally {
+    image.close?.();
+  }
+  if (!encoded) return { ok: false, reason: "This browser could not prepare the logo." };
+  const result = await verifyLogoDecodes(encoded);
+  if (!result.ok) return { ok: false, reason: `The prepared logo cannot be used. ${result.reason}` };
+  if (result.width !== width || result.height !== height) return { ok: false, reason: "This browser could not prepare the logo." };
+  return { ok: true, asset: { hash: await bytesDigest(encoded), bytes: encoded, contentType: "image/png", pending: true } };
+};
+
+export const checkPendingLogo = async (hash, bytes) => {
+  if (!HASH.test(hash || "") || !bytes) return null;
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (!inspectLogoImage(view, { strict: true }).ok || !isCleanPng(view)) return null;
+  if (await bytesDigest(view) !== hash) return null;
+  return { hash, bytes: view, contentType: "image/png", pending: true };
+};
+
+const openAssets = () => new Promise((resolve, reject) => {
+  const request = indexedDB.open("folio-design-assets", 1);
+  request.onupgradeneeded = () => {
+    if (!request.result.objectStoreNames.contains("logos")) request.result.createObjectStore("logos", { keyPath: "key" });
+  };
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error || new Error("The private logo store could not be opened."));
+});
+
+const readAsset = async (db, key) => new Promise((resolve, reject) => {
+  const request = db.transaction("logos").objectStore("logos").get(key);
+  request.onsuccess = () => resolve(request.result || null);
+  request.onerror = () => reject(request.error);
+});
+
+export const loadLogoAsset = async (home, hash) => {
+  if (!home || !HASH.test(hash || "")) return null;
+  try {
+    const db = await openAssets();
+    try {
+      const row = await readAsset(db, `${home}/${hash}`);
+      if (!row || row.home !== home || row.hash !== hash) return null;
+      return await checkPendingLogo(hash, new Uint8Array(row.bytes));
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+};
+
+export const saveLogoAsset = async (home, asset) => {
+  const checked = await checkPendingLogo(asset?.hash, asset?.bytes);
+  if (!home || !checked) throw new Error("The logo could not be verified.");
+  const db = await openAssets();
+  try {
+    const key = `${home}/${checked.hash}`;
+    const existing = await readAsset(db, key);
+    if (existing && await checkPendingLogo(checked.hash, new Uint8Array(existing.bytes))) return checked;
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction("logos", "readwrite");
+      transaction.objectStore("logos").put({ key, home, hash: checked.hash, bytes: checked.bytes.slice().buffer });
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error || new Error("The private logo store stopped."));
+    });
+    const stored = await readAsset(db, key);
+    if (!stored || !await checkPendingLogo(checked.hash, new Uint8Array(stored.bytes))) throw new Error("The private logo store did not keep the image.");
+    return checked;
+  } finally {
+    db.close();
+  }
+};
+
+export const designArchive = async ({ theme, logo }) => {
+  const checked = await checkPendingLogo(logo?.hash, logo?.bytes);
+  if (!checked) throw new Error("The logo could not be verified.");
+  const parsed = JSON.parse(new TextDecoder().decode(theme));
+  if (parsed.logo !== checked.hash) throw new Error("theme.json does not name this logo.");
+  const imagePath = `images/${checked.hash}`;
+  const themeDigest = await bytesDigest(theme);
+  const encoder = new TextEncoder();
+  const sums = `${checked.hash}  ${imagePath}\n${themeDigest}  theme.json\n`;
+  const steps = [
+    "Move this design into a help center folder.",
+    "1. Pause any watcher or other program that writes to the center folder.",
+    `2. Copy ${imagePath} into the images folder of the center. Keep the file name exactly as it is.`,
+    "3. Then copy theme.json beside catalog.json, replacing the old theme.json.",
+    "4. Publish the help center to show the new design.",
+    "SHA256SUMS lists the digest of each file.",
+    "",
+  ].join("\n");
+  const entries = [
+    { name: imagePath, bytes: checked.bytes },
+    { name: "theme.json", bytes: theme },
+    { name: "SHA256SUMS", bytes: encoder.encode(sums) },
+    { name: "TRANSFER.txt", bytes: encoder.encode(steps) },
+  ];
+  const allowed = new Set([imagePath, "theme.json", "SHA256SUMS", "TRANSFER.txt"]);
+  if (entries.some((entry) => !allowed.has(entry.name))) throw new Error("Unexpected file in the design archive.");
+  return storeOnlyZip(entries);
+};

@@ -106,7 +106,7 @@ export const designChanges = (before = {}, after = {}) => {
     .map((name) => ({ field: name, from: previous[name] || "(default)", to: next[name] || "(default)" }));
 };
 
-export const draftRecord = async ({ centerId, draftId, parent, folderName, baseline, design, savedAt, revision } = {}) => ({
+export const draftRecord = async ({ centerId, draftId, parent, folderName, baseline, design, savedAt, revision, logoAsset } = {}) => ({
   version: 1,
   centerId,
   draftId: draftId || newId(),
@@ -115,6 +115,7 @@ export const draftRecord = async ({ centerId, draftId, parent, folderName, basel
   folderName: folderName || "",
   baseline: storeBaseline(baseline),
   design: designFields(design),
+  ...(logoAsset && logoAsset === designFields(design).logo ? { logoAsset } : {}),
   savedAt: savedAt || new Date().toISOString(),
 });
 

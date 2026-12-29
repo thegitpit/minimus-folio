@@ -261,7 +261,7 @@ jobs:
 
 From a source checkout, `node scripts/folio-local.mjs init my-help --title "Acme Help"` writes the config, an empty center, a first article, and the workflow file. It keeps any file that is already there. Inside another repository it puts the workflow file at the top and points it at your folder.
 
-`minimus-folio@main` follows every change to Folio. To choose when an update arrives, use a commit ID or a release tag, starting with `v1.2.0`. `init` writes the commit ID of your copy. Update or pause an older writer before restarting it.
+`minimus-folio@main` follows every change to Folio. To choose when an update arrives, use a commit ID or a release tag, starting with `v1.2.0`. `init` writes the commit ID of your copy. Update or pause an older writer before restarting it. A paused incompatible writer needs that upgrade before it resumes.
 
 Each run does the same work as [`run`](#run-the-workflow-locally), with the same settings.
 

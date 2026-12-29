@@ -157,14 +157,34 @@ export const saveLogoAsset = async (home, asset) => {
   }
 };
 
-export const designArchive = async ({ theme, logo }) => {
+export const designArchive = async ({ theme, logo, purpose = "install" } = {}) => {
   const checked = await checkPendingLogo(logo?.hash, logo?.bytes);
   if (!checked) throw new Error("The logo could not be verified.");
   const parsed = JSON.parse(new TextDecoder().decode(theme));
   if (parsed.logo !== checked.hash) throw new Error("theme.json does not name this logo.");
-  const imagePath = `images/${checked.hash}`;
-  const themeDigest = await bytesDigest(theme);
   const encoder = new TextEncoder();
+  const themeDigest = await bytesDigest(theme);
+  if (purpose === "private") {
+    const imagePath = `draft/logo-${checked.hash}.png`;
+    const themeName = "draft/theme-draft.json";
+    const sums = `${checked.hash}  ${imagePath}\n${themeDigest}  ${themeName}\n`;
+    const steps = [
+      "This is a private recovery copy. It is not an installation archive.",
+      "Keep these files in this browser or in a private folder.",
+      "To use the design, open Site Design, review it, and apply it through the normal checks.",
+      "Do not copy these files into a center folder and do not publish from this archive.",
+      "SHA256SUMS lists the digest of each file.",
+      "",
+    ].join("\n");
+    const entries = [
+      { name: imagePath, bytes: checked.bytes },
+      { name: themeName, bytes: theme },
+      { name: "SHA256SUMS", bytes: encoder.encode(sums) },
+      { name: "RECOVERY.txt", bytes: encoder.encode(steps) },
+    ];
+    return storeOnlyZip(entries);
+  }
+  const imagePath = `images/${checked.hash}`;
   const sums = `${checked.hash}  ${imagePath}\n${themeDigest}  theme.json\n`;
   const steps = [
     "Move this design into a help center folder.",

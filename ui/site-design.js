@@ -480,8 +480,7 @@ export const createSiteDesign = ({
     paintLogo(fields.logo);
     };
     if (usable && fields.showName === false) {
-      paint(false);
-      void verifyLogoDecodes(usable.bytes).then((decoded) => { if (decoded.ok) paint(true); });
+      void verifyLogoDecodes(usable.bytes).then((decoded) => paint(decoded.ok));
     } else paint(false);
     root.querySelectorAll("[data-site-design-view]").forEach((button) => {
       const active = button.dataset.siteDesignView === view;
@@ -647,6 +646,7 @@ export const createSiteDesign = ({
 
   const close = () => {
     sessionToken += 1;
+    v1Review = null;
     endBusy();
     hideReview();
     root.querySelector("[data-site-design-frame]")?.remove();
@@ -673,13 +673,17 @@ export const createSiteDesign = ({
     close();
   };
 
-  const downloadArchive = async (theme, asset, message) => {
+  const downloadArchive = async (theme, asset, message, purpose = "install") => {
     const token = sessionToken;
     try {
-      const archive = await designArchive({ theme, logo: asset });
+      const archive = await designArchive({ theme, logo: asset, purpose });
       if (token !== sessionToken) return;
-      downloadBlob(new Blob([archive], { type: "application/zip" }), "folio-design.zip");
-      showStatus(status, `${message} The center folder is unchanged. Copy the logo into images first, then theme.json beside catalog.json.`);
+      const filename = purpose === "private" ? "folio-design-draft.zip" : "folio-design.zip";
+      downloadBlob(new Blob([archive], { type: "application/zip" }), filename);
+      const next = purpose === "private"
+        ? " Keep this private copy. Review the design in Site Design before installing it."
+        : " Copy the logo into images first, then theme.json beside catalog.json.";
+      showStatus(status, `${message} The center folder is unchanged.${next}`);
     } catch {
       if (token === sessionToken) showStatus(status, "The design files could not be prepared. The design is still open in this window.");
     }
@@ -751,6 +755,73 @@ export const createSiteDesign = ({
     showStatus(status, `Downloaded theme.json. The center folder is unchanged. Place the file beside catalog.json, then publish to update the public site.${notes}${kept}`);
   };
 
+  let v1Review = null;
+  const folderLogoProblem = async (hash, token) => {
+    if (!hash) return "";
+    const found = await Promise.resolve(checkLogo?.(session, hash)).catch(() => null);
+    if (token !== sessionToken) return null;
+    if (!found || found.state !== "present" || !found.image || found.image.problem) {
+      return "The applied logo is missing or unreadable in this center.";
+    }
+    const decoded = await verifyLogoDecodes(found.image.bytes, { strict: false });
+    if (token !== sessionToken) return null;
+    return decoded.ok ? "" : `This image cannot be used as a logo. ${decoded.reason}`;
+  };
+  const openV1Review = async () => {
+    if (!session?.ready || session.theme?.version !== 2 || busy) return;
+    const token = sessionToken;
+    const fields = designFields(session.theme);
+    const problem = await folderLogoProblem(fields.logo, token);
+    if (token !== sessionToken || problem === null) return;
+    if (problem) {
+      showStatus(status, `${problem} The v1 copy was not exported.`);
+      return;
+    }
+    const losses = ["theme format 2"];
+    if (fields.showName === false) losses.push("hidden site name");
+    const unsaved = !sameDesign(currentFields(), session.theme);
+    v1Review = { token, fields, digest: session.baseline?.digest || "", unsaved, losses };
+    const panel = root.querySelector("[data-site-design-v1-review]");
+    const snapshot = root.querySelector("[data-site-design-v1-snapshot]");
+    const list = root.querySelector("[data-site-design-v1-losses]");
+    if (snapshot) snapshot.textContent = `This copy uses the applied theme.json, background ${fields.background}.${unsaved ? " Unsaved edits are not included." : ""}`;
+    if (list) list.replaceChildren(...losses.map((loss) => {
+      const item = document.createElement("li");
+      item.textContent = `Leaves out ${loss}.`;
+      return item;
+    }));
+    if (panel) panel.hidden = false;
+    showStatus(status, "Review the applied snapshot and the losses before exporting the v1 copy.");
+  };
+  const confirmV1Export = async () => {
+    if (!v1Review || v1Review.token !== sessionToken || !session?.ready) return;
+    const review = v1Review;
+    const problem = await folderLogoProblem(review.fields.logo, review.token);
+    if (review.token !== sessionToken || problem === null) return;
+    if (problem) {
+      v1Review = null;
+      showStatus(status, `${problem} The v1 copy was not exported.`);
+      return;
+    }
+    if ((session.baseline?.digest || "") !== review.digest || !sameDesign(designFields(session.theme), review.fields)) {
+      v1Review = null;
+      showStatus(status, "The applied theme changed. Review the v1 copy again. Nothing was exported.");
+      return;
+    }
+    const hashes = (session.images || []).map((image) => image.hash);
+    const compiled = compileCenterTheme({ ...review.fields, version: 1, imageHashes: hashes });
+    if (review.fields.logo && compiled.theme.logo !== review.fields.logo) {
+      showStatus(status, "The applied logo is missing from this center. The v1 copy was not exported.");
+      return;
+    }
+    v1Review = null;
+    const panel = root.querySelector("[data-site-design-v1-review]");
+    if (panel) panel.hidden = true;
+    downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme-v1.json");
+    const unsaved = review.unsaved ? " Unsaved edits are not included." : "";
+    showStatus(status, `Exported the applied theme as a v1 copy. This copy leaves out ${review.losses.join(" and ")}.${unsaved} The center theme.json is unchanged.`);
+  };
+
   const exportFields = (fields, owner = draft) => {
     const design = designFields(fields);
     if (!validColors(design)) {
@@ -763,7 +834,7 @@ export const createSiteDesign = ({
     const asset = privateAsset(design.logo, owner);
     const hidden = privateDesign.showName === false ? " The hidden site name is kept in this private copy." : "";
     if (asset) {
-      void downloadArchive(compiled.bytes, asset, `Exported the private draft with its logo in folio-design.zip.${hidden} This private copy is not an installation archive.`);
+      void downloadArchive(compiled.bytes, asset, `Exported the private draft with its logo in folio-design-draft.zip.${hidden} This private copy is not an installation archive.`, "private");
       return;
     }
     downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme-draft.json");
@@ -1285,30 +1356,20 @@ export const createSiteDesign = ({
     }
     if (action === "export-site-design-v1") {
       event.preventDefault();
-      if (!session?.ready || session.theme?.version !== 2) return;
-      const fields = designFields(session.theme);
-      const losses = ["theme format 2"];
-      if (fields.showName === false) losses.push("hidden site name");
-      const unsaved = !sameDesign(currentFields(), session.theme) ? " Unsaved edits are not included." : "";
-      showStatus(status, `Exporting the applied theme.json as a v1 copy. This copy leaves out ${losses.join(" and ")}.${unsaved}`);
-      void (async () => {
-        const token = sessionToken;
-        if (fields.logo) {
-          const problem = await checkSelectedLogo(fields.logo, token, () => token === sessionToken);
-          if (token !== sessionToken) return;
-          if (problem) {
-            showStatus(status, `${problem} The v1 copy was not exported.`);
-            return;
-          }
-        }
-        const compiled = compileCenterTheme({ ...fields, version: 1, imageHashes: imageHashes(fields.logo) });
-        if (fields.logo && !compiled.theme.logo) {
-          showStatus(status, "The applied logo is missing from this center. The v1 copy was not exported.");
-          return;
-        }
-        downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme-v1.json");
-        showStatus(status, `Exported the applied theme as a v1 copy. This copy leaves out ${losses.join(" and ")}.${unsaved} The center theme.json is unchanged.`);
-      })();
+      void openV1Review();
+      return;
+    }
+    if (action === "cancel-site-design-v1") {
+      event.preventDefault();
+      v1Review = null;
+      const panel = root.querySelector("[data-site-design-v1-review]");
+      if (panel) panel.hidden = true;
+      showStatus(status, "The v1 copy was not exported. The center theme.json is unchanged.");
+      return;
+    }
+    if (action === "confirm-site-design-v1") {
+      event.preventDefault();
+      void confirmV1Export();
       return;
     }
     if (action === "save-site-design-draft") {

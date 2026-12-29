@@ -16139,11 +16139,12 @@ const d07Write = (page, path, bytes) => page.evaluate(async ([target, data]) => 
 }, [path, [...Buffer.from(bytes)]]);
 const d07Archive = async (page, trigger) => {
   const [download] = await Promise.all([page.waitForEvent("download"), trigger()]);
-  assert.equal(download.suggestedFilename(), "folio-design.zip");
   const path = await download.path();
   execFileSync("unzip", ["-t", path]);
   const names = execFileSync("unzip", ["-Z1", path]).toString().trim().split("\n");
-  return Object.fromEntries(names.map((name) => [name, execFileSync("unzip", ["-p", path, name])]));
+  const files = Object.fromEntries(names.map((name) => [name, execFileSync("unzip", ["-p", path, name])]));
+  Object.defineProperty(files, "filename", { value: download.suggestedFilename() });
+  return files;
 };
 const d07Encode = async (page, type, width = 40, height = 20) => {
   const data = await page.evaluate(async ([mime, w, h]) => {
@@ -16411,7 +16412,8 @@ test("D07: a failed logo or draft save keeps the earlier draft and the new choic
       const rows = await d06Records(first, "folio.design.draft.v1.");
       assert.deepEqual(rows.map((row) => row.value.logoAsset), [kept]);
       const archive = await d07Archive(first, () => ui.design.locator("[data-site-design-export]").click());
-      assert.equal(d07Hash(archive[`images/${next}`]), next);
+      assert.equal(archive.filename, "folio-design-draft.zip");
+      assert.equal(d07Hash(archive[`draft/logo-${next}.png`]), next);
       await ui.design.locator("[data-site-design-back]").click();
       const again = await open(first);
       assert.equal(await d07Selected(again), kept);
@@ -16431,7 +16433,10 @@ test("D07: a logo draft survives a conflict reload and a damaged stored logo is 
     await ui.action("reload-site-design").click();
     await expect(ui.background).toHaveValue("#ffeedd");
     const archive = await d07Archive(first, () => ui.design.locator("[data-site-design-export]").click());
-    assert.ok(archive[`images/${hash}`]);
+    assert.equal(archive.filename, "folio-design-draft.zip");
+    assert.ok(archive[`draft/logo-${hash}.png`]);
+    assert.match(archive["RECOVERY.txt"].toString(), /not an installation archive/);
+    assert.equal(archive["TRANSFER.txt"], undefined);
     await ui.action("reconcile-site-design").first().click();
     await expect(ui.design.locator("[data-site-design-review]")).toBeVisible();
     assert.equal(await d07Selected(ui), hash);
@@ -16642,6 +16647,7 @@ for (const engineName of ["chromium", "firefox", "webkit"]) {
       const hash = await d07Pick(ui, await d07Png(24, 12));
       await expect(ui.action("download-site-design")).toHaveText("Download design files");
       const archive = await d07Archive(first, () => ui.action("download-site-design").click());
+      assert.equal(archive.filename, "folio-design.zip");
       assert.deepEqual(Object.keys(archive), [`images/${hash}`, "theme.json", "SHA256SUMS", "TRANSFER.txt"]);
       assert.equal(d07Hash(archive[`images/${hash}`]), hash);
       assert.equal(JSON.parse(archive["theme.json"]).logo, hash);
@@ -17067,7 +17073,8 @@ test("D07 corrections: a refused or failed logo repair keeps the draft and the e
         ? ui.design.locator("[data-site-design-conflict] [data-action='export-site-design-draft']")
         : ui.design.locator("[data-site-design-export]");
       const archive = await d07Archive(next, () => exportButton.click());
-      assert.equal(d07Hash(archive[`images/${hash}`]), hash);
+      assert.equal(archive.filename, "folio-design-draft.zip");
+      assert.equal(d07Hash(archive[`draft/logo-${hash}.png`]), hash);
       if (mode === "close") {
         assert.match(message, new RegExp(`images/${hash}`));
         await ui.review();
@@ -18030,6 +18037,8 @@ test("K03 B2: hiding the site name upgrades only after an explicit review", asyn
 
     await d07CaptureFiles(first);
     await ui.action("export-site-design-v1").click();
+    await expect(ui.design.locator("[data-site-design-v1-review]")).toBeVisible();
+    await ui.action("confirm-site-design-v1").click();
     await expect(ui.status).toContainText("Exported the applied theme");
     const exported = await d07Files(first);
     assert.equal(JSON.parse(exported[0].bytes).version, 1);
@@ -18298,6 +18307,9 @@ test("K03 closeout: Export v1 copy names the applied theme and checks the logo",
     await ui.background.fill("#aabbcc");
     await d07CaptureFiles(first);
     await ui.action("export-site-design-v1").click();
+    await expect(ui.design.locator("[data-site-design-v1-review]")).toContainText("Unsaved edits are not included");
+    assert.deepEqual(await d07Files(first), []);
+    await ui.action("confirm-site-design-v1").click();
     await expect(ui.status).toContainText("Exported the applied theme");
     await expect(ui.status).toContainText("Unsaved edits are not included");
     const copied = JSON.parse((await d07Files(first))[0].bytes);
@@ -18313,6 +18325,7 @@ test("K03 closeout: Export v1 copy names the applied theme and checks the logo",
     await d07CaptureFiles(first);
     await ui.action("export-site-design-v1").click();
     await expect(ui.status).toContainText("not exported");
+    assert.equal(await ui.design.locator("[data-site-design-v1-review]").isVisible(), false);
     assert.deepEqual(await d07Files(first), []);
   }, { theme: theme.replace(logo, bad) });
 });
@@ -18339,4 +18352,94 @@ test("K03 closeout: first creation explains how to return to no theme.json", asy
     await expect(ui.status).toContainText("does not delete the current file");
     assert.equal(JSON.parse(await d06Theme(first)).version, 2);
   });
+});
+
+test("K03 exports: a private draft ZIP is not an installation archive", async (t) => {
+  for (const engineName of ["chromium", "firefox", "webkit"]) {
+    await withD06Engine(t, engineName, async ({ first, open }) => {
+      const ui = await open(first);
+      const hash = await d07Pick(ui, await d07Png(16, 8));
+      await ui.design.locator("[data-site-design-show-name]").uncheck();
+      await ui.save();
+      await d07CaptureFiles(first);
+      await ui.action("download-site-design").click();
+      await expect(ui.status).toContainText("Nothing was downloaded");
+      assert.deepEqual(await d07Files(first), []);
+      const archive = await d07Archive(first, () => ui.design.locator("[data-site-design-export]").click());
+      assert.equal(archive.filename, "folio-design-draft.zip");
+      assert.deepEqual(Object.keys(archive), [`draft/logo-${hash}.png`, "draft/theme-draft.json", "SHA256SUMS", "RECOVERY.txt"]);
+      assert.equal(JSON.parse(archive["draft/theme-draft.json"]).brand.showName, false);
+      assert.equal(d07Hash(archive[`draft/logo-${hash}.png`]), hash);
+      assert.match(archive["RECOVERY.txt"].toString(), /not an installation archive/);
+      assert.doesNotMatch(archive["RECOVERY.txt"].toString(), /Copy images|replacing the old theme\.json|Publish the help center/);
+      await expect(ui.status).toContainText("not an installation archive");
+      assert.equal(JSON.parse(await d06Theme(first)).version, 1);
+      assert.deepEqual(await d07Images(first), [DESIGN_SAMPLE_HASH]);
+    });
+  }
+});
+
+test("K03 exports: Export v1 copy checks the folder logo and waits for a decision", async (t) => {
+  const logoBytes = await d07Png(18, 10);
+  const logo = d07Hash(logoBytes);
+  const theme = `${JSON.stringify({
+    version: 2, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo,
+    brand: { showName: false },
+  }, null, 2)}\n`;
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    const selected = await d07Pick(ui, logoBytes);
+    await d07CaptureFiles(first);
+    await ui.action("export-site-design-v1").click();
+    await expect(ui.status).toContainText("not exported");
+    assert.equal(await ui.design.locator("[data-site-design-v1-review]").isVisible(), false);
+    assert.deepEqual(await d07Files(first), []);
+    assert.equal(await d07Selected(ui), selected);
+  }, { theme });
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${logo}`, logoBytes);
+    const ui = await open(first);
+    await ui.background.fill("#123456");
+    await d07CaptureFiles(first);
+    await ui.action("export-site-design-v1").click();
+    await expect(ui.design.locator("[data-site-design-v1-review]")).toBeVisible();
+    await expect(ui.design.locator("[data-site-design-v1-review]")).toContainText("Unsaved edits are not included");
+    assert.deepEqual(await d07Files(first), []);
+    await ui.action("cancel-site-design-v1").click();
+    await expect(ui.status).toContainText("not exported");
+    assert.deepEqual(await d07Files(first), []);
+    await ui.action("export-site-design-v1").click();
+    await ui.action("confirm-site-design-v1").click();
+    await expect(ui.status).toContainText("Exported the applied theme");
+    const copied = JSON.parse((await d07Files(first))[0].bytes);
+    assert.equal(copied.background, "#f2ead3");
+    assert.equal(copied.logo, logo);
+    assert.equal(await ui.background.inputValue(), "#123456");
+  }, { theme });
+});
+
+test("K03 preview: a hidden site name matches the live frame after the logo decodes", async (t) => {
+  const logoBytes = await d07Png(93, 30);
+  const logo = d07Hash(logoBytes);
+  const theme = `${JSON.stringify({
+    version: 2, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo,
+    brand: { showName: false },
+  }, null, 2)}\n`;
+  for (const engineName of ["chromium", "firefox", "webkit"]) {
+    await withD06Engine(t, engineName, async ({ first, open }) => {
+      await d07Write(first, `images/${logo}`, logoBytes);
+      const ui = await open(first);
+      const frame = first.frameLocator("iframe[data-site-design-frame]");
+      const name = frame.locator("header a.site-name span");
+      await expect(name).toHaveClass(/site-name-text/);
+      await expect.poll(async () => name.evaluate((node) => node.getBoundingClientRect().width)).toBeLessThan(2);
+      await expect.poll(async () => frame.locator("header img.site-logo").evaluate((img) => img.decode().then(() => img.naturalWidth))).toBe(93);
+      await ui.design.locator("[data-site-design-view='article']").click();
+      await expect(name).toHaveClass(/site-name-text/);
+      await expect.poll(async () => name.evaluate((node) => node.getBoundingClientRect().width)).toBeLessThan(2);
+      await ui.design.locator("[data-site-design-show-name]").check();
+      await expect(name).not.toHaveClass(/site-name-text/);
+      await expect.poll(async () => name.evaluate((node) => node.getBoundingClientRect().width)).toBeGreaterThan(20);
+    }, { theme });
+  }
 });

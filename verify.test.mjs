@@ -18083,10 +18083,11 @@ test("K03 B3: the name control stays reachable on small screens", async (t) => {
   });
 });
 
-test("K03 corrections: hiding the site name alone writes format 2", async (t) => {
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+test(`K03 corrections: hiding the site name alone writes format 2 in ${engineName}`, async (t) => {
   const logoBytes = await d07Png(16, 8);
   const logo = d07Hash(logoBytes);
-  await withD06Browser(t, chromium, async ({ first, open }) => {
+  await withD06Engine(t, engineName, async ({ first, open }) => {
     await d07Write(first, `images/${logo}`, logoBytes);
     await d06Theme(first, d06Json({ logo }));
     const ui = await open(first);
@@ -18102,11 +18103,13 @@ test("K03 corrections: hiding the site name alone writes format 2", async (t) =>
     assert.equal(written.logo, logo);
   });
 });
+}
 
-test("K03 corrections: a center without theme.json can complete the first upgrade", async (t) => {
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+test(`K03 corrections: a center without theme.json can complete the first upgrade in ${engineName}`, async (t) => {
   const logoBytes = await d07Png(16, 8);
   const logo = d07Hash(logoBytes);
-  await withD06Browser(t, chromium, async ({ first, open }) => {
+  await withD06Engine(t, engineName, async ({ first, open }) => {
     await d07Write(first, `images/${logo}`, logoBytes);
     await first.evaluate(async () => {
       const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
@@ -18124,15 +18127,17 @@ test("K03 corrections: a center without theme.json can complete the first upgrad
     assert.equal(written.brand.showName, false);
   });
 });
+}
 
-test("K03 corrections: a Published page color edit keeps a hidden site name", async (t) => {
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+test(`K03 corrections: a Published page color edit keeps a hidden site name in ${engineName}`, async (t) => {
   const logoBytes = await d07Png(16, 8);
   const logo = d07Hash(logoBytes);
   const theme = `${JSON.stringify({
     version: 2, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo,
     brand: { showName: false },
   }, null, 2)}\n`;
-  await withD06Browser(t, chromium, async ({ first }) => {
+  await withD06Engine(t, engineName, async ({ first }) => {
     await d07Write(first, `images/${logo}`, logoBytes);
     await d06Theme(first, theme);
     await first.locator('[data-action="articles"]:visible').click();
@@ -18158,6 +18163,7 @@ test("K03 corrections: a Published page color edit keeps a hidden site name", as
     assert.equal(written.brand.showName, false);
   }, { theme });
 });
+}
 
 test("K03 corrections: an incomplete JPEG logo leaves the site name visible", async () => {
   const { inspectLogoImage } = await import("./scripts/logo-image.js");
@@ -18183,7 +18189,8 @@ test("K03 corrections: an incomplete JPEG logo leaves the site name visible", as
   }
 });
 
-test("K03 corrections: a v2 download keeps the hidden name and refuses the incomplete logo", async (t) => {
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+test(`K03 corrections: a v2 download keeps the hidden name and refuses the incomplete logo in ${engineName}`, async (t) => {
   const logoBytes = await d07Png(16, 8);
   const logo = d07Hash(logoBytes);
   const bad = d07Hash(D07_BAD_JPEG);
@@ -18191,7 +18198,7 @@ test("K03 corrections: a v2 download keeps the hidden name and refuses the incom
     version: 2, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo,
     brand: { showName: false },
   }, null, 2)}\n`;
-  await withD06Browser(t, chromium, async ({ first, open }) => {
+  await withD06Engine(t, engineName, async ({ first, open }) => {
     await d07Write(first, `images/${logo}`, logoBytes);
     await d07Write(first, `images/${bad}`, D07_BAD_JPEG);
     const ui = await open(first);
@@ -18202,7 +18209,7 @@ test("K03 corrections: a v2 download keeps the hidden name and refuses the incom
     assert.equal(downloaded.version, 2);
     assert.equal(downloaded.brand.showName, false);
   }, { theme });
-  await withD06Browser(t, chromium, async ({ first, open }) => {
+  await withD06Engine(t, engineName, async ({ first, open }) => {
     await d07Write(first, `images/${bad}`, D07_BAD_JPEG);
     const ui = await open(first);
     await d07CaptureFiles(first);
@@ -18211,3 +18218,4 @@ test("K03 corrections: a v2 download keeps the hidden name and refuses the incom
     assert.deepEqual(await d07Files(first), []);
   }, { theme: theme.replace(logo, bad) });
 });
+}

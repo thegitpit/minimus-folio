@@ -123,6 +123,10 @@ const readJpeg = (b, strict) => {
     if (length < 2 || at + length > b.length) break;
     if (JPEG_FRAMES.has(marker)) {
       if (length < 8) break;
+      const components = b[at + 7];
+      if (components < 1 || components > 4 || length !== 8 + (3 * components)) {
+        return fail("The JPEG file is damaged or incomplete.");
+      }
       height = u16be(b, at + 3);
       width = u16be(b, at + 5);
     }

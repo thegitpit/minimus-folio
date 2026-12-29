@@ -478,10 +478,29 @@ const verifyLogoBytes = async (filesystem, logo, { keep = false, icon = false, l
   if (await sha256(asBytes(bytes)) !== hash) {
     return { ok: false, error: `The selected ${label} does not match its image bytes.` };
   }
-  const inspect = icon ? inspectIconImage(asBytes(bytes), { strict: !keep }) : inspectLogoImage(asBytes(bytes), { strict: !keep });
+  const inspect = icon || label === "dark logo"
+    ? (icon ? inspectIconImage(asBytes(bytes), { strict: true }) : inspectLogoImage(asBytes(bytes), { strict: true }))
+    : inspectLogoImage(asBytes(bytes), { strict: !keep });
   const info = await checkLogoPixels(asBytes(bytes), inspect);
   if (!info.ok) return { ok: false, error: `This image cannot be used as a ${label}. ${info.reason}` };
   return { ok: true };
+};
+
+const assignedRoleChecks = (theme = {}) => [
+  [theme.logo, false, "logo"],
+  [theme.darkLogo, false, "dark logo"],
+  [theme.icon, true, "icon"],
+];
+
+const verifyAssignedFiles = async (filesystem, theme, { kept } = {}) => {
+  for (const [hash, icon, label] of assignedRoleChecks(theme)) {
+    const key = String(hash || "").trim().toLowerCase();
+    if (!key) continue;
+    const keep = label === "logo" && Boolean(kept?.logo) && kept.logo === key;
+    const check = await verifyLogoBytes(filesystem, key, { keep, icon, label });
+    if (!check.ok) return check.error;
+  }
+  return "";
 };
 
 const refuseThemeWrite = (compiled, error, extra = {}) => ({
@@ -593,10 +612,27 @@ const repairLogoUnderLock = async ({ input, compiled, current, assets, recheck, 
     sessionError = "This design session could not be verified. The center was left unchanged.";
   }
   if (sessionError) return refuseThemeWrite(compiled, sessionError);
-  const { written, problem } = await writeMissingAssets(filesystem, missing);
+  const written = [];
+  for (const asset of missing) {
+    const target = await logoTarget(filesystem, asset);
+    if (target.error) return refuseThemeWrite(compiled, target.error, written.length ? { assetWritten: written[0], assetsWritten: written, wrote: true } : {});
+    if (target.present) continue;
+    const result = await writeLogoAsset(filesystem, asset);
+    if (result.written) written.push(asset.hash);
+    const left = written.length ? { assetWritten: written[0], assetsWritten: written, wrote: true } : {};
+    const note = leftoverNote(written);
+    if (result.problem) return refuseThemeWrite(compiled, `${result.problem} theme.json was not changed.${note}`, left);
+    const during = await themeBytesState(filesystem);
+    if (!baselineMatches({ state: current.state, bytes: current.bytes }, during)) {
+      return refuseThemeWrite(compiled, `theme.json changed while an image file was being added. Folio did not change theme.json.${note}`, {
+        stale: true, currentBytes: during.bytes, ...left,
+      });
+    }
+  }
   const left = written.length ? { assetWritten: written[0], assetsWritten: written, wrote: true } : {};
   const note = leftoverNote(written);
-  if (problem) return refuseThemeWrite(compiled, `${problem} theme.json was not changed.${note}`, left);
+  const fileError = await verifyAssignedFiles(filesystem, compiled.theme, { kept: resolveTheme(decodeTheme(current.bytes)).effective });
+  if (fileError) return refuseThemeWrite(compiled, `${fileError} theme.json was not changed.${note}`, left);
   const after = await themeBytesState(filesystem);
   if (!baselineMatches({ state: current.state, bytes: current.bytes }, after)) {
     return refuseThemeWrite(compiled, `theme.json changed while an image file was being added. Folio did not change theme.json.${note}`, {
@@ -715,6 +751,24 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
         }
       }
     }
+  }
+  if (kind !== "recover") {
+    const assigned = compiled.theme || resolveTheme(decodeTheme(proposed)).effective;
+    const fileError = await verifyAssignedFiles(filesystem, assigned, { kept: current.bytes ? resolveTheme(decodeTheme(current.bytes)).effective : null });
+    if (fileError) {
+      await abandon();
+      return refuseThemeWrite(compiled, `${fileError} theme.json was not changed.${assetNote()}`, leftAsset());
+    }
+  }
+  const liveTheme = await themeBytesState(filesystem);
+  if (!baselineMatches({ state: current.state, bytes: current.bytes }, liveTheme)) {
+    await abandon();
+    return refuseThemeWrite(compiled, `${staleError}${assetNote()}`, { stale: true, currentBytes: liveTheme.bytes, ...leftAsset() });
+  }
+  const lastGuard = await themeWriteGuard(input);
+  if (lastGuard) {
+    await abandon();
+    return refuseThemeWrite(compiled, `${lastGuard}${assetNote()}`, leftAsset());
   }
   let failed = false;
   let refused = null;

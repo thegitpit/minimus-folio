@@ -329,6 +329,14 @@ export const checkLogoPixels = async (bytes, info = inspectLogoImage(bytes)) => 
   return pngScanlinesValid(pixels, info) ? info : fail("The PNG file is damaged or incomplete.");
 };
 
+export const inspectIconImage = (bytes, options = {}) => {
+  const info = inspectLogoImage(bytes, options);
+  if (!info.ok) return info;
+  if (info.format !== "png") return fail("The favicon must be a square PNG image.");
+  if (info.width !== info.height) return fail("The favicon must be square. Choose a PNG with the same width and height.");
+  return info;
+};
+
 export const describeLogo = ({ format, width, height, size }) => {
   const name = { png: "PNG", jpeg: "JPEG", webp: "WebP", gif: "GIF" }[format] || "Image";
   const amount = size < 1024 ? `${size} bytes` : `${(size / 1024).toFixed(size < 10240 ? 1 : 0)} KiB`;

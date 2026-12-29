@@ -71,7 +71,13 @@ export const effectiveDesignTheme = (fields = {}, imageHashes = []) => {
     font: fields.font,
     layout: fields.layout,
     logo: fields.logo,
-    ...(fields.version === 2 ? { brand: { showName: fields.showName !== false } } : {}),
+    ...(fields.version === 2 ? {
+      brand: {
+        showName: fields.showName !== false,
+        ...(fields.darkLogo ? { darkLogo: fields.darkLogo } : {}),
+        ...(fields.icon ? { icon: fields.icon } : {}),
+      },
+    } : {}),
   }));
   return resolveTheme(decoded, { imageHashes }).effective;
 };
@@ -85,6 +91,9 @@ export const buildDesignPreviewPage = ({
   imageHashes = [],
   imageSrc = () => "",
   logoSrc = "",
+  darkLogoSrc = "",
+  iconHref = "",
+  surface = "light",
   base = "/",
   categoryName = "",
   articleId = "",
@@ -129,8 +138,10 @@ export const buildDesignPreviewPage = ({
     categoryLinks,
     helpHref,
     siteLinks: headerLinks,
-    theme: { ...resolved, logoConfirmed: theme.logoConfirmed === true },
+    theme: { ...resolved, logoConfirmed: theme.logoConfirmed === true, surface: surface === "dark" ? "dark" : "light" },
     logoSrc: resolved.logo ? logoSrc : "",
+    darkLogoSrc: resolved.darkLogo ? darkLogoSrc : "",
+    iconHref: resolved.icon ? iconHref : "",
     lang,
     preview: true,
     ...input,
@@ -230,6 +241,7 @@ export const designPreviewSummary = ({ view, theme, logoLabel, width }) => {
     `Background ${resolved.background}, text ${resolved.text}, links ${resolved.link}.`,
     `${resolved.font === "sans" ? "Sans" : "Serif"} type, ${resolved.layout} layout.`,
     logoLabel ? `Logo ${logoLabel}.` : "No logo.",
+    theme?.surface === "dark" ? "Dark sample." : "Light page.",
     "This preview does not change the center folder.",
   ].join(" ");
 };

@@ -24,16 +24,26 @@ export const renderBreadcrumbs = (crumbs) => crumbs.length
     : `<li aria-current="page">${escapeHTML(title)}</li>`).join("")}</ol></nav>`
   : "";
 
+export const readerLogoSrc = ({ logoSrc = "", darkLogoSrc = "", surface = "light" } = {}) => (
+  surface === "dark" ? (darkLogoSrc || logoSrc) : logoSrc
+);
+
 export const renderReaderFrame = ({
   title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, siteLinks = [], crumbs = [],
   theme = { background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack" },
-  logoSrc = "", lang = "en", description = "", canonical = "", listed = true, preview = false,
+  logoSrc = "", darkLogoSrc = "", iconHref = "", lang = "en", description = "", canonical = "", listed = true, preview = false,
 }) => {
-  const logo = logoSrc
-    ? `<img class="site-logo" src="${escapeHTML(logoSrc)}" alt="">`
+  const surface = theme.surface === "dark" ? "dark" : "light";
+  const chosenLogo = readerLogoSrc({ logoSrc, darkLogoSrc, surface });
+  const logo = chosenLogo
+    ? `<img class="site-logo" src="${escapeHTML(chosenLogo)}" alt="">`
     : "";
-  const optionalName = theme.showName === false && Boolean(logoSrc);
+  const optionalName = theme.showName === false && Boolean(chosenLogo);
   const hideName = optionalName && theme.logoConfirmed === true;
+  const iconTag = iconHref ? `<link rel="icon" href="${escapeHTML(iconHref)}" type="image/png">\n` : "";
+  const pageBackground = surface === "dark" ? "#10152e" : theme.background;
+  const pageText = surface === "dark" ? "#e9decc" : theme.text;
+  const pageLink = surface === "dark" ? "#91c0bc" : theme.link;
   const helpLink = helpHref ? `<a href="${escapeHTML(helpHref)}">Get help</a>` : "";
   // A center without siteLinks keeps the header it already publishes.
   const headerLinks = siteLinks.length
@@ -58,9 +68,9 @@ export const renderReaderFrame = ({
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
 <title>${escapeHTML(title)}</title>
-${descriptionTag}${canonicalTag}${robots}${openGraph}
+${iconTag}${descriptionTag}${canonicalTag}${robots}${openGraph}
 <style>
-  :root { --folio-background: ${theme.background}; --folio-text: ${theme.text}; --folio-link: ${theme.link}; --folio-font: ${themeFont(theme.font)}; }
+  :root { --folio-background: ${pageBackground}; --folio-text: ${pageText}; --folio-link: ${pageLink}; --folio-font: ${themeFont(theme.font)}; }
   body { margin: 0; background: var(--folio-background); color: var(--folio-text); font: 1.05rem/1.5 var(--folio-font); }
   header, .site-columns { max-width: 40rem; margin: 0 auto; padding: 0 1.5rem; }
   header { padding-top: 1.25rem; }
@@ -76,7 +86,7 @@ ${descriptionTag}${canonicalTag}${robots}${openGraph}
   .site-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .5rem 1rem; }
   .site-name { font-weight: bold; display: inline-flex; align-items: center; gap: .5rem; }
   .site-logo { height: 1.5rem; width: auto; }
-${logoSrc ? "  .site-name { max-width: 100%; min-width: 0; }\n  .site-name span { min-width: 0; overflow-wrap: anywhere; }\n  .site-logo { flex: 0 1 auto; min-width: 0; max-width: min(12rem, 40vw); object-fit: contain; object-position: left center; }\n" : ""}${optionalName ? "  .site-name-text { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }\n" : ""}  .breadcrumbs { font-size: .9rem; }
+${chosenLogo ? "  .site-name { max-width: 100%; min-width: 0; }\n  .site-name span { min-width: 0; overflow-wrap: anywhere; }\n  .site-logo { flex: 0 1 auto; min-width: 0; max-width: min(12rem, 40vw); object-fit: contain; object-position: left center; }\n" : ""}${optionalName ? "  .site-name-text { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }\n" : ""}  .breadcrumbs { font-size: .9rem; }
   .breadcrumbs ol { display: flex; flex-wrap: wrap; gap: .25rem .75rem; list-style: none; margin: 0; padding: 0; }
   .breadcrumbs li + li { border-inline-start: 1px solid #867f70; padding-inline-start: .75rem; }
   [data-center-search-results] { list-style: none; padding: 0; margin: .75rem 0 0; }

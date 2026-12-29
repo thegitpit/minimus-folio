@@ -8,7 +8,7 @@ import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { canonicalJSONString, contentFingerprint } from "./canonical-json.js";
 import { THEME_DEFAULTS, decodeTheme, resolveTheme } from "./site-theme.js";
-import { inspectLogoImage, PNG_DECODE_LIMIT, pngData, pngDecodedLength, pngScanlinesValid } from "./logo-image.js";
+import { inspectIconImage, inspectLogoImage, PNG_DECODE_LIMIT, pngData, pngDecodedLength, pngScanlinesValid } from "./logo-image.js";
 import {
   NO_MATCH_MESSAGE,
   PAGE_CSP,
@@ -384,6 +384,13 @@ const logoProblem = (bytes) => {
   return "";
 };
 
+const iconProblem = (bytes) => {
+  const problem = logoProblem(bytes);
+  if (problem) return problem;
+  const info = inspectIconImage(bytes);
+  return info.ok ? "" : info.reason;
+};
+
 const copyImages = async (centerRoot, accepted) => {
   const files = new Map();
   const omittedImages = [];
@@ -600,14 +607,14 @@ const renderPage = (input) => renderReaderFrame({ theme: DEFAULT_THEME, ...input
 const MOVED_SCRIPT = `const link = document.querySelector("link[rel=canonical]");
 if (link && location.hash) location.replace(link.href + location.hash);
 `;
-const renderMoved = ({ title, siteTitle, href, scriptSrc, lang }) => `<!doctype html>
+const renderMoved = ({ title, siteTitle, href, scriptSrc, lang, iconHref = "" }) => `<!doctype html>
 <html lang="${escapeHTML(lang)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
 <title>${escapeHTML(title)} · ${escapeHTML(siteTitle)}</title>
-<link rel="canonical" href="${escapeHTML(href)}">
+${iconHref ? `<link rel="icon" href="${escapeHTML(iconHref)}" type="image/png">\n` : ""}<link rel="canonical" href="${escapeHTML(href)}">
 <meta name="robots" content="noindex">
 <script src="${escapeHTML(scriptSrc)}"></script>
 <meta http-equiv="refresh" content="0; url=${escapeHTML(href)}">
@@ -1126,7 +1133,7 @@ const UNPUBLISHED_RELATED_REASONS = new Set(["not publishable", "support confide
 
 const renderPublicSite = ({
   published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, siteLinks = [], locale = "",
-  description = "", theme = DEFAULT_THEME, logoFile = "", addressable = [], moved = [], unpublished = new Set(),
+  description = "", theme = DEFAULT_THEME, logoFile = "", darkLogoFile = "", iconFile = "", addressable = [], moved = [], unpublished = new Set(),
 }) => {
   const files = new Map();
   const articleReferences = [];
@@ -1144,6 +1151,8 @@ const renderPublicSite = ({
   const homeCrumb = { title: "Home", href: homeHref };
   const searchSrc = siteFileHref(base, "search-index.js");
   const logoSrc = logoFile ? siteFileHref(base, logoFile) : "";
+  const darkLogoSrc = darkLogoFile ? siteFileHref(base, darkLogoFile) : "";
+  const iconHref = iconFile ? siteFileHref(base, iconFile) : "";
   for (const article of published) {
     const images = [];
     const context = {
@@ -1188,6 +1197,8 @@ const renderPublicSite = ({
         { title: article.title }],
       theme,
       logoSrc,
+      darkLogoSrc,
+      iconHref,
       lang,
       description: articleLead(article.document),
       canonical: article.href,
@@ -1211,6 +1222,8 @@ const renderPublicSite = ({
       crumbs: [homeCrumb, { title: name }],
       theme,
       logoSrc,
+      darkLogoSrc,
+      iconHref,
       lang,
       description: clipDescription(categoryDescriptions.get(name) || ""),
       canonical: categoryHref(base, slug),
@@ -1236,6 +1249,8 @@ const renderPublicSite = ({
     siteLinks,
     theme,
     logoSrc,
+    darkLogoSrc,
+    iconHref,
     lang,
     description,
     canonical: homeHref,
@@ -1251,12 +1266,14 @@ const renderPublicSite = ({
     siteLinks,
     theme,
     logoSrc,
+    darkLogoSrc,
+    iconHref,
     lang,
     listed: false,
   }));
   if (moved.length) add("moved.js", MOVED_SCRIPT);
   for (const { file, to, title } of moved) {
-    add(file, renderMoved({ title, siteTitle, href: to, scriptSrc: siteFileHref(base, "moved.js"), lang }));
+    add(file, renderMoved({ title, siteTitle, href: to, scriptSrc: siteFileHref(base, "moved.js"), lang, iconHref }));
   }
   add("search-index.js", renderSearchScript(published));
   // lastmod is the published article stamp. Home and category rows use the latest stamp of the articles they list.
@@ -1439,6 +1456,8 @@ export const publishCenter = async ({
         font: theme.font,
         layout: themeLayout(theme.layout),
         logo: false,
+        darkLogo: false,
+        icon: false,
         blocked: theme.blocked,
       },
       changes: { files: { added: [], removed: [], changed: [] }, articles: { added: [], removed: [], changed: [] } },
@@ -1503,14 +1522,39 @@ export const publishCenter = async ({
     const { files: imageFiles, omittedImages } = await copyImages(centerRoot, published);
     let logoFile = "";
     let logoWarning = "";
+    let darkLogoFile = "";
+    let darkLogoWarning = "";
+    let iconFile = "";
+    let iconWarning = "";
+    const takeBrandImage = async (hash, check) => {
+      const image = imageFiles.get(hash) || await loadImageFile(centerRoot, hash);
+      const problem = !image || image.error ? (image?.error || "missing sidecar") : check(image.bytes);
+      if (problem) return { problem };
+      imageFiles.set(hash, image);
+      return { file: image.file };
+    };
     if (theme.logo) {
-      const logo = imageFiles.get(theme.logo) || await loadImageFile(centerRoot, theme.logo);
-      const problem = !logo || logo.error ? (logo?.error || "missing sidecar") : logoProblem(logo.bytes);
-      if (problem) {
-        logoWarning = `The logo was left out and the site name is shown alone: ${problem.replace(/\.+$/u, "")}.`;
+      const logo = await takeBrandImage(theme.logo, logoProblem);
+      if (logo.problem) {
+        logoWarning = `The logo was left out and the site name is shown alone: ${logo.problem.replace(/\.+$/u, "")}.`;
       } else {
-        imageFiles.set(theme.logo, logo);
         logoFile = logo.file;
+      }
+    }
+    if (theme.darkLogo) {
+      const dark = await takeBrandImage(theme.darkLogo, logoProblem);
+      if (dark.problem) {
+        darkLogoWarning = `The dark logo was left out: ${dark.problem.replace(/\.+$/u, "")}.`;
+      } else {
+        darkLogoFile = dark.file;
+      }
+    }
+    if (theme.icon) {
+      const icon = await takeBrandImage(theme.icon, iconProblem);
+      if (icon.problem) {
+        iconWarning = `The icon was left out: ${icon.problem.replace(/\.+$/u, "")}.`;
+      } else {
+        iconFile = icon.file;
       }
     }
     const moved = findMoved({ published, slugFor, addresses: live.addresses, base: normalizedBase });
@@ -1531,6 +1575,8 @@ export const publishCenter = async ({
       description,
       theme,
       logoFile,
+      darkLogoFile,
+      iconFile,
       unpublished,
       // A related link names the page readers can open, so a held article keeps its public title and address. The
       // pages come last, because an article whose review file is damaged is not addressable by its catalog row.
@@ -1540,7 +1586,7 @@ export const publishCenter = async ({
       ...checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped: [...skipped, ...leftOut], moved }),
       ...articleReferences.flatMap((item) => item.unresolvedRelated),
     ];
-    return { collisions, slugFor, published, imageFiles, omittedImages, logoFile, logoWarning, files, articleReferences, linkWarnings, moved };
+    return { collisions, slugFor, published, imageFiles, omittedImages, logoFile, logoWarning, darkLogoFile, darkLogoWarning, iconFile, iconWarning, files, articleReferences, linkWarnings, moved };
   };
   let site = await compose();
   // A changed article with a broken link or picture goes back to the page readers have. Each article is tried once.
@@ -1563,7 +1609,7 @@ export const publishCenter = async ({
     if (!changed) break;
     site = await compose();
   }
-  const { collisions, slugFor, published, imageFiles, omittedImages, logoFile, logoWarning, files, articleReferences, linkWarnings, moved } = site;
+  const { collisions, slugFor, published, imageFiles, omittedImages, logoFile, logoWarning, darkLogoFile, darkLogoWarning, iconFile, iconWarning, files, articleReferences, linkWarnings, moved } = site;
   blockers.unshift(...collisions);
   if (blockOnWarnings && (omittedImages.length || linkWarnings.length)) {
     blockers.push({ reason: "publish policy blocks link or image warnings" });
@@ -1598,7 +1644,11 @@ export const publishCenter = async ({
       font: theme.font,
       layout: themeLayout(theme.layout),
       logo: Boolean(logoFile),
+      darkLogo: Boolean(darkLogoFile),
+      icon: Boolean(iconFile),
       ...(logoWarning ? { logoWarning } : {}),
+      ...(darkLogoWarning ? { darkLogoWarning } : {}),
+      ...(iconWarning ? { iconWarning } : {}),
       ...(theme.ignored ? { ignored: theme.ignored } : {}),
     },
     changes,
@@ -1643,7 +1693,12 @@ export const publishCenter = async ({
           base: normalizedBase,
           files: [...files.keys()],
           pages,
-          header: { siteTitle, home: normalizedBase, logo: logoFile ? siteFileHref(normalizedBase, logoFile) : "" },
+          header: {
+            siteTitle,
+            home: normalizedBase,
+            logo: logoFile ? siteFileHref(normalizedBase, logoFile) : "",
+            icon: iconFile ? siteFileHref(normalizedBase, iconFile) : "",
+          },
           moved: moved.map(({ href, to, title }) => ({ from: href, to, title })),
           searchArticle: published[0] && { title: published[0].title, href: published[0].href },
         });

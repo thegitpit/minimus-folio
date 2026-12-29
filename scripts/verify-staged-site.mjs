@@ -131,11 +131,14 @@ export const verifyStagedSite = async ({ directory, base, files, pages, moved = 
                 decoded = false;
               }
             }
+            const icon = document.querySelector("link[rel='icon']");
             return {
               href: link?.getAttribute("href") ?? null,
               name: link?.textContent.trim() ?? "",
               logo: logo ? { source: logo.getAttribute("src"), alt: logo.getAttribute("alt"), decoded } : null,
               extra: document.querySelectorAll("img.site-logo").length,
+              icon: icon ? { href: icon.getAttribute("href"), type: icon.getAttribute("type") } : null,
+              icons: document.querySelectorAll("link[rel='icon']").length,
             };
           });
           if (shown.href !== header.home) fail("header", activePath, `The site name links to ${shown.href}, not ${header.home}.`);
@@ -150,6 +153,39 @@ export const verifyStagedSite = async ({ directory, base, files, pages, moved = 
             else report.logos = (report.logos || 0) + 1;
           } else if (shown.extra) {
             fail("logo", activePath, "The header shows a logo that was not expected.");
+          }
+          if (header.icon) {
+            if (shown.icon?.href !== header.icon || shown.icons !== 1) fail("icon", activePath, `Expected the icon ${header.icon}.`);
+            else if (shown.icon.type !== "image/png") fail("icon", activePath, "The icon link is not a PNG.");
+            else {
+              const iconUrl = new URL(header.icon, origin + expected.href).href;
+              const iconResponse = await page.request.get(iconUrl);
+              if (!iconResponse.ok()) fail("icon", activePath, `The icon ${header.icon} did not load.`);
+              else {
+                const bytes = Buffer.from(await iconResponse.body());
+                const png = bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+                const width = png ? bytes.readUInt32BE(16) : 0;
+                const height = png ? bytes.readUInt32BE(20) : 0;
+                if (!png) fail("icon", activePath, `The icon ${header.icon} is not a PNG.`);
+                else if (!width || width !== height) fail("icon", activePath, `The icon ${header.icon} is not square.`);
+                else {
+                  const decoded = await page.evaluate(async (source) => {
+                    const image = new Image();
+                    image.src = source;
+                    try {
+                      await image.decode();
+                      return { width: image.naturalWidth, height: image.naturalHeight };
+                    } catch {
+                      return { width: 0, height: 0 };
+                    }
+                  }, iconUrl);
+                  if (decoded.width !== width || decoded.height !== height) fail("icon", activePath, `The icon ${header.icon} did not decode.`);
+                  else report.icons = (report.icons || 0) + 1;
+                }
+              }
+            }
+          } else if (shown.icons) {
+            fail("icon", activePath, "The page shows an icon that was not expected.");
           }
         }
       } catch (error) {

@@ -10,6 +10,8 @@ export const THEME_DEFAULTS = Object.freeze({
   layout: "stack",
   logo: "",
   showName: true,
+  darkLogo: "",
+  icon: "",
 });
 
 export const THEME_KEYS = Object.freeze(["version", "background", "text", "link", "font", "layout", "logo"]);
@@ -18,6 +20,7 @@ export const THEME_MAX_DEPTH = 8;
 
 const THEME_KEY_SET = new Set(THEME_KEYS);
 const THEME_V2_KEYS = new Set([...THEME_KEYS, "brand"]);
+const THEME_V2_BRAND_KEYS = new Set(["showName", "darkLogo", "icon"]);
 const THEME_LAYOUTS = new Set(["stack", "sidebar", "preview"]);
 const THEME_COLOR = /^#[0-9A-Fa-f]{6}$/u;
 const THEME_IMAGE_HASH = /^[a-f0-9]{64}$/u;
@@ -155,9 +158,16 @@ const v2Problem = (raw) => {
   if (raw.brand !== undefined) {
     if (!raw.brand || typeof raw.brand !== "object" || Array.isArray(raw.brand)) return "brand must be an object.";
     for (const key of Object.keys(raw.brand)) {
-      if (key !== "showName") return `theme.json contains an unsupported setting: brand.${key}.`;
+      if (!THEME_V2_BRAND_KEYS.has(key)) return `theme.json contains an unsupported setting: brand.${key}.`;
     }
     if (raw.brand.showName !== undefined && typeof raw.brand.showName !== "boolean") return "brand.showName must be true or false.";
+    for (const [key, label] of [["darkLogo", "The dark logo"], ["icon", "The icon"]]) {
+      const value = raw.brand[key];
+      if (value === undefined || value === "") continue;
+      if (typeof value !== "string" || (value.trim() !== "" && !THEME_IMAGE_HASH.test(value.trim()))) {
+        return `${label} must be empty or an image hash.`;
+      }
+    }
   }
   return "";
 };
@@ -271,10 +281,20 @@ const effectiveLogo = (value) => {
   return trimmed === "" || THEME_IMAGE_HASH.test(trimmed) ? trimmed : "";
 };
 
+const brandHash = (decoded, key) => (
+  decoded?.status === "v2" ? effectiveLogo(decoded?.object?.brand?.[key]) : ""
+);
+
+const dropMissingHash = (hash, imageHashes) => (
+  hash && Array.isArray(imageHashes) && !imageHashes.includes(hash) ? "" : hash
+);
+
 export const resolveTheme = (decoded, { imageHashes } = {}) => {
   const issues = [...(decoded?.issues || [])];
   const object = decoded?.object;
   const showName = decoded?.status === "v2" ? object?.brand?.showName !== false : true;
+  const darkLogo = brandHash(decoded, "darkLogo");
+  const icon = brandHash(decoded, "icon");
   const raw = {
     background: typeof object?.background === "string" ? object.background.trim() : THEME_DEFAULTS.background,
     text: typeof object?.text === "string" ? object.text.trim() : THEME_DEFAULTS.text,
@@ -283,6 +303,8 @@ export const resolveTheme = (decoded, { imageHashes } = {}) => {
     layout: themeLayout(object?.layout),
     logo: typeof object?.logo === "string" ? object.logo.trim() : "",
     showName,
+    darkLogo,
+    icon,
     version: decoded?.status === "v2" ? 2 : 1,
   };
   if (object) {
@@ -300,11 +322,13 @@ export const resolveTheme = (decoded, { imageHashes } = {}) => {
     layout: themeLayout(object?.layout),
     logo: effectiveLogo(object?.logo),
     showName,
+    darkLogo,
+    icon,
     version: decoded?.status === "v2" ? 2 : 1,
   };
-  if (effective.logo && Array.isArray(imageHashes) && !imageHashes.includes(effective.logo)) {
-    effective.logo = "";
-  }
+  effective.logo = dropMissingHash(effective.logo, imageHashes);
+  effective.darkLogo = dropMissingHash(effective.darkLogo, imageHashes);
+  effective.icon = dropMissingHash(effective.icon, imageHashes);
   const blocked = new Set(["empty", "malformed", "invalid", "unreadable", "oversized", "future", "unsupported-version", "unsupported-nested", "unsupported-v2"]);
   const status = decoded?.status || "absent";
   const usable = object && !blocked.has(status);
@@ -362,16 +386,48 @@ export const encodeThemeV1 = ({ background, text, link, font, layout, logo, imag
   };
 };
 
+const encodeBrandHash = (value, imageHashes, notes, missing, invalid) => {
+  let next = String(value ?? "").trim().toLowerCase();
+  if (!next) return "";
+  if (!THEME_IMAGE_HASH.test(next)) {
+    notes.push(invalid);
+    return "";
+  }
+  if (Array.isArray(imageHashes) && !imageHashes.includes(next)) {
+    notes.push(missing);
+    return "";
+  }
+  return next;
+};
+
 export const encodeThemeV2 = (input = {}) => {
   const encoded = encodeThemeV1(input);
+  const notes = [...encoded.notes];
+  const darkLogo = encodeBrandHash(
+    input.darkLogo,
+    input.imageHashes,
+    notes,
+    "Dark logo was left empty because that image is not in this folder.",
+    "Dark logo was left empty because it is not an image hash.",
+  );
+  const icon = encodeBrandHash(
+    input.icon,
+    input.imageHashes,
+    notes,
+    "Icon was left empty because that image is not in this folder.",
+    "Icon was left empty because it is not an image hash.",
+  );
+  const brand = { showName: input.showName !== false };
+  if (darkLogo) brand.darkLogo = darkLogo;
+  if (icon) brand.icon = icon;
   const written = {
     ...encoded.theme,
     version: 2,
-    brand: { showName: input.showName !== false },
+    brand,
   };
   return {
-    theme: { ...written, showName: written.brand.showName },
-    notes: encoded.notes,
+    theme: { ...written, showName: written.brand.showName, darkLogo, icon },
+    notes,
     bytes: textEncoder.encode(`${JSON.stringify(written, null, 2)}\n`),
   };
 };
@@ -393,6 +449,17 @@ export const themeRepairLosses = (decoded) => {
   if (object.layout !== undefined && !THEME_LAYOUTS.has(object.layout)) losses.push(`Replaces the layout value ${JSON.stringify(object.layout)}.`);
   if (object.logo !== undefined && object.logo !== "" && !(typeof object.logo === "string" && THEME_IMAGE_HASH.test(object.logo.trim()))) {
     losses.push(`Replaces the logo value ${JSON.stringify(object.logo)}.`);
+  }
+  if (decoded?.status === "v2" && object.brand && typeof object.brand === "object" && !Array.isArray(object.brand)) {
+    for (const key of Object.keys(object.brand)) {
+      if (!THEME_V2_BRAND_KEYS.has(key)) losses.push(`Leaves out brand.${key}.`);
+    }
+    for (const [key, label] of [["darkLogo", "dark logo"], ["icon", "icon"]]) {
+      const value = object.brand[key];
+      if (value !== undefined && value !== "" && !(typeof value === "string" && (value.trim() === "" || THEME_IMAGE_HASH.test(value.trim())))) {
+        losses.push(`Replaces the ${label} value ${JSON.stringify(value)}.`);
+      }
+    }
   }
   return losses;
 };

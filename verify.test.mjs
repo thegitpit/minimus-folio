@@ -14779,7 +14779,15 @@ test("D06 follow-up: a stale draft reopened in landscape shows its conflict cont
     await first.close();
     const next = await page();
     await d06Theme(next, d06Json({ layout: "sidebar" }));
+    const toggle = next.locator("[data-action='toggle-mobile-header']");
+    const panel = next.locator("[data-mobile-header-panel]");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await next.setViewportSize({ width: 568, height: 320 });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(panel).toBeHidden();
+    await next.getByRole("button", { name: "Menu: Minimus Folio navigation and status" }).click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(next.locator('[data-action="articles"]:visible')).toBeVisible();
     const again = await open(next);
     const conflict = again.design.locator("[data-site-design-conflict]");
     await expect(conflict).toBeVisible();

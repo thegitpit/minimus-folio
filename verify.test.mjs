@@ -17839,6 +17839,7 @@ test("D07 read-only: a delayed Published page check stops on close or folder swi
     await writeFile(join(folder, "images", hash), valid.rgba);
     await writeFile(join(folder, "theme.json"), d07PickedTheme(hash));
   }
+  await writeFile(join(second, "theme.json"), d07PickedTheme(hash).replace("#f2ead3", "#ddeeff"));
   await withPickedEngine(t, "chromium", async ({ page }) => {
     await d07OpenPicked(page, first, hash);
     await d07CaptureFiles(page);
@@ -17858,7 +17859,7 @@ test("D07 read-only: a delayed Published page check stops on close or folder swi
     await page.locator("[data-action='save-center-theme']").click();
     await page.waitForFunction(() => window.pickedHeld === true);
     await page.locator("input[webkitdirectory]").first().setInputFiles(second);
-    await expect(page.locator("[data-center-theme-background]")).toHaveValue("#f2ead3");
+    await expect(page.locator("[data-center-theme-background]")).toHaveValue("#ddeeff");
     await expect(page.locator("[data-center-theme-logo]")).toHaveValue(hash);
     await page.evaluate(() => window.openPickedGate());
     await expect(page.locator("[data-action='save-center-theme']")).toBeEnabled();
@@ -17867,7 +17868,7 @@ test("D07 read-only: a delayed Published page check stops on close or folder swi
       await revealWriterArticles(page);
       await page.locator('[data-action="articles"]:visible').click();
     }
-    await expect(page.locator("[data-center-theme-background]")).toHaveValue("#f2ead3");
+    await expect(page.locator("[data-center-theme-background]")).toHaveValue("#ddeeff");
   });
 });
 
@@ -18055,8 +18056,9 @@ test("K03 B3: a hidden site name stays accessible and falls back without a logo"
       await writeFile(join(center, "theme.json"), theme(false, logo));
       publishDesignCenter(center, out, ["--base", base]);
       const html = await readFile(join(out, base === "/" ? "index.html" : "index.html"), "utf8");
-      assert.match(html, /site-name-text/);
+      assert.match(html, /data-site-name-optional="true"/);
       assert.match(html, /site-logo/);
+      assert.match(html, /Minimus Folio Help Center/);
       await writeFile(join(center, "theme.json"), theme(false, ""));
       publishDesignCenter(center, out, ["--base", base]);
       const fallback = await readFile(join(out, "index.html"), "utf8");
@@ -18219,3 +18221,122 @@ test(`K03 corrections: a v2 download keeps the hidden name and refuses the incom
   }, { theme: theme.replace(logo, bad) });
 });
 }
+
+const K03_BAD_SCAN = Buffer.from("ffd8ffc0000b080001000101011100ffda0008010100003f0000ffd9", "hex");
+
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+  test(`K03 closeout: an undecodable logo keeps a visible home link in ${engineName}`, async (t) => {
+    const hash = d07Hash(K03_BAD_SCAN);
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      await writeFile(join(center, "images", hash), K03_BAD_SCAN);
+      await writeFile(join(center, "theme.json"), `${JSON.stringify({
+        version: 2, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: hash,
+        brand: { showName: false },
+      }, null, 2)}\n`);
+      for (const publisher of ["scripts/publish-center.mjs", "dist-demo/publish-center.mjs"]) {
+        publishDesignCenter(center, out, ["--base", "/"], publisher);
+        const engine = (await import("@playwright/test"))[engineName];
+        const server = createStagedSiteServer({ directory: out, base: "/", files: await publicFiles(out) });
+        await new Promise((done) => server.listen(0, "127.0.0.1", done));
+        t.after(() => closeListeningServer(server));
+        const browser = await engine.launch({ env: { ...process.env, WEBKIT_SKIA_ENABLE_CPU_RENDERING: "1" } });
+        t.after(() => closeBrowser(browser));
+        const page = await browser.newPage();
+        await page.goto(`http://127.0.0.1:${server.address().port}/save-a-draft/`);
+        await expect(page.locator("header a.site-name")).toBeVisible();
+        const shown = await page.evaluate(async () => {
+          const link = document.querySelector("header a.site-name");
+          const img = link?.querySelector("img.site-logo");
+          let decoded = false;
+          try { if (img) { await img.decode(); decoded = img.naturalWidth > 0; } } catch { decoded = false; }
+          return { decoded, width: link?.getBoundingClientRect().width || 0, name: link?.textContent.trim() || "" };
+        });
+        assert.equal(shown.name, "Minimus Folio Help Center");
+        if (!shown.decoded) assert.ok(shown.width > 8, `${engineName} ${publisher} width ${shown.width}`);
+        else assert.ok(shown.width > 8);
+        await browser.close();
+        await closeListeningServer(server);
+      }
+    });
+  });
+}
+
+test("K03 closeout: a private draft export keeps a hidden site name", async (t) => {
+  const logoBytes = await d07Png(16, 8);
+  const logo = d07Hash(logoBytes);
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${logo}`, logoBytes);
+    await d06Theme(first, d06Json({ logo }));
+    const ui = await open(first);
+    await ui.design.locator("[data-site-design-show-name]").uncheck();
+    await ui.save();
+    await d07CaptureFiles(first);
+    await ui.design.locator("[data-site-design-export]").click();
+    await expect(ui.status).toContainText("private");
+    const exported = JSON.parse((await d07Files(first))[0].bytes);
+    assert.equal(exported.version, 2);
+    assert.equal(exported.brand.showName, false);
+    await d07CaptureFiles(first);
+    await ui.action("download-site-design").click();
+    await expect(ui.status).toContainText("Nothing was downloaded");
+    assert.deepEqual(await d07Files(first), []);
+    assert.equal(JSON.parse(await d06Theme(first)).version, 1);
+  });
+});
+
+test("K03 closeout: Export v1 copy names the applied theme and checks the logo", async (t) => {
+  const logoBytes = await d07Png(16, 8);
+  const logo = d07Hash(logoBytes);
+  const theme = `${JSON.stringify({
+    version: 2, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo,
+    brand: { showName: false },
+  }, null, 2)}\n`;
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${logo}`, logoBytes);
+    const ui = await open(first);
+    await ui.background.fill("#aabbcc");
+    await d07CaptureFiles(first);
+    await ui.action("export-site-design-v1").click();
+    await expect(ui.status).toContainText("Exported the applied theme");
+    await expect(ui.status).toContainText("Unsaved edits are not included");
+    const copied = JSON.parse((await d07Files(first))[0].bytes);
+    assert.equal(copied.version, 1);
+    assert.equal(copied.background, "#f2ead3");
+    assert.equal(copied.logo, logo);
+    assert.equal(JSON.parse(await d06Theme(first)).version, 2);
+  }, { theme });
+  const bad = d07Hash(K03_BAD_SCAN);
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${bad}`, K03_BAD_SCAN);
+    const ui = await open(first);
+    await d07CaptureFiles(first);
+    await ui.action("export-site-design-v1").click();
+    await expect(ui.status).toContainText("not exported");
+    assert.deepEqual(await d07Files(first), []);
+  }, { theme: theme.replace(logo, bad) });
+});
+
+test("K03 closeout: first creation explains how to return to no theme.json", async (t) => {
+  const logoBytes = await d07Png(16, 8);
+  const logo = d07Hash(logoBytes);
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${logo}`, logoBytes);
+    await first.evaluate(async () => {
+      const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+      await folder.removeEntry("theme.json");
+    });
+    const ui = await open(first);
+    await ui.design.locator(`[data-site-design-logo][value="${logo}"]`).check();
+    await ui.design.locator("[data-site-design-show-name]").uncheck();
+    await ui.review();
+    await expect(ui.design.locator("[data-site-design-upgrade]")).toContainText("does not delete the new file");
+    await ui.design.locator("[data-site-design-upgrade-tools]").check();
+    await ui.design.locator("[data-site-design-upgrade-copies]").check();
+    assert.match(await ui.confirm(), /Applied theme\.json/);
+    await expect(ui.design.locator("[data-site-design-absent-recovery]")).toBeVisible();
+    await ui.action("export-site-design-backup").click();
+    await expect(ui.status).toContainText("does not delete the current file");
+    assert.equal(JSON.parse(await d06Theme(first)).version, 2);
+  });
+});

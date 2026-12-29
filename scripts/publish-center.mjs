@@ -582,7 +582,14 @@ const renderSearchScript = (articles) => {
     .replaceAll("\u2028", "\\u2028")
     .replaceAll("\u2029", "\\u2029")
     .replaceAll("<", "\\u003c");
-  return `"use strict";\n(${searchClient})(${literal}, ${JSON.stringify(NO_MATCH_MESSAGE)});\n`;
+  const hideName = `(() => {
+  const logo = document.querySelector("header img.site-logo");
+  const name = document.querySelector("header a.site-name [data-site-name-optional]");
+  if (!logo || !name) return;
+  const hide = () => { if (logo.naturalWidth > 0 && logo.naturalHeight > 0) name.classList.add("site-name-text"); };
+  if (logo.decode) logo.decode().then(hide).catch(() => {});
+})();`;
+  return `"use strict";\n(${searchClient})(${literal}, ${JSON.stringify(NO_MATCH_MESSAGE)});\n${hideName}\n`;
 };
 
 const renderPage = (input) => renderReaderFrame({ theme: DEFAULT_THEME, ...input });

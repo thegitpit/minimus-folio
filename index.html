@@ -827,6 +827,7 @@
             <button type="button" data-action="export-site-design-v1" data-site-design-v1-export hidden>Export v1 copy</button>
             <button type="button" data-action="recover-site-design" data-site-design-recover hidden>Recover previous design</button>
             <button type="button" data-action="export-site-design-backup" data-site-design-backup-export hidden>Export previous design</button>
+            <p data-site-design-absent-recovery hidden>The previous design was no theme.json. Use Export previous design for the safe way back to that state in a copy. Folio does not delete the current file.</p>
             <button type="button" data-action="export-site-design-draft" data-site-design-export hidden>Export draft</button>
             <button type="button" data-action="reconcile-site-design" data-site-design-reconcile hidden>Review draft against current file</button>
           </div>
@@ -846,7 +847,8 @@
             <section class="site-design__upgrade" data-site-design-upgrade hidden>
               <h3>Upgrade this center to theme format 2</h3>
               <p>Hiding the site name writes theme.json format 2. Older editors can drop that setting. This Folio build can edit and publish format 2 with Site Design, the standalone publisher, the portable package, the local watcher, and the pinned GitHub Action.</p>
-              <p>A verified backup is saved before the write. Recovery can restore the previous file. Cancel keeps the current design.</p>
+              <p>A verified backup is saved before the write. If a theme.json was present, recovery can restore those exact bytes. If the folder had no theme.json, recovery explains how to return to that state in a copy and does not delete the new file. Cancel keeps the current design.</p>
+              <p>This Folio build can publish format 2 with its own writer, publisher, portable package, watcher, and Action script. An installed Action or another writer is not checked from this browser. Update or pause those copies before applying.</p>
               <label class="site-design__check"><input type="checkbox" data-site-design-upgrade-tools /> <span>The publishing tools I use from this Folio build support format 2</span></label>
               <label class="site-design__check"><input type="checkbox" data-site-design-upgrade-copies /> <span>Other copies and automation I use have been upgraded or paused</span></label>
             </section>

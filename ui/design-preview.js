@@ -129,7 +129,7 @@ export const buildDesignPreviewPage = ({
     categoryLinks,
     helpHref,
     siteLinks: headerLinks,
-    theme: resolved,
+    theme: { ...resolved, logoConfirmed: theme.logoConfirmed === true },
     logoSrc: resolved.logo ? logoSrc : "",
     lang,
     preview: true,

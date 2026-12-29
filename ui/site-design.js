@@ -216,7 +216,9 @@ export const createSiteDesign = ({
     draftState.textContent = label;
     setHidden("[data-site-design-apply]", !canWrite() || conflicted);
     setHidden("[data-site-design-recover]", !canWrite() || !session.recovery || session.recovery.state === "absent");
-    setHidden("[data-site-design-backup-export]", !session.backupExport || session.backupExport.state !== "present");
+    setHidden("[data-site-design-backup-export]", !session.backupExport || !["present", "absent"].includes(session.backupExport.state));
+    const absentNote = root.querySelector("[data-site-design-absent-recovery]");
+    if (absentNote) absentNote.hidden = !(canWrite() && session.recovery?.state === "absent");
     setHidden("[data-site-design-export]", !(dirty || draft?.saved || retained));
     setHidden("[data-site-design-v1-export]", session?.theme?.version !== 2);
     setHidden("[data-site-design-reconcile]", !(canWrite() && (conflicted || retained)));
@@ -432,21 +434,25 @@ export const createSiteDesign = ({
     }
   };
 
+  let previewTicket = 0;
   const renderPreview = () => {
     const frame = previewFrame();
     if (!session || !frame) return;
+    const ticket = ++previewTicket;
     const fields = currentFields();
     const images = session.images || [];
     const chosen = logoImage(fields.logo);
     const usable = chosen && !chosen.problem && inspectLogoImage(chosen.bytes).ok ? chosen : null;
     const hashes = imageHashes(fields.logo).filter((hash) => hash !== fields.logo || usable);
     const byHash = new Map(images.map((image) => [image.hash, image.url]));
-    const html = buildDesignPreviewPage({
+    const paint = (logoConfirmed) => {
+      if (ticket !== previewTicket || !session) return;
+      const html = buildDesignPreviewPage({
       view,
       siteTitle: session.siteTitle,
       articles: session.articles,
       categoryDescriptions: session.categoryDescriptions,
-      theme: { ...fields, version: fields.showName === false || fields.version === 2 ? 2 : 1 },
+      theme: { ...fields, version: fields.showName === false || fields.version === 2 ? 2 : 1, logoConfirmed },
       imageHashes: hashes,
       imageSrc: (hash) => byHash.get(hash) || "",
       logoSrc: usable?.url || "",
@@ -472,6 +478,11 @@ export const createSiteDesign = ({
     }
     paintSwatches();
     paintLogo(fields.logo);
+    };
+    if (usable && fields.showName === false) {
+      paint(false);
+      void verifyLogoDecodes(usable.bytes).then((decoded) => { if (decoded.ok) paint(true); });
+    } else paint(false);
     root.querySelectorAll("[data-site-design-view]").forEach((button) => {
       const active = button.dataset.siteDesignView === view;
       button.classList.toggle("is-active", active);
@@ -724,6 +735,10 @@ export const createSiteDesign = ({
         return;
       }
     }
+    if (fields.showName === false && session.theme?.version !== 2) {
+      showStatus(status, "Hiding the site name needs a reviewed format 2 apply before an installation copy. Export the private draft to keep this choice. Nothing was downloaded.");
+      return;
+    }
     const compiled = compileCenterTheme({ ...fields, imageHashes: imageHashes() });
     const asset = pendingAsset(fields.logo);
     if (asset) {
@@ -743,14 +758,16 @@ export const createSiteDesign = ({
       return;
     }
     const hashes = imageHashes(design.logo);
-    const compiled = compileCenterTheme({ ...design, imageHashes: design.logo && !hashes.includes(design.logo) ? [...hashes, design.logo] : hashes });
+    const privateDesign = { ...design, version: design.showName === false || design.version === 2 ? 2 : 1 };
+    const compiled = compileCenterTheme({ ...privateDesign, imageHashes: design.logo && !hashes.includes(design.logo) ? [...hashes, design.logo] : hashes });
     const asset = privateAsset(design.logo, owner);
+    const hidden = privateDesign.showName === false ? " The hidden site name is kept in this private copy." : "";
     if (asset) {
-      void downloadArchive(compiled.bytes, asset, "Exported the private draft with its logo in folio-design.zip.");
+      void downloadArchive(compiled.bytes, asset, `Exported the private draft with its logo in folio-design.zip.${hidden} This private copy is not an installation archive.`);
       return;
     }
     downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme-draft.json");
-    showStatus(status, `Exported the private draft with background ${design.background}. The center folder is unchanged.`);
+    showStatus(status, `Exported the private draft with background ${design.background}.${hidden} This private copy is not an installation file. The center folder is unchanged.`);
   };
 
   const syncLogo = async (hash, token, current = () => true) => {
@@ -1270,11 +1287,28 @@ export const createSiteDesign = ({
       event.preventDefault();
       if (!session?.ready || session.theme?.version !== 2) return;
       const fields = designFields(session.theme);
-      const compiled = compileCenterTheme({ ...fields, version: 1, imageHashes: imageHashes(fields.logo) });
       const losses = ["theme format 2"];
       if (fields.showName === false) losses.push("hidden site name");
-      downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme-v1.json");
-      showStatus(status, `Exported a v1 copy. This copy leaves out ${losses.join(" and ")}. The center theme.json is unchanged.`);
+      const unsaved = !sameDesign(currentFields(), session.theme) ? " Unsaved edits are not included." : "";
+      showStatus(status, `Exporting the applied theme.json as a v1 copy. This copy leaves out ${losses.join(" and ")}.${unsaved}`);
+      void (async () => {
+        const token = sessionToken;
+        if (fields.logo) {
+          const problem = await checkSelectedLogo(fields.logo, token, () => token === sessionToken);
+          if (token !== sessionToken) return;
+          if (problem) {
+            showStatus(status, `${problem} The v1 copy was not exported.`);
+            return;
+          }
+        }
+        const compiled = compileCenterTheme({ ...fields, version: 1, imageHashes: imageHashes(fields.logo) });
+        if (fields.logo && !compiled.theme.logo) {
+          showStatus(status, "The applied logo is missing from this center. The v1 copy was not exported.");
+          return;
+        }
+        downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme-v1.json");
+        showStatus(status, `Exported the applied theme as a v1 copy. This copy leaves out ${losses.join(" and ")}.${unsaved} The center theme.json is unchanged.`);
+      })();
       return;
     }
     if (action === "save-site-design-draft") {
@@ -1313,6 +1347,10 @@ export const createSiteDesign = ({
       event.preventDefault();
       const backup = session?.backupExport;
       if (!backup) return;
+      if (backup.state === "absent") {
+        showStatus(status, "The previous design was no theme.json. To return to that state, copy this center, pause writers, and remove theme.json from the copy. Folio does not delete the current file.");
+        return;
+      }
       const token = sessionToken;
       void (async () => {
         try {

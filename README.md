@@ -247,6 +247,8 @@ jobs:
           ref: ${{ github.ref_name }}
       - id: folio
         uses: thegitpit/minimus-folio@main
+        # This example follows main. A center created by Folio pins the local commit or version tag instead.
+        # Update or pause an older writer before restarting it.
         with:
           config: "folio-local.json"
           pages: true

@@ -17067,7 +17067,9 @@ test("D07 corrections: a refused or failed logo repair keeps the draft and the e
       if (mode === "close") {
         assert.match(message, new RegExp(`images/${hash}`));
         await ui.review();
-        assert.match(await ui.confirm(), /different or empty/);
+        await expect(ui.design.locator("[data-site-design-logo-review]")).toContainText("does not match its name");
+        await expect(ui.action("confirm-site-design-apply")).toBeDisabled();
+        await ui.action("cancel-site-design-review").click();
         assert.equal((await d07Read(next, `images/${hash}`)).length, 0);
         await d07Remove(next, hash);
         await ui.review();
@@ -17150,5 +17152,197 @@ test("D07 corrections: a repair draft without Web Locks can only be exported", a
     const archive = await d07Archive(tab, () => again.action("download-site-design").click());
     assert.equal(d07Hash(archive[`images/${hash}`]), hash);
     assert.deepEqual(await d07Images(tab), [DESIGN_SAMPLE_HASH]);
+  });
+});
+
+const d07Header = async (ui) => {
+  const frame = ui.design.frameLocator("[data-site-design-frame]");
+  await expect(frame.locator(".site-name")).toBeVisible();
+  return frame.locator(".site-logo").count();
+};
+// Persistent WebKit does not always report a second download, so there the generated file is read as it is created.
+const d07ThemeDownload = async (page, ui, engineName) => {
+  if (engineName === "webkit") {
+    await page.evaluate(() => {
+      const create = URL.createObjectURL;
+      window.d07Blob = null;
+      URL.createObjectURL = (blob) => {
+        if (blob instanceof Blob && blob.type === "application/json") window.d07Blob = blob.text();
+        URL.createObjectURL = create;
+        return create.call(URL, blob);
+      };
+    });
+    await ui.action("download-site-design").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => Boolean(window.d07Blob));
+    return page.evaluate(() => window.d07Blob);
+  }
+  const [download] = await Promise.all([page.waitForEvent("download"), ui.action("download-site-design").click()]);
+  assert.equal(download.suggestedFilename(), "theme.json");
+  return readFile(await download.path(), "utf8");
+};
+
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+  test(`D07 corrections: reload, reuse and recovery read the live logo in ${engineName}`, async (t) => {
+    await withD06Engine(t, engineName, async ({ first, page, open }) => {
+      const source = await d07Png(28, 14);
+      const a = await open(first);
+      const second = await page();
+      const b = await open(second);
+      await b.background.fill("#ffeeee");
+      await b.review();
+      const hash = await d07Pick(a, source);
+      await a.review();
+      assert.match(await a.confirm(), /Applied theme\.json/);
+      const applied = await d06Theme(first);
+      assert.match(await b.confirm(), /changed after/);
+      await b.action("reload-site-design").click();
+      await expect(b.status).toContainText("Showing the theme");
+      await expect(b.design.locator("[data-site-design-logo-details]")).toContainText("28 × 14");
+      assert.equal(await d07Header(b), 1);
+      const kept = await d06Download(second, () => b.design.locator("[data-site-design-export]").click());
+      assert.equal(JSON.parse(kept).background, "#ffeeee");
+      await b.background.fill("#abcdee");
+      const third = await page();
+      const fresh = await open(third);
+      await fresh.background.fill("#abcdee");
+      const reloaded = await d07ThemeDownload(second, b, engineName);
+      assert.equal(reloaded, await d07ThemeDownload(third, fresh, engineName));
+      assert.equal(JSON.parse(reloaded).logo, hash);
+      assert.equal(await d06Theme(first), applied);
+      await third.close();
+      await b.review();
+      assert.match(await b.confirm(), /Applied theme\.json/);
+      assert.deepEqual([JSON.parse(await d06Theme(first)).background, JSON.parse(await d06Theme(first)).logo], ["#abcdee", hash]);
+
+      await b.action("remove-site-design-logo").click();
+      await b.review();
+      assert.match(await b.confirm(), /Applied theme\.json/);
+      await d07Remove(second, hash);
+      assert.match(await b.recover(), /Restored the previous theme\.json/);
+      assert.equal(JSON.parse(await d06Theme(first)).logo, hash);
+      await expect(b.design.locator("[data-site-design-logo-details]")).toContainText("missing");
+      assert.equal(await d07Header(b), 0);
+      assert.deepEqual(await d07Images(first), [DESIGN_SAMPLE_HASH]);
+      await b.action("download-site-design").click();
+      await expect(b.status).toContainText("Nothing was downloaded");
+      const fourth = await page();
+      const check = await open(fourth);
+      assert.equal(await d07Header(check), 0);
+      await fourth.close();
+    });
+  });
+
+  test(`D07 corrections: a logo another tab installed is reused in ${engineName}`, async (t) => {
+    await withD06Engine(t, engineName, async ({ first, page, open }) => {
+      const source = await d07Png(22, 11);
+      const a = await open(first);
+      const second = await page();
+      const b = await open(second);
+      const hash = await d07Pick(a, source);
+      assert.equal(await d07Pick(b, source), hash);
+      await a.review();
+      await a.confirm();
+      assert.match(await a.recover(), /Restored the previous theme\.json/);
+      await d07CountWrites(second);
+      await b.review();
+      await expect(b.design.locator("[data-site-design-logo-review]")).toContainText("already in this center");
+      assert.match(await b.confirm(), /Applied theme\.json/);
+      assert.deepEqual(await d07Writes(second), ["theme.json"]);
+      await expect(b.design.locator("[data-site-design-logo-details]")).not.toContainText("Kept in this browser");
+      await b.background.fill("#cccccc");
+      await b.review();
+      await expect(b.design.locator("[data-site-design-logo-review]")).toBeHidden();
+    });
+  });
+}
+
+test("D07 corrections: a replaced logo file is reported and never shown as current", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    const hash = await d07Pick(ui, await d07Png(16, 8));
+    await ui.save();
+    await ui.review();
+    await ui.confirm();
+    await ui.background.fill("#abcdef");
+    await ui.save();
+    await d07Write(first, `images/${hash}`, await d07Png(4, 4));
+    await ui.design.locator("[data-site-design-back]").click();
+    await first.locator('[data-action="articles"]:visible').click();
+    await first.getByRole("button", { name: "Site Design", exact: true }).click();
+    const again = d06Ui(first.locator("[data-site-design]"));
+    await expect(again.design.locator("[data-site-design-logo-details]")).toContainText("does not match its name");
+    assert.equal(await d07Header(again), 0);
+    await again.review();
+    await expect(again.action("confirm-site-design-apply")).toBeDisabled();
+  });
+});
+
+test("D07 corrections: conflict reconciliation keeps a private logo and reads the live one", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, page, open }) => {
+    const a = await open(first);
+    const second = await page();
+    const b = await open(second);
+    const mine = await d07Pick(b, await d07Png(12, 12));
+    const theirs = await d07Pick(a, await d07Png(14, 14));
+    await a.review();
+    await a.confirm();
+    await b.review();
+    assert.match(await b.confirm(), /changed after/);
+    await b.design.locator("[data-site-design-conflict] [data-action='reconcile-site-design']").click();
+    await expect(b.design.locator("[data-site-design-review]")).toBeVisible();
+    assert.equal(await d07Selected(b), mine);
+    await expect(b.design.locator(`[data-site-design-logo][value="${theirs}"]`)).toHaveCount(1);
+    await expect(b.design.locator("[data-site-design-logo-review]")).toContainText("Adds a new logo file");
+  });
+});
+
+test("D07 corrections: a slow logo read does not reach a later session", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    await ui.design.locator(`[data-site-design-logo][value="${DESIGN_SAMPLE_HASH}"]`).check();
+    await first.evaluate((name) => {
+      const get = FileSystemFileHandle.prototype.getFile;
+      let release;
+      const held = new Promise((done) => { release = done; });
+      window.d07Release = release;
+      FileSystemFileHandle.prototype.getFile = async function slow(...args) {
+        if (this.name === name) {
+          FileSystemFileHandle.prototype.getFile = get;
+          window.d07Held = true;
+          await held;
+          window.d07Done = true;
+          throw new DOMException("gone", "NotFoundError");
+        }
+        return get.apply(this, args);
+      };
+    }, DESIGN_SAMPLE_HASH);
+    await ui.action("review-site-design").first().click();
+    await first.waitForFunction(() => window.d07Held === true);
+    await ui.design.locator("[data-site-design-back]").click();
+    const again = await open(first);
+    await again.design.locator(`[data-site-design-logo][value="${DESIGN_SAMPLE_HASH}"]`).check();
+    await first.evaluate(() => window.d07Release());
+    await first.waitForFunction(() => window.d07Done === true);
+    await again.review();
+    await expect(again.action("confirm-site-design-apply")).toBeEnabled();
+    await expect(again.design.locator("[data-site-design-logo-details]")).toContainText("PNG");
+  });
+});
+
+test("D07 corrections: Site Design rejects a PNG with malformed pixel data", async (t) => {
+  const { invalid } = await d07PngCases();
+  const hash = d07Hash(invalid.filter);
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${hash}`, invalid.filter);
+    const ui = await open(first);
+    await d07Choose(ui, invalid.filter);
+    await expect(ui.status).toContainText("damaged or incomplete");
+    assert.equal(await d07Selected(ui), "");
+    await ui.design.locator(`[data-site-design-logo][value="${hash}"]`).check();
+    await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("damaged or incomplete");
+    await expect.poll(() => d07Header(ui)).toBe(0);
+    await ui.review();
+    await expect(ui.action("confirm-site-design-apply")).toBeDisabled();
   });
 });

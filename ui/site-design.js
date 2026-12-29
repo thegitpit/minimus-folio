@@ -30,6 +30,7 @@ export const createSiteDesign = ({
   root,
   getSession,
   refreshSession,
+  checkLogo,
   onClose,
   onSaveDraft,
   onApply,
@@ -141,7 +142,8 @@ export const createSiteDesign = ({
     return "";
   };
   const centerImage = (hash) => (session?.images || []).find((image) => image.hash === hash) || null;
-  const pendingAsset = (hash) => (hash && !centerImage(hash) ? assets.get(hash) || null : null);
+  const privateAsset = (hash, owner = draft) => (hash && owner?.privateLogo === hash && !centerImage(hash) ? assets.get(hash) || null : null);
+  const pendingAsset = (hash) => privateAsset(hash);
   const logoImage = (hash) => centerImage(hash) || pendingAsset(hash);
   const imageHashes = (hash = currentFields().logo) => {
     const hashes = (session?.images || []).map((image) => image.hash);
@@ -157,11 +159,15 @@ export const createSiteDesign = ({
   };
   const logoProblem = (hash) => {
     if (!hash) return "";
+    const state = session?.logoStates?.[hash];
+    if (state === "mismatch") return "The logo file in the center folder does not match its name. Folio will not replace it. Choose another image or remove the logo.";
+    if (state === "unreadable") return "The logo file in the center folder could not be read.";
     const image = logoImage(hash);
-    if (!image) return "The selected logo is missing. The header shows the site name alone.";
-    const keep = hash === session?.theme?.logo;
+    if (!image) return "The selected logo is missing. The header shows the site name alone. Choose the same image again to restore it, or remove the logo.";
+    const keep = hash === session?.theme?.logo && !pendingAsset(hash);
     const info = inspectLogoImage(image.bytes, { strict: !keep });
-    return info.ok ? "" : `This image cannot be used as a logo. ${info.reason}`;
+    const reason = info.ok ? image.problem : info.reason;
+    return reason ? `This image cannot be used as a logo. ${reason}` : "";
   };
 
   const currentFields = () => ({
@@ -182,6 +188,7 @@ export const createSiteDesign = ({
     revision: record.revision,
     saved: designFields(record.design),
     baseline: loadBaseline(record.baseline) || { state: "unreadable", bytes: null, digest: null },
+    privateLogo: record.logoAsset || "",
   });
 
   const setHidden = (selector, hidden) => {
@@ -389,7 +396,7 @@ export const createSiteDesign = ({
 
   const paintLogo = (hash) => {
     const image = logoImage(hash);
-    const info = image ? inspectLogoImage(image.bytes) : null;
+    const info = image && !image.problem ? inspectLogoImage(image.bytes) : null;
     if (logoThumb) {
       logoThumb.hidden = !info?.ok;
       if (info?.ok) logoThumb.src = image.url;
@@ -416,7 +423,7 @@ export const createSiteDesign = ({
     const fields = currentFields();
     const images = session.images || [];
     const chosen = logoImage(fields.logo);
-    const usable = chosen && inspectLogoImage(chosen.bytes).ok ? chosen : null;
+    const usable = chosen && !chosen.problem && inspectLogoImage(chosen.bytes).ok ? chosen : null;
     const hashes = imageHashes(fields.logo).filter((hash) => hash !== fields.logo || usable);
     const byHash = new Map(images.map((image) => [image.hash, image.url]));
     const html = buildDesignPreviewPage({
@@ -667,6 +674,10 @@ export const createSiteDesign = ({
       showStatus(status, "Wait for the logo to finish preparing.");
       return;
     }
+    if (fields.logo && !logoImage(fields.logo)) {
+      showStatus(status, `${logoProblem(fields.logo)} Nothing was downloaded.`);
+      return;
+    }
     const compiled = compileCenterTheme({ ...fields, imageHashes: imageHashes() });
     const asset = pendingAsset(fields.logo);
     if (asset) {
@@ -678,7 +689,7 @@ export const createSiteDesign = ({
     showStatus(status, `Downloaded theme.json. The center folder is unchanged. Place the file beside catalog.json, then publish to update the public site.${notes}`);
   };
 
-  const exportFields = (fields) => {
+  const exportFields = (fields, owner = draft) => {
     const design = designFields(fields);
     if (!validColors(design)) {
       showStatus(status, "Enter six-digit hex colors before exporting the draft.");
@@ -686,13 +697,31 @@ export const createSiteDesign = ({
     }
     const hashes = imageHashes(design.logo);
     const compiled = compileCenterTheme({ ...design, imageHashes: design.logo && !hashes.includes(design.logo) ? [...hashes, design.logo] : hashes });
-    const asset = pendingAsset(design.logo);
+    const asset = privateAsset(design.logo, owner);
     if (asset) {
       void downloadArchive(compiled.bytes, asset, "Exported the private draft with its logo in folio-design.zip.");
       return;
     }
     downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme-draft.json");
     showStatus(status, `Exported the private draft with background ${design.background}. The center folder is unchanged.`);
+  };
+
+  const syncLogo = async (hash, token) => {
+    if (!checkLogo || !THEME_IMAGE_HASH.test(hash || "")) return;
+    const owner = session;
+    const found = await Promise.resolve(checkLogo(owner, hash)).catch(() => ({ state: "unreadable" }));
+    if (!found || token !== sessionToken || session !== owner) return;
+    const images = session.images || [];
+    const index = images.findIndex((image) => image.hash === hash);
+    const next = images.filter((image) => image.hash !== hash);
+    if (found.image) {
+      const previous = images[index];
+      next.splice(index >= 0 ? index : next.length, 0, {
+        ...found.image, alt: previous?.alt || "", url: previous?.url || bytesToDataUrl(found.image.bytes, found.image.contentType),
+      });
+    }
+    session.images = next;
+    session.logoStates = { ...session.logoStates, [hash]: found.state };
   };
 
   const chooseLogo = async (file) => {
@@ -711,7 +740,10 @@ export const createSiteDesign = ({
       showStatus(status, `${result.reason} The logo was not changed.`);
       return;
     }
+    await syncLogo(result.asset.hash, token);
+    if (token !== sessionToken || choice !== choosing) return;
     rememberAsset(result.asset);
+    draft.privateLogo = result.asset.hash;
     if (reviewed) hideReview();
     renderLogos(result.asset.hash);
     applied = false;
@@ -733,7 +765,16 @@ export const createSiteDesign = ({
       if (file) void chooseLogo(file);
       return;
     }
-    if (event.target.matches("[data-site-design-logo]")) cancelChoice();
+    if (event.target.matches("[data-site-design-logo]")) {
+      cancelChoice();
+      const hash = event.target.value;
+      if (event.type === "change" && hash) {
+        const token = sessionToken;
+        void syncLogo(hash, token).then(() => {
+          if (token === sessionToken && !busy && currentFields().logo === hash) renderPreview();
+        });
+      }
+    }
     if (event.target === repairAccept) {
       paintState();
       return;
@@ -751,8 +792,10 @@ export const createSiteDesign = ({
   root.addEventListener("input", edited);
   root.addEventListener("change", edited);
 
+  const watchedLogos = () => [currentFields().logo, retained?.fields.logo, draft?.privateLogo].filter(Boolean);
+
   const refresh = async (token) => {
-    const next = await refreshSession?.(session);
+    const next = await refreshSession?.(session, { watch: watchedLogos() });
     if (token !== sessionToken) return false;
     if (!next?.ready) {
       showStatus(status, "This center is no longer open. Export the draft before you leave.");
@@ -819,6 +862,12 @@ export const createSiteDesign = ({
     hideReview();
     const token = sessionToken;
     const fields = designFields(currentFields());
+    if (fields.logo) {
+      await syncLogo(fields.logo, token);
+      if (token !== sessionToken || !sameDesign(fields, currentFields())) return;
+      renderLogos(fields.logo);
+      renderPreview();
+    }
     const compiled = compileCenterTheme({ ...fields, imageHashes: imageHashes(fields.logo) });
     const digest = await bytesDigest(compiled.bytes);
     const asset = pendingAsset(fields.logo);
@@ -986,7 +1035,7 @@ export const createSiteDesign = ({
         return;
       }
       if (result?.uncertain) {
-        const live = await refreshSession?.(session).catch(() => null);
+        const live = await refreshSession?.(session, { watch: watchedLogos() }).catch(() => null);
         if (token !== sessionToken) return;
         if (live?.ready) session = withImageUrls(live);
         if (result.operationId && live?.operationFor) session.backupExport = live.operationFor(result.operationId) || session.backupExport;
@@ -999,7 +1048,7 @@ export const createSiteDesign = ({
       }
       if (result?.assetWritten) {
         const kept = designFields(currentFields());
-        const live = await refreshSession?.(session).catch(() => null);
+        const live = await refreshSession?.(session, { watch: watchedLogos() }).catch(() => null);
         if (token !== sessionToken) return;
         if (live?.ready) {
           session = withImageUrls(live);
@@ -1023,7 +1072,7 @@ export const createSiteDesign = ({
     const token = sessionToken;
     const operationId = session.recovery.operationId;
     const before = designFields(currentFields());
-    const kept = retained || (isDirty() || draft?.saved ? { fields: before, draft } : null);
+    const kept = retained || (isDirty() || draft?.saved ? { fields: before, draft: { ...draft } } : null);
     cancelChoice();
     showStatus(status, "");
     startBusy("Restoring the previous theme.json.");
@@ -1058,7 +1107,7 @@ export const createSiteDesign = ({
     sessionToken += 1;
     cancelChoice();
     const token = sessionToken;
-    const kept = retained || { fields: designFields(currentFields()), draft };
+    const kept = retained || { fields: designFields(currentFields()), draft: { ...draft } };
     startBusy("Reading theme.json from the folder.");
     try {
       if (!await refresh(token)) return;
@@ -1214,10 +1263,11 @@ export const createSiteDesign = ({
       const revision = control.dataset.revision;
       if (revision) {
         const row = (session.drafts || []).find((item) => item.revision === revision);
-        if (row) exportFields(row.design);
+        if (row) exportFields(row.design, { privateLogo: row.logoAsset || "" });
         return;
       }
-      exportFields(retained ? retained.fields : currentFields());
+      if (retained) exportFields(retained.fields, retained.draft);
+      else exportFields(currentFields());
       return;
     }
     if (action === "use-site-design-draft") {

@@ -1206,6 +1206,22 @@ export const readCenterGalleryImages = async (filesystem, articles = []) => {
   return images;
 };
 
+// Reads one logo file from the folder now and checks its bytes against its name.
+export const readCenterLogo = async (filesystem, hash) => {
+  if (!THEME_IMAGE_HASH.test(hash || "")) return { state: "missing" };
+  let bytes;
+  try {
+    bytes = await filesystem.readFile(imagePath(hash));
+  } catch {
+    return { state: "unreadable" };
+  }
+  if (bytes == null) return { state: "missing" };
+  const view = asBytes(bytes);
+  if (!view.byteLength || await sha256(view) !== hash) return { state: "mismatch" };
+  const pixels = await checkLogoPixels(view);
+  return { state: "present", image: { hash, bytes: view, contentType: sniffContentType(view), problem: pixels.ok ? "" : pixels.reason } };
+};
+
 // Writes one chosen image into images/ by hash. It does not change an article or its approval.
 export const saveCenterGalleryImage = async ({ filesystem, bytes } = {}) => {
   if (!screenshotSlotWritable(filesystem)) {

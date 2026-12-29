@@ -67,6 +67,8 @@ export const createSiteDesign = ({
   let assets = new Map();
   let choosing = 0;
   let preparing = false;
+  let reviewing = 0;
+  const logoCancel = root.querySelector("[data-site-design-logo-cancel]");
   const logoFile = root.querySelector("[data-site-design-logo-file]");
   const logoChoose = root.querySelector("[data-site-design-logo-choose]");
   const logoRemove = root.querySelector("[data-site-design-logo-remove]");
@@ -219,6 +221,10 @@ export const createSiteDesign = ({
       confirmButton.hidden = !canWrite();
       confirmButton.disabled = !canWrite() || busy || Boolean(reviewed?.logoProblem) || Boolean(reviewed?.losses.length && !repairAccept?.checked);
     }
+    for (const control of root.querySelectorAll("[data-action='save-site-design-draft'], [data-action='review-site-design'], [data-action='download-site-design'], [data-site-design-export]")) {
+      control.disabled = preparing;
+    }
+    if (logoCancel) logoCancel.hidden = !preparing;
     if (busy) lockControls();
   };
 
@@ -233,6 +239,7 @@ export const createSiteDesign = ({
   };
 
   const hideReview = () => {
+    reviewing += 1;
     reviewed = null;
     step = "";
     if (review) review.hidden = true;
@@ -407,7 +414,7 @@ export const createSiteDesign = ({
       let text = "No logo. The header shows the site name.";
       if (hash && info?.ok) text = `${describeLogo(info)}.${pendingAsset(hash) ? " Kept in this browser until you apply." : ""}`;
       if (problem) text = info?.ok ? `${describeLogo(info)}. ${problem}` : problem;
-      if (preparing) text = "Preparing the logo.";
+      if (preparing) text = "Preparing the logo. Save, review and download wait until it is ready.";
       logoDetails.textContent = text;
     }
     if (logoChoose) logoChoose.textContent = hash ? "Replace logo from device" : "Choose logo from device";
@@ -670,10 +677,7 @@ export const createSiteDesign = ({
       showStatus(status, "Enter six-digit hex colors before downloading theme.json.");
       return;
     }
-    if (preparing) {
-      showStatus(status, "Wait for the logo to finish preparing.");
-      return;
-    }
+    if (waitForLogo()) return;
     if (fields.logo && !logoImage(fields.logo)) {
       showStatus(status, `${logoProblem(fields.logo)} Nothing was downloaded.`);
       return;
@@ -706,11 +710,11 @@ export const createSiteDesign = ({
     showStatus(status, `Exported the private draft with background ${design.background}. The center folder is unchanged.`);
   };
 
-  const syncLogo = async (hash, token) => {
-    if (!checkLogo || !THEME_IMAGE_HASH.test(hash || "")) return;
+  const syncLogo = async (hash, token, current = () => true) => {
+    if (!checkLogo || !THEME_IMAGE_HASH.test(hash || "")) return true;
     const owner = session;
     const found = await Promise.resolve(checkLogo(owner, hash)).catch(() => ({ state: "unreadable" }));
-    if (!found || token !== sessionToken || session !== owner) return;
+    if (!found || token !== sessionToken || session !== owner || !current()) return false;
     const images = session.images || [];
     const index = images.findIndex((image) => image.hash === hash);
     const next = images.filter((image) => image.hash !== hash);
@@ -722,29 +726,38 @@ export const createSiteDesign = ({
     }
     session.images = next;
     session.logoStates = { ...session.logoStates, [hash]: found.state };
+    return true;
+  };
+
+  const setPreparing = (on) => {
+    preparing = on;
+    paintState();
+    paintLogo(currentFields().logo);
   };
 
   const chooseLogo = async (file) => {
     choosing += 1;
     const choice = choosing;
     const token = sessionToken;
-    preparing = true;
-    if (reviewed) hideReview();
+    const current = () => token === sessionToken && choice === choosing;
+    hideReview();
     showStatus(status, "");
-    paintLogo(currentFields().logo);
+    setPreparing(true);
     const result = await normalizeLogoFile(file).catch(() => ({ ok: false, reason: "This browser could not prepare the logo." }));
-    if (token !== sessionToken || choice !== choosing) return;
+    if (!current()) return;
+    const synced = result.ok && await syncLogo(result.asset.hash, token, current);
+    if (!current()) return;
     preparing = false;
-    if (!result.ok) {
+    if (!result.ok || !synced) {
+      paintState();
       paintLogo(currentFields().logo);
-      showStatus(status, `${result.reason} The logo was not changed.`);
+      showStatus(status, `${result.reason || "The center folder could not be checked for this logo."} The logo was not changed.`);
       return;
     }
-    await syncLogo(result.asset.hash, token);
-    if (token !== sessionToken || choice !== choosing) return;
+    hideReview();
+    showStatus(status, "");
     rememberAsset(result.asset);
     draft.privateLogo = result.asset.hash;
-    if (reviewed) hideReview();
     renderLogos(result.asset.hash);
     applied = false;
     paintState();
@@ -753,7 +766,13 @@ export const createSiteDesign = ({
 
   const cancelChoice = () => {
     choosing += 1;
-    preparing = false;
+    if (preparing) setPreparing(false);
+  };
+
+  const waitForLogo = () => {
+    if (!preparing) return false;
+    showStatus(status, "Wait for the logo to finish preparing, or cancel the logo choice.");
+    return true;
   };
 
   const edited = (event) => {
@@ -820,10 +839,7 @@ export const createSiteDesign = ({
     const token = sessionToken;
     const fields = designFields(currentFields());
     const target = draft;
-    if (preparing) {
-      showStatus(status, "Wait for the logo to finish preparing, then save.");
-      return false;
-    }
+    if (waitForLogo()) return false;
     const asset = pendingAsset(fields.logo);
     const result = await Promise.resolve(onSaveDraft?.({
       session, fields, draftId: target.id, parent: target.revision, baseline: target.baseline,
@@ -855,16 +871,15 @@ export const createSiteDesign = ({
       showConflict();
       return;
     }
-    if (preparing) {
-      showStatus(status, "Wait for the logo to finish preparing, then review.");
-      return;
-    }
+    if (waitForLogo()) return;
     hideReview();
     const token = sessionToken;
+    const attempt = reviewing;
+    const current = () => token === sessionToken && attempt === reviewing && !preparing;
     const fields = designFields(currentFields());
     if (fields.logo) {
-      await syncLogo(fields.logo, token);
-      if (token !== sessionToken || !sameDesign(fields, currentFields())) return;
+      await syncLogo(fields.logo, token, current);
+      if (!current() || !sameDesign(fields, currentFields())) return;
       renderLogos(fields.logo);
       renderPreview();
     }
@@ -877,7 +892,7 @@ export const createSiteDesign = ({
       const decoded = await verifyLogoDecodes(image.bytes);
       if (!decoded.ok) problem = `This image cannot be used as a logo. ${decoded.reason}`;
     }
-    if (token !== sessionToken || !sameDesign(fields, currentFields())) return;
+    if (!current() || !sameDesign(fields, currentFields())) return;
     const changes = designChanges(session.theme || {}, fields);
     const losses = changes.length ? [...(session.losses || [])] : [];
     reviewed = Object.freeze({
@@ -975,7 +990,7 @@ export const createSiteDesign = ({
   };
 
   const confirmApply = async () => {
-    if (busy) return;
+    if (busy || waitForLogo()) return;
     if (!reviewed) {
       showStatus(status, "Review the design before applying it.");
       return;
@@ -1168,6 +1183,14 @@ export const createSiteDesign = ({
       if (session?.ready) logoFile?.click();
       return;
     }
+    if (action === "cancel-site-design-logo") {
+      event.preventDefault();
+      if (!session?.ready) return;
+      cancelChoice();
+      showStatus(status, "Cancelled the logo choice.");
+      logoChoose?.focus();
+      return;
+    }
     if (action === "remove-site-design-logo") {
       event.preventDefault();
       if (!session?.ready) return;
@@ -1267,7 +1290,7 @@ export const createSiteDesign = ({
         return;
       }
       if (retained) exportFields(retained.fields, retained.draft);
-      else exportFields(currentFields());
+      else if (!waitForLogo()) exportFields(currentFields());
       return;
     }
     if (action === "use-site-design-draft") {

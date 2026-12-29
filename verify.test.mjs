@@ -16324,7 +16324,8 @@ test("D07: a slow logo choice does not replace a later one", async (t) => {
     });
     await d07Choose(ui, await d07Png(10, 10), "slow.png");
     await first.waitForFunction(() => window.d07Held === true);
-    await ui.action("review-site-design").first().click();
+    await expect(ui.action("review-site-design").first()).toBeDisabled();
+    await ui.action("review-site-design").first().dispatchEvent("click");
     await expect(ui.status).toContainText("Wait for the logo");
     const later = await d07Pick(ui, await d07Png(20, 20), "later.png");
     await first.evaluate(() => window.d07Release());
@@ -17344,5 +17345,183 @@ test("D07 corrections: Site Design rejects a PNG with malformed pixel data", asy
     await expect.poll(() => d07Header(ui)).toBe(0);
     await ui.review();
     await expect(ui.action("confirm-site-design-apply")).toBeDisabled();
+  });
+});
+
+const d07HoldLookup = (page, only = "") => page.evaluate((wanted) => {
+  const proto = FileSystemDirectoryHandle.prototype;
+  const get = proto.getFileHandle;
+  let release;
+  const held = new Promise((done) => { release = done; });
+  const gate = window.d07Gate = { hash: "", done: false, release: () => release() };
+  proto.getFileHandle = async function gated(name, ...args) {
+    if (this.name === "images" && /^[a-f0-9]{64}$/u.test(name) && (!wanted || name === wanted) && !gate.hash) {
+      gate.hash = name;
+      await held;
+      try {
+        return await get.call(this, name, ...args);
+      } finally {
+        gate.done = true;
+      }
+    }
+    return get.call(this, name, ...args);
+  };
+}, only);
+const d07Held = async (page) => {
+  await page.waitForFunction(() => Boolean(window.d07Gate?.hash));
+  return page.evaluate(() => window.d07Gate.hash);
+};
+const d07ReleaseGate = (page) => page.evaluate(() => window.d07Gate.release());
+const d07CaptureFiles = (page) => page.evaluate(() => {
+  window.d07Files = [];
+  const create = URL.createObjectURL;
+  URL.createObjectURL = (blob) => {
+    if (blob instanceof Blob && /^application\/(json|zip)/u.test(blob.type)) {
+      window.d07Files.push({ type: blob.type, bytes: blob.arrayBuffer().then((buffer) => [...new Uint8Array(buffer)]) });
+    }
+    return create.call(URL, blob);
+  };
+});
+const d07Files = async (page) => (await page.evaluate(() => Promise.all(window.d07Files.map(async (file) => ({ type: file.type, bytes: await file.bytes })))))
+  .map((file) => ({ type: file.type, bytes: Buffer.from(file.bytes) }));
+const d07Dispatch = (control) => control.evaluate((node) => node.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+  test(`D07 follow-up: nothing is saved, reviewed or downloaded while a chosen logo is pending in ${engineName}`, async (t) => {
+    await withD06Engine(t, engineName, async ({ first, page, open }) => {
+      const ui = await open(first);
+      await ui.background.fill("#abcdef");
+      await d07CaptureFiles(first);
+      await d07CountWrites(first);
+      await d07HoldLookup(first);
+      await d07Choose(ui, await d07Png(36, 12));
+      const hash = await d07Held(first);
+      await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("Preparing the logo");
+      for (const name of ["save-site-design-draft", "review-site-design", "download-site-design"]) {
+        const control = ui.action(name).first();
+        await expect(control).toBeDisabled();
+        await ui.status.evaluate((node) => { node.textContent = ""; node.hidden = true; });
+        await d07Dispatch(control);
+        await expect(ui.status).toContainText("Wait for the logo");
+      }
+      await ui.status.evaluate((node) => { node.textContent = ""; node.hidden = true; });
+      await d07Dispatch(ui.design.locator("[data-site-design-export]"));
+      await expect(ui.status).toContainText("Wait for the logo");
+      await expect(ui.design.locator("[data-site-design-review]")).toBeHidden();
+      assert.deepEqual(await d06Records(first, "folio.design.draft.v1."), []);
+      assert.deepEqual(await d07Files(first), []);
+      assert.deepEqual(await d07Writes(first), []);
+
+      await d07ReleaseGate(first);
+      await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("36 × 12");
+      assert.equal(await d07Selected(ui), hash);
+      await expect(ui.status).toBeHidden();
+      await expect(ui.action("save-site-design-draft")).toBeEnabled();
+      assert.equal(await d07Header(ui), 1);
+      assert.match(await ui.save(), /Saved a private design draft/);
+      await first.close();
+
+      const next = await page();
+      const again = await open(next);
+      await expect(again.background).toHaveValue("#abcdef");
+      assert.equal(await d07Selected(again), hash);
+      const changes = await again.review();
+      assert.match(changes, /#abcdef/);
+      assert.match(changes, /logo/);
+      assert.match(await again.confirm(), /Applied theme\.json/);
+      assert.equal(d07Hash(await d07Read(next, `images/${hash}`)), hash);
+      const theme = JSON.parse(await d06Theme(next));
+      assert.deepEqual([theme.background, theme.logo], ["#abcdef", hash]);
+      assert.equal((await d06Records(next, "folio.design.retired.v1.")).length, 1);
+      assert.match(await again.recover(), /Restored the previous theme\.json/);
+      assert.equal(await d06Theme(next), D06_BASE);
+    });
+  });
+}
+
+test("D07 follow-up: a pending logo can be replaced, removed, cancelled or closed", async (t) => {
+  for (const mode of ["replace", "remove", "cancel", "close"]) {
+    await withD06Browser(t, chromium, async ({ first, open }) => {
+      const ui = await open(first);
+      if (mode === "remove") await d07Pick(ui, await d07Png(10, 10));
+      await d07HoldLookup(first);
+      await d07Choose(ui, await d07Png(20, 10));
+      const stale = await d07Held(first);
+      let expected = "";
+      let view = ui;
+      if (mode === "replace") expected = await d07Pick(ui, await d07Png(24, 12));
+      if (mode === "remove") await ui.action("remove-site-design-logo").click();
+      if (mode === "cancel") await ui.action("cancel-site-design-logo").click();
+      if (mode === "close") {
+        await ui.design.locator("[data-site-design-back]").click();
+        view = await open(first);
+      }
+      await d07ReleaseGate(first);
+      await first.waitForFunction(() => window.d07Gate.done === true);
+      await view.background.fill("#abcdef");
+      await view.review();
+      await expect(view.design.locator("[data-site-design-review]")).toBeVisible();
+      assert.equal(await d07Selected(view), expected, mode);
+      await expect(view.design.locator(`[data-site-design-logo][value="${stale}"]`)).toHaveCount(0);
+      await expect(view.design.locator("[data-site-design-logo-details]")).not.toContainText("Preparing");
+    });
+  }
+});
+
+test("D07 follow-up: a review in progress is dropped when a new logo is chosen", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    await ui.design.locator(`[data-site-design-logo][value="${DESIGN_SAMPLE_HASH}"]`).check();
+    await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("PNG");
+    await d07HoldLookup(first, DESIGN_SAMPLE_HASH);
+    await ui.action("review-site-design").first().click();
+    await d07Held(first);
+    const hash = await d07Pick(ui, await d07Png(18, 9));
+    await d07ReleaseGate(first);
+    await first.waitForFunction(() => window.d07Gate.done === true);
+    await ui.review();
+    await expect(ui.design.locator("[data-site-design-logo-review]")).toContainText(hash.slice(0, 12));
+  });
+});
+
+test("D07 follow-up: an earlier saved revision stays exportable while a logo is pending", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, page, open }) => {
+    const a = await open(first);
+    const second = await page();
+    const b = await open(second);
+    await a.background.fill("#111111");
+    await a.save();
+    await b.background.fill("#222222");
+    await b.save();
+    await first.close();
+    await second.close();
+    const fresh = await page();
+    const ui = await open(fresh);
+    await d07HoldLookup(fresh);
+    await d07Choose(ui, await d07Png(16, 8));
+    await d07Held(fresh);
+    const exported = await d06Download(fresh, () => ui.design.getByRole("button", { name: "Export this draft" }).click());
+    assert.equal(JSON.parse(exported).background, "#111111");
+    await d07ReleaseGate(fresh);
+    await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("16 × 8");
+  });
+});
+
+test("D07 follow-up: a read-only folder waits for the logo and then transfers it", async (t) => {
+  await withD06Browser(t, chromium, async ({ context, first, page, open }) => {
+    const tab = await d06NoLocks(context, first, page);
+    const ui = await open(tab);
+    await d07CaptureFiles(tab);
+    await d07HoldLookup(tab);
+    await d07Choose(ui, await d07Png(16, 8));
+    const hash = await d07Held(tab);
+    await d07Dispatch(ui.action("download-site-design"));
+    await expect(ui.status).toContainText("Wait for the logo");
+    assert.deepEqual(await d07Files(tab), []);
+    await d07ReleaseGate(tab);
+    await expect(ui.action("download-site-design")).toHaveText("Download design files");
+    const archive = await d07Archive(tab, () => ui.action("download-site-design").click());
+    assert.equal(d07Hash(archive[`images/${hash}`]), hash);
+    assert.equal(JSON.parse(archive["theme.json"]).logo, hash);
   });
 });

@@ -72,10 +72,16 @@ export const createSiteDesign = ({
   const syncSummaryToggle = () => {
     if (!summary || !summaryToggle) return;
     summary.classList.toggle("is-expanded", summaryExpanded);
+    if (!summaryExpanded) summary.scrollTop = 0;
+    summary.tabIndex = summaryExpanded ? 0 : -1;
     const overflows = summary.scrollHeight > summary.clientHeight + 1;
     summaryToggle.hidden = !overflows && !summaryExpanded;
     summaryToggle.setAttribute("aria-expanded", String(summaryExpanded));
     summaryToggle.textContent = summaryExpanded ? "Show less" : "Show full description";
+  };
+
+  const queueSummarySync = () => {
+    requestAnimationFrame(() => syncSummaryToggle());
   };
 
   const paintSwatches = () => {
@@ -211,6 +217,7 @@ export const createSiteDesign = ({
     setBackgroundInert(true);
     showStatus(status, "");
     summaryExpanded = false;
+    if (summary) summary.scrollTop = 0;
     if (!session?.ready) {
       if (empty) empty.hidden = false;
       if (workspace) workspace.hidden = true;
@@ -252,6 +259,7 @@ export const createSiteDesign = ({
     setBackgroundInert(false);
     showStatus(status, "");
     summaryExpanded = false;
+    if (summary) summary.scrollTop = 0;
     session = null;
     onClose?.();
   };
@@ -326,13 +334,18 @@ export const createSiteDesign = ({
     }
     if (event.target.closest("[data-site-design-summary-toggle]")) {
       summaryExpanded = !summaryExpanded;
+      if (!summaryExpanded && summary) summary.scrollTop = 0;
       syncSummaryToggle();
     }
   });
   narrowLayout.addEventListener("change", () => {
     applyPane();
-    syncSummaryToggle();
+    queueSummarySync();
   });
+  window.addEventListener("resize", queueSummarySync);
+  if (summary && typeof ResizeObserver === "function") {
+    new ResizeObserver(() => queueSummarySync()).observe(summary);
+  }
   document.addEventListener("keydown", (event) => {
     if (root.hidden) return;
     if (event.key === "Escape") {

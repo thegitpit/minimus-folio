@@ -13796,6 +13796,52 @@ const visiblePreviewPixels = (design) => design.evaluate((root) => {
   return { usable, clip: visible, scrollHeight: scroll.clientHeight };
 });
 
+const firstSummaryWord = (design) => design.evaluate((root) => {
+  const summary = root.querySelector("[data-site-design-summary]");
+  const frame = root.querySelector("[data-site-design-frame]");
+  const text = summary?.firstChild;
+  if (!summary || !text) return { uncovered: false };
+  const value = text.textContent || "";
+  const start = value.indexOf("Previewing");
+  if (start < 0) return { uncovered: false, value };
+  const range = document.createRange();
+  range.setStart(text, start);
+  range.setEnd(text, start + "Previewing".length);
+  const box = range.getBoundingClientRect();
+  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  return {
+    uncovered: Boolean(hit && (hit === summary || summary.contains(hit))),
+    iframeOverWord: hit === frame,
+    scrollTop: summary.scrollTop,
+    hit: hit ? hit.tagName : null,
+    wordTop: box.top,
+    wordBottom: box.bottom,
+  };
+});
+
+const lastSummaryLineReachable = (design) => design.evaluate((root) => {
+  const summary = root.querySelector("[data-site-design-summary]");
+  const text = summary?.firstChild;
+  if (!summary || !text) return { reachable: false };
+  summary.scrollTop = summary.scrollHeight;
+  const value = text.textContent || "";
+  const needle = "This preview does not change the center folder.";
+  const start = value.lastIndexOf(needle);
+  if (start < 0) return { reachable: false, value };
+  const range = document.createRange();
+  range.setStart(text, start);
+  range.setEnd(text, start + needle.length);
+  const box = range.getBoundingClientRect();
+  const summaryBox = summary.getBoundingClientRect();
+  const hit = document.elementFromPoint(box.left + Math.min(12, box.width / 2), box.top + box.height / 2);
+  return {
+    reachable: box.bottom > summaryBox.top && box.top < summaryBox.bottom
+      && Boolean(hit && (hit === summary || summary.contains(hit))),
+    scrollTop: summary.scrollTop,
+    hit: hit ? hit.tagName : null,
+  };
+});
+
 const headingVisibleInPreview = async (design) => {
   const preview = await visiblePreviewPixels(design);
   const heading = await design.frameLocator("[data-site-design-frame]").locator("h1").boundingBox();
@@ -13924,8 +13970,30 @@ test("D05 Site Design keeps usable controls and preview when messages and descri
   await expect(summary).toContainText(LONG_LOGO_ALT);
   await expect(summary).toContainText("This preview does not change the center folder.");
   await expect(design.getByRole("button", { name: "Show less", exact: true })).toBeVisible();
+  await design.locator("[data-site-design-frame-scroll]").evaluate((scroll) => { scroll.scrollTop = 0; });
+  await design.locator(".site-design__stage").evaluate((stage) => { stage.scrollTop = 0; });
+  await summary.evaluate((el) => { el.scrollTop = 0; });
+  const expandedWord = await firstSummaryWord(design);
+  assert.equal(expandedWord.uncovered, true, JSON.stringify(expandedWord));
+  assert.equal(expandedWord.iframeOverWord, false, JSON.stringify(expandedWord));
+  const lastLine = await lastSummaryLineReachable(design);
+  assert.equal(lastLine.reachable, true, JSON.stringify(lastLine));
+  await design.getByRole("button", { name: "Show less", exact: true }).click();
+  const collapsedWord = await firstSummaryWord(design);
+  assert.equal(collapsedWord.scrollTop, 0, JSON.stringify(collapsedWord));
+  assert.equal(collapsedWord.uncovered, true, JSON.stringify(collapsedWord));
   const expandedPreview = await visiblePreviewPixels(design);
   assert.equal(expandedPreview.usable >= 48, true, JSON.stringify(expandedPreview));
+
+  await design.getByRole("button", { name: "Settings", exact: true }).click();
+  await design.locator('[data-site-design-logo][value=""]').check();
+  await design.getByRole("button", { name: "Preview", exact: true }).click();
+  await page.setViewportSize({ width: 750, height: 850 });
+  await expect(design.getByRole("button", { name: "Show full description", exact: true })).toBeHidden();
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(design.getByRole("button", { name: "Show full description", exact: true })).toBeVisible();
+  const resizedWord = await firstSummaryWord(design);
+  assert.equal(resizedWord.uncovered, true, JSON.stringify(resizedWord));
 
   await page.setViewportSize({ width: 390, height: 844 });
   await design.getByRole("button", { name: "Settings", exact: true }).click();

@@ -6487,10 +6487,10 @@ textarea:focus-visible,
 
 .site-design__stage {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(8rem, 1fr) auto;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
 }
 
 .site-design__toolbar {
@@ -6517,6 +6517,7 @@ textarea:focus-visible,
 
 .site-design__frame-scroll {
   display: grid;
+  min-height: 0;
   overflow: auto;
   contain: paint;
   padding: 1rem;
@@ -6653,15 +6654,21 @@ textarea:focus-visible,
     font-size: 0.85rem;
   }
 
+  .site-design__stage {
+    grid-template-rows: auto minmax(8rem, 1fr) auto;
+    overflow: auto;
+  }
+
   .site-design__frame-scroll {
     min-height: 8rem;
-    height: auto;
+    height: 100%;
     padding: 0.5rem;
   }
 
   .site-design__frame {
     height: 100%;
-    min-height: 16rem;
+    max-height: 100%;
+    min-height: 0;
   }
 }
 
@@ -6687,7 +6694,13 @@ textarea:focus-visible,
     -webkit-line-clamp: 2;
   }
 
+  .site-design__stage {
+    grid-template-rows: auto minmax(8rem, 1fr) auto;
+    overflow: auto;
+  }
+
   .site-design__frame-scroll {
     min-height: 8rem;
+    height: 100%;
   }
 }

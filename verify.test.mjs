@@ -2541,6 +2541,7 @@ test("Center theme form: save writes theme.json and drops a bad color, a missing
     assert.match(read.notes.join(" "), /Other theme settings are left out/);
     const saved = await guardedThemeSave({
       filesystem,
+      repairAccepted: true,
       background: "#abcdef",
       text: "#111111",
       link: "#222222",
@@ -2672,6 +2673,8 @@ test("Browser center theme: Published page saves colors, type, and a logo hash",
   const designFromForm = page.locator("[data-site-design]");
   await expect(designFromForm).toBeVisible();
   await designFromForm.getByRole("button", { name: "Review design", exact: true }).click();
+  await expect(designFromForm.locator("[data-site-design-repair]")).toContainText("css");
+  await designFromForm.locator("[data-site-design-repair-accept]").check();
   await designFromForm.getByRole("button", { name: "Apply to this center", exact: true }).click();
   await expect(designFromForm.locator("[data-site-design-status]")).toContainText("Applied theme.json");
   await designFromForm.getByRole("button", { name: "Back to Writer", exact: true }).click();
@@ -14401,5 +14404,1043 @@ test("D06 recovery refuses a changed or corrupt backup and restores only a verif
     });
     assert.equal(restored.ok, true);
     assert.deepEqual(await readFile(join(root, "theme.json")), original);
+  });
+});
+
+const D06_THEME = Object.freeze({
+  version: 1, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "",
+});
+const D06_BASE = `${JSON.stringify(D06_THEME, null, 2)}\n`;
+const d06Json = (patch = {}) => JSON.stringify({ ...D06_THEME, ...patch });
+
+const d06Theme = (page, value) => page.evaluate(async (next) => {
+  const folder = await window.showDirectoryPicker();
+  const handle = await folder.getFileHandle("theme.json", { create: true });
+  if (next !== undefined) {
+    const writable = await handle.createWritable();
+    await writable.write(next);
+    await writable.close();
+  }
+  return (await handle.getFile()).text();
+}, value);
+
+const d06Ui = (design) => {
+  const status = design.locator("[data-site-design-status]");
+  const background = design.locator("[data-site-design-background]");
+  const action = (name) => design.locator(`[data-action="${name}"]`);
+  const review = async () => {
+    await action("review-site-design").first().click();
+    await expect(design.locator("[data-site-design-review]")).toBeVisible();
+    return design.locator("[data-site-design-changes]").textContent();
+  };
+  const confirm = async () => {
+    await action("confirm-site-design-apply").click();
+    await expect(status).toBeVisible();
+    return status.textContent();
+  };
+  return {
+    design, status, background, action, review, confirm,
+    state: () => design.locator("[data-site-design-draft-state]").textContent(),
+    save: async () => {
+      await status.evaluate((node) => { node.textContent = ""; node.hidden = true; });
+      await action("save-site-design-draft").click();
+      await expect(status).toBeVisible();
+      return status.textContent();
+    },
+    apply: async (color) => {
+      await background.fill(color);
+      await review();
+      const message = await confirm();
+      assert.match(message, /Applied theme\.json/);
+      return message;
+    },
+    recover: async () => {
+      await status.evaluate((node) => { node.textContent = ""; node.hidden = true; });
+      await action("recover-site-design").click();
+      await expect(status).toBeVisible();
+      return status.textContent();
+    },
+  };
+};
+
+const withD06Browser = async (t, engine, run, options = {}) => {
+  const server = createDemoServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => closeListeningServer(server));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await engine.launch({ timeout: 20000, env: { ...process.env, WEBKIT_SKIA_ENABLE_CPU_RENDERING: "1" } }).catch((error) => {
+    if (process.env.CI || !error.message.includes("Executable doesn't exist")) throw error;
+    return null;
+  });
+  if (!browser) return t.skip(`run: pnpm exec playwright install ${engine.name()}`);
+  t.after(() => closeBrowser(browser));
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true, hasTouch: true, ...options.context });
+  const problems = [];
+  context.on("page", (page) => page.on("pageerror", (error) => problems.push(error.message)));
+  context.on("request", (request) => {
+    if (/^https?:/u.test(request.url()) && !request.url().startsWith(origin)) problems.push(request.url());
+  });
+  if (!options.picked) {
+    await context.addInitScript(() => {
+      window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+      if (window.FileSystemFileHandle) FileSystemFileHandle.prototype.move = undefined;
+    });
+  }
+  const page = async () => {
+    const next = await context.newPage();
+    next.setDefaultTimeout(8000);
+    await next.goto(origin);
+    return next;
+  };
+  const first = await page();
+  if (!options.picked) {
+    await seedSiteDesignCenter(first);
+    await d06Theme(first, options.theme ?? D06_BASE);
+  }
+  await run({ context, first, page, origin, open: async (target) => d06Ui(await openSiteDesignFromWriter(target)) });
+  assert.deepEqual(problems, []);
+};
+
+const d06Download = async (page, trigger) => {
+  const [download] = await Promise.all([page.waitForEvent("download"), trigger()]);
+  return readFile(await download.path(), "utf8");
+};
+
+const d06DenyNextStream = (page) => page.evaluate(() => {
+  const create = FileSystemFileHandle.prototype.createWritable;
+  FileSystemFileHandle.prototype.createWritable = async function denied(...args) {
+    if (this.name === "theme.json") {
+      FileSystemFileHandle.prototype.createWritable = create;
+      throw new DOMException("Denied before opening the stream", "NotAllowedError");
+    }
+    return create.apply(this, args);
+  };
+});
+
+const d06Records = (page, prefix) => page.evaluate((start) => Object.keys(localStorage)
+  .filter((key) => key.startsWith(start))
+  .sort()
+  .map((key) => ({ key, value: JSON.parse(localStorage.getItem(key)) })), prefix);
+
+test("D06 follow-up: opening reads theme.json once and a color edit keeps an outside layout", async (t) => {
+  await withD06Browser(t, chromium, async ({ first }) => {
+    await first.locator('[data-action="articles"]:visible').click();
+    await first.getByRole("button", { name: "Open center folder", exact: true }).click();
+    if (!await first.locator("[data-articles-dialog]").evaluate((dialog) => dialog.open)) {
+      await first.locator('[data-action="articles"]:visible').click();
+    }
+    await expect(first.locator("[data-center-theme-background]")).toHaveValue("#f2ead3");
+    await first.evaluate((next) => {
+      const get = FileSystemFileHandle.prototype.getFile;
+      window.themeReads = 0;
+      FileSystemFileHandle.prototype.getFile = async function counted(...args) {
+        if (this.name === "theme.json") {
+          window.themeReads += 1;
+          if (window.themeReads === 2) {
+            const writable = await this.createWritable();
+            await writable.write(next);
+            await writable.close();
+          }
+        }
+        return get.apply(this, args);
+      };
+    }, d06Json({ layout: "sidebar" }));
+    await first.getByRole("button", { name: "Site Design", exact: true }).click();
+    const design = first.locator("[data-site-design]");
+    await expect(design).toBeVisible();
+    assert.equal(await first.evaluate(() => window.themeReads), 1);
+    const ui = d06Ui(design);
+    assert.equal(JSON.parse(await d06Theme(first)).layout, "sidebar");
+    await ui.background.fill("#abcdef");
+    assert.doesNotMatch(await ui.review(), /layout/);
+    assert.match(await ui.confirm(), /changed after/);
+    assert.equal(await d06Theme(first), d06Json({ layout: "sidebar" }));
+    await ui.action("reload-site-design").click();
+    await expect(design.locator("[data-site-design-layout]")).toHaveValue("sidebar");
+  });
+});
+
+test("D06 follow-up: recovery stays bound to the operation the tab showed", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, page, open }) => {
+    const a = await open(first);
+    await a.apply("#abcdef");
+    const second = await page();
+    const b = await open(second);
+    await b.apply("#eeffcc");
+    const green = await d06Theme(first);
+    const message = await a.recover();
+    assert.doesNotMatch(message, /Restored the previous theme\.json/);
+    assert.match(message, /left unchanged/);
+    assert.equal(await d06Theme(first), green);
+    assert.match(await b.recover(), /Restored the previous theme\.json/);
+    assert.equal(JSON.parse(await d06Theme(first)).background, "#abcdef");
+  });
+});
+
+test("D06 follow-up: a denied recovery or second Apply keeps the last usable backup", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    await ui.apply("#abcdef");
+    const applied = await d06Theme(first);
+    await d06DenyNextStream(first);
+    assert.doesNotMatch(await ui.recover(), /Restored the previous theme\.json/);
+    assert.equal(await d06Theme(first), applied);
+    await d06DenyNextStream(first);
+    await ui.background.fill("#ffccdd");
+    await ui.review();
+    assert.match(await ui.confirm(), /unchanged/);
+    assert.equal(await d06Theme(first), applied);
+    await expect(ui.background).toHaveValue("#ffccdd");
+    await expect(ui.design.locator("[data-site-design-review]")).toBeHidden();
+    assert.match(await ui.recover(), /Restored the previous theme\.json/);
+    assert.equal(await d06Theme(first), D06_BASE);
+  });
+});
+
+test("D06 follow-up: a failed receipt after commit still reports the verified design and allows recovery", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    let ui = await open(first);
+    await first.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function limited(key, value) {
+        if (key.startsWith("folio.design.backup.") && JSON.parse(value).appliedBytes) {
+          throw new DOMException("No more room", "QuotaExceededError");
+        }
+        return set.call(this, key, value);
+      };
+    });
+    await ui.background.fill("#abcdef");
+    await ui.review();
+    const message = await ui.confirm();
+    assert.match(message, /Applied theme\.json/);
+    assert.match(message, /receipt/);
+    assert.equal(JSON.parse(await d06Theme(first)).background, "#abcdef");
+    await ui.design.locator("[data-site-design-back]").click();
+    ui = await open(first);
+    assert.match(await ui.recover(), /Restored the previous theme\.json/);
+    assert.equal(await d06Theme(first), D06_BASE);
+  });
+});
+
+test("D06 follow-up: a close that commits and then throws is recoverable, and a mismatch is exportable", async (t) => {
+  for (const mode of ["close", "mismatch"]) {
+    await withD06Browser(t, chromium, async ({ first, open }) => {
+      const ui = await open(first);
+      await first.evaluate((kind) => {
+        const create = FileSystemFileHandle.prototype.createWritable;
+        FileSystemFileHandle.prototype.createWritable = async function faulty(...args) {
+          const writable = await create.apply(this, args);
+          if (this.name === "theme.json") {
+            FileSystemFileHandle.prototype.createWritable = create;
+            const close = writable.close.bind(writable);
+            writable.close = async () => {
+              await close();
+              if (kind === "close") throw new Error("close failed");
+              const fresh = await create.call(this);
+              await fresh.write('{"version":1,"background":"#bbccdd"}');
+              await fresh.close();
+            };
+          }
+          return writable;
+        };
+      }, mode);
+      await ui.background.fill("#abcdef");
+      await ui.review();
+      const message = await ui.confirm();
+      await expect(ui.action("confirm-site-design-apply")).toBeHidden();
+      if (mode === "close") {
+        assert.match(message, /on disk/);
+        assert.equal(JSON.parse(await d06Theme(first)).background, "#abcdef");
+        assert.match(await ui.recover(), /Restored the previous theme\.json/);
+        assert.equal(await d06Theme(first), D06_BASE);
+      } else {
+        assert.match(message, /different/);
+        await expect(ui.action("recover-site-design")).toBeHidden();
+        const exported = await d06Download(first, () => ui.action("export-site-design-backup").click());
+        assert.equal(exported, D06_BASE);
+        assert.equal(await d06Theme(first), '{"version":1,"background":"#bbccdd"}');
+      }
+    });
+  }
+});
+
+test("D06 follow-up: a no-op review keeps bytes and a lossy repair needs informed review", async (t) => {
+  const input = d06Json({ customNote: "preserve me" });
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    assert.match(await ui.review(), /No design fields changed/);
+    assert.match(await ui.confirm(), /No file was written/);
+    assert.equal(await d06Theme(first), input);
+    await ui.background.fill("#abcdef");
+    await ui.review();
+    await expect(ui.design.locator("[data-site-design-repair]")).toContainText("customNote");
+    await expect(ui.action("confirm-site-design-apply")).toBeDisabled();
+    assert.equal(await d06Theme(first), input);
+    await ui.design.locator("[data-site-design-repair-accept]").check();
+    assert.match(await ui.confirm(), /Applied theme\.json/);
+    const written = JSON.parse(await d06Theme(first));
+    assert.equal(written.background, "#abcdef");
+    assert.equal(Object.hasOwn(written, "customNote"), false);
+    assert.match(await ui.recover(), /Restored the previous theme\.json/);
+    assert.equal(await d06Theme(first), input);
+  }, { theme: input });
+});
+
+test("D06 follow-up: repeated saves supersede one draft and Apply retires it", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    let ui = await open(first);
+    assert.equal(await ui.state(), "No changes");
+    await ui.background.fill("#ccddee");
+    assert.equal(await ui.state(), "Unsaved draft");
+    assert.match(await ui.save(), /Saved a private design draft/);
+    assert.equal(await ui.state(), "Saved in this browser");
+    await ui.background.fill("#abcdef");
+    assert.match(await ui.save(), /Saved a private design draft/);
+    await ui.design.locator("[data-site-design-back]").click();
+    ui = await open(first);
+    await expect(ui.background).toHaveValue("#abcdef");
+    assert.equal(await ui.state(), "Saved in this browser");
+    await expect(ui.design.locator("[data-site-design-drafts]")).toBeHidden();
+    await ui.review();
+    assert.match(await ui.confirm(), /Applied theme\.json/);
+    assert.equal(await ui.state(), "Applied design");
+    assert.match(await ui.review(), /No design fields changed/);
+    await ui.design.locator("[data-site-design-back]").click();
+    ui = await open(first);
+    await expect(ui.background).toHaveValue("#abcdef");
+    assert.equal(await ui.state(), "No changes");
+    await expect(ui.design.locator("[data-site-design-conflict]")).toBeHidden();
+  });
+});
+
+test("D06 follow-up: an explicitly empty logo survives resume", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    let ui = await open(first);
+    await expect(ui.design.locator("[data-site-design-logo]:checked")).toHaveValue(DESIGN_SAMPLE_HASH);
+    await ui.design.locator("[data-site-design-logo]").first().check();
+    await ui.save();
+    await ui.design.locator("[data-site-design-back]").click();
+    ui = await open(first);
+    await expect(ui.design.locator("[data-site-design-logo]:checked")).toHaveValue("");
+  }, { theme: d06Json({ logo: DESIGN_SAMPLE_HASH }) });
+});
+
+test("D06 follow-up: reload keeps the user's proposal for export", async (t) => {
+  for (const saved of [true, false]) {
+    await withD06Browser(t, chromium, async ({ first, open }) => {
+      const ui = await open(first);
+      await ui.background.fill("#abcdef");
+      if (saved) await ui.save();
+      await ui.review();
+      await d06Theme(first, d06Json({ background: "#ffeedd" }));
+      assert.match(await ui.confirm(), /changed after/);
+      await ui.action("reload-site-design").click();
+      await expect(ui.background).toHaveValue("#ffeedd");
+      const exported = await d06Download(first, () => ui.design.locator("[data-site-design-export]").click());
+      assert.equal(JSON.parse(exported).background, "#abcdef");
+      await ui.action("reconcile-site-design").first().click();
+      await expect(ui.background).toHaveValue("#abcdef");
+      await expect(ui.design.locator("[data-site-design-changes]")).toContainText("#ffeedd → #abcdef");
+      assert.match(await ui.confirm(), /Applied theme\.json/);
+      assert.equal(JSON.parse(await d06Theme(first)).background, "#abcdef");
+    });
+  }
+});
+
+test("D06 follow-up: the Published page form keeps its opening baseline", async (t) => {
+  await withD06Browser(t, chromium, async ({ first }) => {
+    await first.locator('[data-action="articles"]:visible').click();
+    await first.getByRole("button", { name: "Open center folder", exact: true }).click();
+    if (!await first.locator("[data-articles-dialog]").evaluate((dialog) => dialog.open)) {
+      await first.locator('[data-action="articles"]:visible').click();
+    }
+    const field = first.locator("[data-center-theme-background]");
+    await expect(field).toHaveValue("#f2ead3");
+    await field.fill("#abcdef");
+    const outside = d06Json({ layout: "sidebar" });
+    await d06Theme(first, outside);
+    await first.locator("[data-action='save-center-theme']").click();
+    const design = first.locator("[data-site-design]");
+    await expect(design).toBeVisible();
+    await expect(design.locator("[data-site-design-conflict]")).toBeVisible();
+    await expect(design.locator("[data-site-design-conflict-changes]")).toContainText("layout: stack → sidebar");
+    await expect(design.locator("[data-action='confirm-site-design-apply']")).toBeHidden();
+    assert.equal(await d06Theme(first), outside);
+  });
+});
+
+test("D06 follow-up: a stale draft reopened in landscape shows its conflict controls", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, page, open }) => {
+    const ui = await open(first);
+    await ui.background.fill("#abcdef");
+    await ui.save();
+    await first.close();
+    const next = await page();
+    await d06Theme(next, d06Json({ layout: "sidebar" }));
+    await next.setViewportSize({ width: 568, height: 320 });
+    const again = await open(next);
+    const conflict = again.design.locator("[data-site-design-conflict]");
+    await expect(conflict).toBeVisible();
+    for (const [width, height] of [[568, 320], [320, 568], [390, 844], [1280, 800], [568, 320]]) {
+      await next.setViewportSize({ width, height });
+      await expect(conflict).toBeVisible();
+      for (const name of ["reload-site-design", "keep-site-design-draft"]) {
+        const control = conflict.locator(`[data-action="${name}"]`);
+        await control.scrollIntoViewIfNeeded();
+        await control.click({ trial: true });
+        assert.ok((await control.boundingBox()).height >= 44);
+      }
+      const overflow = await again.design.locator(".site-design__inspector").evaluate((node) => node.scrollWidth - node.clientWidth);
+      assert.equal(overflow, 0);
+    }
+    await conflict.locator("[data-action='return-site-design-fields']").tap();
+    await expect(conflict).toBeHidden();
+    await expect(again.background).toBeVisible();
+    await expect(again.action("save-site-design-draft")).toBeVisible();
+  });
+});
+
+const d06MemoryStorage = (hook) => {
+  const map = new Map();
+  return {
+    map,
+    get length() { return map.size; },
+    key: (index) => [...map.keys()][index] ?? null,
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => {
+      hook?.(key, value);
+      map.set(key, String(value));
+    },
+    removeItem: (key) => map.delete(key),
+  };
+};
+
+test("D06 follow-up: interleaved draft writes and retirements keep independent revisions", async () => {
+  const { createDesignStore, draftRecord, baselineFromRead } = await import("./ui/design-session.js");
+  const baseline = await baselineFromRead({ bytes: new TextEncoder().encode(D06_BASE) });
+  const record = (background, extra = {}) => draftRecord({ centerId: "c1", baseline, design: { ...D06_THEME, background }, ...extra });
+  let interleave = null;
+  const storage = d06MemoryStorage(() => {
+    const run = interleave;
+    interleave = null;
+    run?.();
+  });
+  const left = createDesignStore(storage);
+  const right = createDesignStore(storage);
+  const a = await record("#abcdef");
+  const b = await record("#ffeedd");
+  interleave = () => right.writeDraft("c1", b);
+  left.writeDraft("c1", a);
+  assert.deepEqual(left.listDrafts("c1").map((row) => row.design.background).sort(), ["#abcdef", "#ffeedd"]);
+
+  const a2 = await record("#111111", { draftId: a.draftId, parent: a.revision });
+  const a3 = await record("#222222", { draftId: a.draftId, parent: a.revision });
+  interleave = () => right.writeDraft("c1", a3);
+  left.writeDraft("c1", a2);
+  assert.deepEqual(left.listDrafts("c1").map((row) => row.design.background).sort(), ["#111111", "#222222", "#ffeedd"]);
+
+  const a4 = await record("#333333", { draftId: a.draftId, parent: a2.revision });
+  interleave = () => right.writeDraft("c1", a4);
+  left.retireDraft("c1", a.draftId, a2.revision);
+  assert.deepEqual(left.listDrafts("c1").map((row) => row.design.background).sort(), ["#222222", "#333333", "#ffeedd"]);
+  left.retireDraft("c1", a.draftId, a4.revision);
+  assert.deepEqual(left.listDrafts("c1").map((row) => row.design.background).sort(), ["#222222", "#ffeedd"]);
+  assert.deepEqual(left.listDrafts("c2"), []);
+});
+
+for (const engineName of ["chromium", "firefox"]) {
+  test(`D06 follow-up: simultaneous saves in ${engineName} keep both drafts across ten trials`, async (t) => {
+    const engine = (await import("@playwright/test"))[engineName];
+    await withD06Browser(t, engine, async ({ context, first, page, open }) => {
+      await first.close();
+      for (let trial = 0; trial < 10; trial += 1) {
+        const left = await page();
+        await left.evaluate(() => localStorage.clear());
+        const right = await page();
+        const [a, b] = trial % 2
+          ? await Promise.all([open(left), open(right)])
+          : [await open(left), await open(right)];
+        await a.background.fill("#abcdef");
+        await b.background.fill("#ffeedd");
+        const messages = await Promise.all([a.save(), b.save()]);
+        for (const message of messages) assert.match(message, /Saved a private design draft/);
+        await left.close();
+        await right.close();
+        const fresh = await page();
+        const rows = (await d06Records(fresh, "folio.design.draft.v1.")).map((row) => row.value);
+        assert.equal(rows.length, 2, `trial ${trial}`);
+        assert.equal(new Set(rows.map((row) => row.centerId)).size, 1);
+        assert.equal(new Set(rows.map((row) => row.draftId)).size, 2);
+        assert.deepEqual(rows.map((row) => row.design.background).sort(), ["#abcdef", "#ffeedd"]);
+        for (const row of rows) {
+          assert.equal(row.version, 1);
+          assert.equal(Buffer.from(row.baseline.bytes, "base64").toString(), D06_BASE);
+          assert.equal(row.baseline.digest, createHash("sha256").update(D06_BASE).digest("hex"));
+          const { version: _version, ...fields } = D06_THEME;
+          assert.deepEqual({ ...row.design, background: D06_THEME.background }, fields);
+        }
+        const ui = await open(fresh);
+        const shown = await ui.background.inputValue();
+        const other = shown === "#abcdef" ? "#ffeedd" : "#abcdef";
+        const list = ui.design.locator("[data-site-design-drafts]");
+        await expect(list).toContainText(other);
+        const exported = await d06Download(fresh, () => list.getByRole("button", { name: "Export this draft" }).click());
+        assert.equal(JSON.parse(exported).background, other);
+        await list.getByRole("button", { name: "Open this draft" }).click();
+        await expect(ui.background).toHaveValue(other);
+        await expect(list).toContainText(shown);
+        assert.equal(await d06Theme(fresh), D06_BASE);
+        await fresh.close();
+      }
+      assert.equal(context.pages().length, 0);
+    });
+  });
+}
+
+test("D06 follow-up: racing Apply in two tabs writes once and the loser keeps its draft", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, page, open }) => {
+    const second = await page();
+    const a = await open(first);
+    const b = await open(second);
+    await a.background.fill("#abcdef");
+    await b.background.fill("#ffeedd");
+    await Promise.all([a.review(), b.review()]);
+    const messages = await Promise.all([a.confirm(), b.confirm()]);
+    assert.equal(messages.filter((message) => message.includes("Applied theme.json")).length, 1);
+    const loserIndex = messages.findIndex((message) => message.includes("changed after"));
+    assert.notEqual(loserIndex, -1);
+    const [loser, loserPage, color] = loserIndex === 0 ? [a, first, "#abcdef"] : [b, second, "#ffeedd"];
+    const winner = await d06Theme(first);
+    await loser.action("keep-site-design-draft").click();
+    await expect(loser.status).toContainText("Kept this private draft");
+    assert.equal(await loser.state(), "Conflict");
+    await loser.action("review-site-design").first().click();
+    await expect(loser.design.locator("[data-site-design-conflict]")).toBeVisible();
+    await loserPage.close();
+    const fresh = await page();
+    const ui = await open(fresh);
+    await expect(ui.background).toHaveValue(color);
+    await expect(ui.design.locator("[data-site-design-conflict]")).toBeVisible();
+    assert.equal(await d06Theme(fresh), winner);
+  });
+});
+
+test("D06 follow-up: storage quota and backup failures keep the edits and the folder", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    await first.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function full(key, value) {
+        if (key.startsWith("folio.design.")) throw new DOMException("full", "QuotaExceededError");
+        return set.call(this, key, value);
+      };
+    });
+    await ui.background.fill("#abcdef");
+    assert.match(await ui.save(), /could not be saved/);
+    assert.equal(await ui.state(), "Unsaved draft");
+    const exported = await d06Download(first, () => ui.design.locator("[data-site-design-export]").click());
+    assert.equal(JSON.parse(exported).background, "#abcdef");
+    await ui.review();
+    assert.match(await ui.confirm(), /could not be backed up/);
+    assert.equal(await d06Theme(first), D06_BASE);
+    await expect(ui.background).toHaveValue("#abcdef");
+  });
+});
+
+test("D06 follow-up: an unsupported original still exports the user's draft", async (t) => {
+  const future = '{"version":2,"brand":{"name":"Future"}}';
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    await ui.background.fill("#abcdef");
+    await ui.save();
+    const exported = await d06Download(first, () => ui.design.locator("[data-site-design-export]").click());
+    assert.equal(JSON.parse(exported).background, "#abcdef");
+    assert.equal(await d06Download(first, () => ui.action("download-site-design").click()), future);
+    await ui.review();
+    await expect(ui.action("confirm-site-design-apply")).toBeHidden();
+    assert.equal(await d06Theme(first), future);
+  }, { theme: future });
+});
+
+test("D06 follow-up: a delayed save or Apply does not reach another folder with the same name", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await first.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      const other = await (await root.getDirectoryHandle("other", { create: true })).getDirectoryHandle("Sample center", { create: true });
+      const copy = async (from, to) => {
+        for await (const [name, handle] of from.entries()) {
+          if (handle.kind === "directory") {
+            await copy(handle, await to.getDirectoryHandle(name, { create: true }));
+            continue;
+          }
+          const writable = await (await to.getFileHandle(name, { create: true })).createWritable();
+          await writable.write(await handle.getFile());
+          await writable.close();
+        }
+      };
+      await copy(await root.getDirectoryHandle("Sample center"), other);
+      window.useOtherFolder = () => { window.showDirectoryPicker = async () => other; };
+      window.readFolder = async (which) => {
+        const folder = which === "other" ? other : await root.getDirectoryHandle("Sample center");
+        return (await (await folder.getFileHandle("theme.json")).getFile()).text();
+      };
+    });
+    const ui = await open(first);
+    await ui.background.fill("#abcdef");
+    await ui.review();
+    await first.evaluate(async () => {
+      let release;
+      const held = new Promise((done) => { release = done; });
+      window.releaseLock = release;
+      await new Promise((started) => {
+        navigator.locks.request("minimus-folio:center-write", () => { started(); return held; });
+      });
+    });
+    await ui.action("confirm-site-design-apply").click();
+    await first.evaluate(() => {
+      window.useOtherFolder();
+      document.querySelector("[data-action='open-center-folder']").click();
+    });
+    await expect(ui.design).toBeHidden();
+    await first.evaluate(() => window.releaseLock());
+    await first.waitForTimeout(300);
+    assert.equal(await first.evaluate(() => window.readFolder("first")), D06_BASE);
+    assert.equal(await first.evaluate(() => window.readFolder("other")), D06_BASE);
+    const next = await open(first);
+    await expect(next.background).toHaveValue("#f2ead3");
+    await expect(next.status).toBeHidden();
+    await next.apply("#ffeedd");
+    assert.equal(await first.evaluate(() => window.readFolder("first")), D06_BASE);
+    assert.equal(JSON.parse(await first.evaluate(() => window.readFolder("other"))).background, "#ffeedd");
+  });
+});
+
+test("D06 follow-up: closing during a delayed open leaves Site Design closed", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    await ui.background.fill("#abcdef");
+    await ui.review();
+    await d06Theme(first, d06Json({ layout: "sidebar" }));
+    await ui.confirm();
+    await first.evaluate(() => {
+      const get = FileSystemFileHandle.prototype.getFile;
+      let release;
+      const held = new Promise((done) => { release = done; });
+      window.releaseRead = release;
+      FileSystemFileHandle.prototype.getFile = async function delayed(...args) {
+        if (this.name === "theme.json") {
+          FileSystemFileHandle.prototype.getFile = get;
+          await held;
+        }
+        return get.apply(this, args);
+      };
+    });
+    await ui.action("reload-site-design").click();
+    await ui.design.locator("[data-site-design-back]").click();
+    await first.evaluate(() => window.releaseRead());
+    await first.waitForTimeout(200);
+    await expect(ui.design).toBeHidden();
+    await expect(ui.status).toBeHidden();
+    const again = await open(first);
+    await expect(again.status).toBeHidden();
+    await expect(again.design.locator("[data-site-design-layout]")).toHaveValue("sidebar");
+  });
+});
+
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+  test(`D06 follow-up: a picked folder in ${engineName} saves a local draft and rebinds only on request`, async (t) => {
+    const engine = (await import("@playwright/test"))[engineName];
+    await withD06Browser(t, engine, async ({ first, page }) => {
+      const pick = async (target) => {
+        await revealWriterArticles(target);
+        await target.locator('[data-action="articles"]:visible').click();
+        await target.locator("input[webkitdirectory]").first().setInputFiles(resolve("demo/sample-center"));
+        await expect(target.locator("[data-writer-title]")).toBeVisible();
+        if (!await target.locator("[data-articles-dialog]").evaluate((dialog) => dialog.open)) {
+          await revealWriterArticles(target);
+          await target.locator('[data-action="articles"]:visible').click();
+        }
+        await target.getByRole("button", { name: "Site Design", exact: true }).click();
+        const design = target.locator("[data-site-design]");
+        await expect(design).toBeVisible();
+        return d06Ui(design);
+      };
+      const ui = await pick(first);
+      const initial = await ui.background.inputValue();
+      await ui.background.fill("#abcdef");
+      assert.match(await ui.save(), /Saved a private design draft/);
+      await ui.review();
+      await expect(ui.action("confirm-site-design-apply")).toBeHidden();
+      await ui.design.locator("[data-site-design-return-fields]").click();
+      await expect(ui.action("recover-site-design")).toBeHidden();
+      assert.equal(JSON.parse(await d06Download(first, () => ui.action("download-site-design").click())).background, "#abcdef");
+      await first.close();
+      const next = await page();
+      const again = await pick(next);
+      await expect(again.background).toHaveValue(initial);
+      await again.design.getByRole("button", { name: "Use this draft here" }).click();
+      await expect(again.background).toHaveValue("#abcdef");
+      const exported = await d06Download(next, () => again.design.locator("[data-site-design-export]").click());
+      assert.equal(JSON.parse(exported).background, "#abcdef");
+    }, { picked: true });
+  });
+}
+
+test("D06 follow-up: review stays usable through rotation, keyboard and touch", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    await ui.background.fill("#abcdef");
+    await ui.design.locator("[data-site-design-logo]").last().check();
+    await ui.action("review-site-design").first().focus();
+    await first.keyboard.press("Enter");
+    const review = ui.design.locator("[data-site-design-review]");
+    await expect(review).toBeVisible();
+    await expect(review.locator("h2")).toBeFocused();
+    for (const [width, height] of [[390, 844], [568, 320], [320, 568]]) {
+      await first.setViewportSize({ width, height });
+      await expect(review).toBeVisible();
+      await expect(review.locator("[data-site-design-warning]")).toContainText("Pause it before applying");
+      const confirm = ui.action("confirm-site-design-apply");
+      await confirm.focus();
+      await expect(confirm).toBeInViewport();
+      await confirm.click({ trial: true });
+      const overflow = await ui.design.locator(".site-design__inspector").evaluate((node) => node.scrollWidth - node.clientWidth);
+      assert.equal(overflow, 0);
+    }
+    await review.locator("[data-site-design-return-fields]").tap();
+    await expect(review).toBeHidden();
+    await expect(ui.background).toBeVisible();
+    assert.equal(await d06Theme(first), D06_BASE);
+  });
+});
+
+const d06FakePort = (initial, mode = "ok") => {
+  const state = { disk: initial == null ? null : Buffer.from(initial), opens: 0, permission: "granted" };
+  const handle = {
+    queryPermission: async () => state.permission,
+    getDirectoryHandle: async () => ({
+      async *entries() {},
+      getFileHandle: async () => { throw new DOMException("missing", "NotFoundError"); },
+    }),
+    getFileHandle: async (name, { create } = {}) => {
+      if (name !== "theme.json") throw new Error(name);
+      if (!state.disk) {
+        if (!create) throw new DOMException("missing", "NotFoundError");
+        state.disk = Buffer.alloc(0);
+      }
+      return {
+        getFile: async () => ({ arrayBuffer: async () => Buffer.from(state.disk) }),
+        createWritable: async () => {
+          state.opens += 1;
+          if (mode === "denied") throw new DOMException("denied", "NotAllowedError");
+          let staged;
+          return {
+            write: async (bytes) => { staged = Buffer.from(bytes); },
+            close: async () => {
+              if (mode === "closeBefore") throw new Error("close");
+              state.disk = mode === "mismatch" ? Buffer.from("other bytes") : staged;
+              if (mode === "closeAfter") throw new Error("close");
+            },
+            abort: async () => {},
+          };
+        },
+      };
+    },
+  };
+  return { state, filesystem: centerFolderApi.createFileSystemAccessPort(handle) };
+};
+
+const d06Writer = async (filesystem, store, centerId = "c1") => {
+  const { backupRecord, recoveryPointFor, validateBackupRecord } = await import("./ui/design-session.js");
+  return {
+    filesystem, centerId, destinationVerified: true, requireBackup: true, requireProposal: true,
+    guard: async () => "",
+    saveBackup: async (operation) => store.writeBackup(centerId, await backupRecord({
+      centerId, operationId: operation.operationId, kind: operation.kind, baseline: operation,
+      proposedBytes: operation.proposedBytes, proposedDigest: operation.proposedDigest,
+      sourceOperationId: operation.sourceOperationId, order: (store.listOperations(centerId)[0]?.order || 0) + 1,
+    })),
+    finishBackup: (operation, receipt) => store.finishBackup(centerId, operation.operationId, receipt),
+    abortBackup: (operation) => store.abortBackup(centerId, operation.operationId),
+    readOperation: (id) => store.readOperation(centerId, id),
+    validateOperation: (record) => validateBackupRecord(record, centerId),
+    currentOperation: (live) => recoveryPointFor(store.listOperations(centerId), live),
+  };
+};
+
+const d06Proposal = async (filesystem, patch) => {
+  const { baseline } = await centerFolderApi.readCenterThemeSnapshot(filesystem);
+  const { version: _version, ...fields } = { ...D06_THEME, ...patch };
+  const compiled = compileCenterTheme({ ...fields, imageHashes: [] });
+  return { ...fields, expected: baseline, reviewedBytes: compiled.bytes, reviewedDigest: createHash("sha256").update(compiled.bytes).digest("hex") };
+};
+
+test("D06 follow-up: the browser port refuses incomplete, unpermitted and stale proposals", async () => {
+  const { createDesignStore } = await import("./ui/design-session.js");
+  const store = createDesignStore(d06MemoryStorage());
+  const { state, filesystem } = d06FakePort(D06_BASE);
+  const writer = await d06Writer(filesystem, store);
+  const proposal = await d06Proposal(filesystem, { background: "#abcdef" });
+  const apply = (extra) => centerFolderApi.applyCenterDesign({ ...proposal, ...writer, ...extra });
+  for (const missing of [{ reviewedBytes: null }, { reviewedDigest: null }, { centerId: null }, { guard: null }, { expected: null }]) {
+    const result = await apply(missing);
+    assert.equal(result.ok, false);
+    assert.equal(result.wrote, false);
+  }
+  assert.match((await apply({ reviewedDigest: "0".repeat(64) })).error, /changed after review/);
+  state.permission = "denied";
+  assert.match((await apply({})).error, /permission/);
+  state.permission = "granted";
+  let calls = 0;
+  assert.match((await apply({ guard: async () => (calls += 1) > 1 ? "session ended" : "" })).error, /session ended/);
+  assert.equal(state.opens, 0);
+  assert.equal(state.disk.toString(), D06_BASE);
+  const ok = await apply({});
+  assert.equal(ok.ok, true);
+  assert.equal(state.opens, 1);
+  const record = store.readOperation("c1", ok.operationId);
+  assert.equal(Buffer.from(record.bytes, "base64").toString(), D06_BASE);
+  assert.equal(Buffer.from(record.proposedBytes, "base64").toString(), state.disk.toString());
+  assert.equal(record.receipt.appliedDigest, ok.digest);
+});
+
+test("D06 follow-up: the browser port classifies failed writes and keeps the operation record", async () => {
+  const { createDesignStore } = await import("./ui/design-session.js");
+  for (const [mode, initial, outcome] of [
+    ["denied", D06_BASE, "verified-original"],
+    ["closeBefore", D06_BASE, "verified-original"],
+    ["closeAfter", D06_BASE, "verified-proposed"],
+    ["mismatch", D06_BASE, "different"],
+    ["denied", null, "empty"],
+  ]) {
+    const store = createDesignStore(d06MemoryStorage());
+    const { filesystem } = d06FakePort(initial, mode);
+    const result = await centerFolderApi.applyCenterDesign({
+      ...await d06Proposal(filesystem, { background: "#abcdef" }), ...await d06Writer(filesystem, store),
+    });
+    assert.equal(result.ok, false, mode);
+    assert.equal(result.outcome, outcome, mode);
+    const [record] = store.listOperations("c1");
+    assert.equal(record.state, initial == null ? "absent" : "present");
+    assert.equal(record.aborted, outcome === "verified-original", mode);
+    if (outcome === "verified-proposed") assert.equal(record.receipt.outcome, "closed-with-error");
+    if (initial != null) assert.equal(Buffer.from(record.bytes, "base64").toString(), initial);
+  }
+});
+
+test("D06 follow-up: recovery checks the chosen operation and preserves absence", async () => {
+  const { createDesignStore, recoveryPointFor } = await import("./ui/design-session.js");
+  const storage = d06MemoryStorage();
+  const store = createDesignStore(storage);
+  const { state, filesystem } = d06FakePort(D06_BASE);
+  const writer = await d06Writer(filesystem, store);
+  const first = await centerFolderApi.applyCenterDesign({ ...await d06Proposal(filesystem, { background: "#abcdef" }), ...writer });
+  const second = await centerFolderApi.applyCenterDesign({ ...await d06Proposal(filesystem, { background: "#eeffcc" }), ...writer });
+  const green = state.disk.toString();
+  const opens = state.opens;
+  assert.equal((await centerFolderApi.recoverCenterDesign({ ...writer, operationId: first.operationId })).ok, false);
+  assert.equal((await centerFolderApi.recoverCenterDesign({ ...writer, operationId: "" })).ok, false);
+  const key = `folio.design.backup.v1.c1/${second.operationId}`;
+  const good = storage.getItem(key);
+  for (const patch of [{ bytes: Buffer.from("damaged").toString("base64") }, { bytes: "%%%" }, { centerId: "c2" }, { proposedBytes: Buffer.from("{}").toString("base64") }]) {
+    storage.setItem(key, JSON.stringify({ ...JSON.parse(good), ...patch }));
+    assert.equal((await centerFolderApi.recoverCenterDesign({ ...writer, operationId: second.operationId })).ok, false);
+  }
+  storage.setItem(key, good);
+  assert.equal(state.opens, opens);
+  assert.equal(state.disk.toString(), green);
+  const restored = await centerFolderApi.recoverCenterDesign({ ...writer, operationId: second.operationId });
+  assert.equal(restored.ok, true);
+  assert.equal(JSON.parse(state.disk.toString()).background, "#abcdef");
+  assert.equal(storage.getItem(key), good);
+  const recovery = store.readOperation("c1", restored.operationId);
+  assert.equal(recovery.kind, "recover");
+  assert.equal(recovery.sourceOperationId, second.operationId);
+  assert.equal(Buffer.from(recovery.bytes, "base64").toString(), green);
+
+  const empty = d06FakePort(null);
+  const absentStore = createDesignStore(d06MemoryStorage());
+  const absentWriter = await d06Writer(empty.filesystem, absentStore);
+  const created = await centerFolderApi.applyCenterDesign({ ...await d06Proposal(empty.filesystem, { background: "#abcdef" }), ...absentWriter });
+  assert.equal(created.ok, true);
+  const { baseline } = await centerFolderApi.readCenterThemeSnapshot(empty.filesystem);
+  assert.equal(recoveryPointFor(absentStore.listOperations("c1"), baseline).state, "absent");
+  const before = empty.state.disk.toString();
+  assert.match((await centerFolderApi.recoverCenterDesign({ ...absentWriter, operationId: created.operationId })).error, /absent/);
+  assert.equal(empty.state.disk.toString(), before);
+});
+
+test("D06 follow-up: the fallback port without Web Locks serializes two Apply attempts", async () => {
+  const { createDesignStore } = await import("./ui/design-session.js");
+  await withCenterFixture(async (folder) => {
+    await writeFile(join(folder, "theme.json"), D06_BASE);
+    const filesystem = createNodeCenterFilesystem(folder);
+    const writer = await d06Writer(filesystem, createDesignStore(d06MemoryStorage()));
+    const [a, b] = await Promise.all([d06Proposal(filesystem, { background: "#abcdef" }), d06Proposal(filesystem, { background: "#ffeedd" })]);
+    const results = await Promise.all([a, b].map((proposal) => centerFolderApi.applyCenterDesign({ ...proposal, ...writer })));
+    assert.equal(results.filter((result) => result.ok).length, 1);
+    assert.equal(results.filter((result) => result.stale).length, 1);
+  });
+});
+
+test("D06 follow-up: draft work leaves an active watcher idle and Apply publishes only the design", async (t) => {
+  await withPublishDirs(async (center, out) => {
+    await copyDesignSample(center);
+    await writeFile(join(center, "theme.json"), D06_BASE);
+    const inbox = join(dirname(out), "inbox");
+    await mkdir(inbox);
+    await approveCenterArticle({ center, id: SITE_DESIGN_SAMPLE_IDS[0] });
+    const strict = await publishCenter({ center, out, requireApproval: true, check: true });
+    assert.ok(strict.blockers.length > 0);
+    for (const id of SITE_DESIGN_SAMPLE_IDS.slice(1, 5)) await approveCenterArticle({ center, id });
+    const before = await designFileDigests(center);
+    assert.ok(before.files.some((file) => file.startsWith(".folio-approved/")));
+    const writes = [];
+    const runs = [];
+    const controller = new AbortController();
+    const watching = watchLocalWorkflow({
+      config: { center, inbox }, state: join(dirname(out), "state.json"), signal: controller.signal, intervalMs: 30, settleMs: 100,
+      run: async () => {
+        const result = await publishCenter({ center, out, requireApproval: true });
+        runs.push(result);
+        return { status: "complete" };
+      },
+    });
+    const waitFor = async (count) => {
+      for (let index = 0; index < 200 && runs.length < count; index += 1) await delay(50);
+      assert.equal(runs.length, count);
+    };
+    try {
+      await waitFor(1);
+      assert.deepEqual(runs[0].blockers, []);
+      await withD06Browser(t, chromium, async ({ context, first, page, open }) => {
+        await first.close();
+        await context.exposeFunction("mirrorCommit", async (name, data) => {
+          writes.push(name);
+          if (name === "theme.json") await writeFile(join(center, "theme.json"), Buffer.from(data));
+        });
+        await context.addInitScript(() => {
+          if (!window.FileSystemFileHandle) return;
+          const create = FileSystemFileHandle.prototype.createWritable;
+          FileSystemFileHandle.prototype.createWritable = async function mirrored(...args) {
+            const writable = await create.apply(this, args);
+            const close = writable.close.bind(writable);
+            writable.close = async () => {
+              await close();
+              await window.mirrorCommit(this.name, [...new Uint8Array(await (await this.getFile()).arrayBuffer())]);
+            };
+            return writable;
+          };
+        });
+        let tab = await page();
+        let ui = await open(tab);
+        await ui.background.fill("#abcdef");
+        await ui.save();
+        await tab.close();
+        tab = await page();
+        ui = await open(tab);
+        await expect(ui.background).toHaveValue("#abcdef");
+        await ui.review();
+        await ui.action("cancel-site-design-review").click();
+        await delay(600);
+        assert.equal(runs.length, 1);
+        assert.deepEqual(writes, []);
+        assert.deepEqual(await designFileDigests(center), before);
+        await ui.review();
+        assert.match(await ui.confirm(), /Applied theme\.json/);
+        await waitFor(2);
+        await delay(400);
+        assert.equal(runs.length, 2);
+        assert.deepEqual(writes, ["theme.json"]);
+        const after = await designFileDigests(center);
+        assert.deepEqual(after.files, before.files);
+        assert.deepEqual(after.files.filter((file) => after.hashes[file] !== before.hashes[file]), ["theme.json"]);
+        assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #abcdef/);
+      });
+    } finally {
+      controller.abort();
+      await watching;
+    }
+  });
+});
+
+test("D06 follow-up: source and extracted publishers refuse a damaged theme and keep both builds", async () => {
+  for (const publisher of [resolve("scripts/publish-center.mjs"), join(root, "publish-center.mjs")]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      publishDesignCenter(center, out, [], publisher);
+      await writeFile(join(center, "theme.json"), d06Json({ background: "#abcdef" }));
+      publishDesignCenter(center, out, [], publisher);
+      const { retained } = (await import("./scripts/publish-center.mjs")).publishSitePaths(await realpath(out));
+      const live = await designFileDigests(out);
+      const prior = await designFileDigests(retained);
+      for (const damaged of ["", "{", "[]", '{"version":2}', '{"version":1,"brand":{}}', `${D06_BASE}${" ".repeat(65536)}`]) {
+        await writeFile(join(center, "theme.json"), damaged);
+        const run = (extra) => spawnSync(process.execPath, [publisher, "--center", center, "--out", out, ...extra], { encoding: "utf8" });
+        const checked = run(["--check"]);
+        assert.equal(checked.status, 0);
+        assert.equal(JSON.parse(checked.stdout).blockers.length, 1);
+        const installed = run([]);
+        assert.equal(installed.status, 1);
+        const report = JSON.parse(installed.stdout);
+        assert.equal(report.blockers[0].reason, report.theme.blocked);
+        assert.deepEqual(report.published, []);
+        assert.deepEqual(await designFileDigests(out), live);
+        assert.deepEqual(await designFileDigests(retained), prior);
+      }
+      const rolled = spawnSync(process.execPath, [publisher, "--rollback", "--out", out], { encoding: "utf8" });
+      assert.equal(rolled.status, 0, rolled.stderr);
+      assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #f2ead3/);
+    });
+  }
+});
+
+test("D06 follow-up: the GitHub Action refuses a damaged theme and keeps the published site", async () => {
+  await withHelpCenterRepository(async ({ mine, init, push, act, line, site, git, remote }) => {
+    init();
+    push("Start");
+    const first = await act();
+    assert.equal((await act({ FOLIO_APPROVE: line(first, "inbox-getting-started") })).status, 0);
+    git("pull", "--quiet", "--rebase", "origin", "main");
+    await writeFile(join(mine, "center/theme.json"), d06Json({ background: "#abcdef" }));
+    push("Theme");
+    const themed = await act();
+    assert.equal(themed.status, 0, themed.stdout);
+    assert.match(site("index.html"), /--folio-background: #abcdef/);
+    const published = remote("rev-parse", "folio-site");
+    git("pull", "--quiet", "--rebase", "origin", "main");
+    await writeFile(join(mine, "center/theme.json"), '{"version":2}');
+    push("Future theme");
+    const refused = await act();
+    assert.equal(refused.status, 1);
+    assert.match(refused.stdout, /newer format/);
+    assert.equal(remote("rev-parse", "folio-site"), published);
+  });
+});
+
+test("D06 follow-up: two tabs opening a new center without Web Locks share one identity", async (t) => {
+  await withD06Browser(t, chromium, async ({ context, first, page, open }) => {
+    await first.close();
+    await context.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "locks", { configurable: true, get: () => undefined });
+    });
+    for (let trial = 0; trial < 3; trial += 1) {
+      const left = await page();
+      await left.evaluate(() => new Promise((done) => {
+        localStorage.clear();
+        const request = indexedDB.deleteDatabase("folio-design");
+        request.onsuccess = request.onerror = request.onblocked = () => done();
+      }));
+      const right = await page();
+      const [a, b] = await Promise.all([open(left), open(right)]);
+      await a.background.fill("#abcdef");
+      await b.background.fill("#ffeedd");
+      await Promise.all([a.save(), b.save()]);
+      const rows = await d06Records(left, "folio.design.draft.v1.");
+      assert.equal(rows.length, 2);
+      assert.equal(new Set(rows.map((row) => row.value.centerId)).size, 1);
+      await left.close();
+      await right.close();
+    }
   });
 });

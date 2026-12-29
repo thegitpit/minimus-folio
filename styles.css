@@ -6633,6 +6633,77 @@ textarea:focus-visible,
   display: none;
 }
 
+.site-design__inspector.is-reviewing {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  overflow: auto;
+}
+
+.site-design__inspector.is-reviewing > * {
+  flex: 0 0 auto;
+}
+
+.site-design__inspector.is-reviewing > .site-design__fields {
+  max-height: 40%;
+}
+
+.site-design__review p,
+.site-design__drafts,
+[data-site-design-status],
+[data-site-design-theme-note] {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.site-design__drafts h2 {
+  margin: 0 0 0.4rem;
+  font-size: 1rem;
+}
+
+.site-design__drafts ul {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.site-design__drafts li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.site-design__drafts li > span {
+  flex: 1 1 100%;
+}
+
+.site-design__drafts button {
+  min-height: 44px;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--folio-rule);
+  background: var(--folio-surface);
+  color: var(--folio-ink);
+}
+
+.site-design__repair {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.site-design__inspector .site-design__check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+}
+
+.site-design__check input {
+  width: 1.25rem;
+  min-height: 1.25rem;
+}
+
 .site-design__actions button {
   flex: 0 0 auto;
   width: auto;
@@ -6694,6 +6765,14 @@ textarea:focus-visible,
     padding: 0.85rem 0.75rem 1rem;
   }
 
+  .site-design__inspector > * {
+    flex: 0 0 auto;
+  }
+
+  .site-design__fields {
+    overflow: visible;
+  }
+
   .site-design__toolbar {
     gap: 0.4rem;
     padding: 0.45rem 0.75rem;
@@ -6736,11 +6815,11 @@ textarea:focus-visible,
 }
 
 @media (max-height: 32rem) {
-  .site-design:has(.site-design__inspector.is-reviewing) {
+  .site-design:has(.site-design__workspace[data-site-design-pane="settings"] .site-design__inspector.is-reviewing) {
     grid-template-rows: auto minmax(0, 1fr);
   }
 
-  .site-design:has(.site-design__inspector.is-reviewing) .site-design__panes {
+  .site-design:has(.site-design__workspace[data-site-design-pane="settings"] .site-design__inspector.is-reviewing) .site-design__panes {
     display: none;
   }
 

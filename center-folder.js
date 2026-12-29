@@ -4,6 +4,7 @@ import {
   decodeTheme,
   encodeThemeV1,
   resolveTheme,
+  themeRepairLosses,
   themeWriteBlocked,
 } from "./scripts/site-theme.js";
 import { isCenterArticleId, upsertCenterArticle } from "./center-library.js";
@@ -190,7 +191,7 @@ const hashCatalogRow = (row) => sha256(canonicalJSONString(row));
 // These match the publisher's built-in page. A missing theme file keeps this cream page.
 export const CENTER_THEME_DEFAULTS = SHARED_THEME_DEFAULTS;
 
-export const readCenterTheme = async (filesystem) => {
+const decodeCenterTheme = (bytes, failed = false) => {
   const builtIn = (notes = [], extra = {}) => ({
     source: "default",
     values: { ...CENTER_THEME_DEFAULTS },
@@ -199,11 +200,7 @@ export const readCenterTheme = async (filesystem) => {
     status: extra.status ?? "absent",
     originalBytes: extra.originalBytes ?? null,
   });
-  if (!filesystem?.readFile) return builtIn();
-  let bytes;
-  try {
-    bytes = await filesystem.readFile(THEME_PATH);
-  } catch {
+  if (failed) {
     return builtIn(["theme.json could not be read, so these are the built-in colors."], {
       canApply: false,
       status: "unreadable",
@@ -232,6 +229,19 @@ export const readCenterTheme = async (filesystem) => {
     originalBytes: decoded.bytes,
     effective: resolved.effective,
   };
+};
+
+export const decodeCenterThemeBytes = (bytes) => decodeCenterTheme(bytes);
+
+export const readCenterTheme = async (filesystem) => {
+  if (!filesystem?.readFile) return decodeCenterTheme(null);
+  let bytes;
+  try {
+    bytes = await filesystem.readFile(THEME_PATH);
+  } catch {
+    return decodeCenterTheme(null, true);
+  }
+  return decodeCenterTheme(bytes);
 };
 
 export const listCenterImageHashes = async (filesystem) => {
@@ -281,9 +291,31 @@ const sameThemeBytes = (left, right) => {
 const THEME_WRITE_LIMIT = 64 * 1024;
 const THEME_COLOR = /^#[0-9A-Fa-f]{6}$/u;
 const THEME_LAYOUTS = new Set(["stack", "sidebar", "preview"]);
+const THEME_FIELDS = ["background", "text", "link", "font", "layout", "logo"];
+
+const themeBaseline = async (current) => ({
+  state: current.state,
+  bytes: current.bytes ? new Uint8Array(current.bytes) : null,
+  digest: current.bytes ? await sha256(current.bytes) : null,
+  status: current.state,
+});
+
+// One read supplies both the decoded design and the exact bytes a later write is checked against.
+export const readCenterThemeSnapshot = async (filesystem) => {
+  const current = await themeBytesState(filesystem);
+  const theme = decodeCenterTheme(current.bytes, current.state === "unreadable");
+  const baseline = await themeBaseline(current);
+  baseline.status = theme.status;
+  if (current.bytes && current.bytes.byteLength > THEME_WRITE_LIMIT) {
+    theme.canApply = false;
+    theme.notes = [...theme.notes, "theme.json is larger than 64 KiB."];
+  }
+  const losses = current.bytes && theme.canApply ? themeRepairLosses(decodeTheme(current.bytes)) : [];
+  return { theme, baseline, losses };
+};
 
 const baselineMatches = (expected, current) => {
-  if (!expected) return false;
+  if (!expected || expected.state === "unreadable") return false;
   if (expected.state === "absent") return current.state === "absent";
   if (current.state === "absent" || current.state === "unreadable") return false;
   return sameThemeBytes(expected.bytes, current.bytes);
@@ -319,28 +351,28 @@ const classifyThemeBytes = (current, original, proposed) => {
 
 const uncertainThemeMessage = (kind) => {
   if (kind === "verified-proposed") {
-    return "theme.json now contains the applied design, but the write could not be confirmed. Recover or export before trying again.";
+    return "The new theme.json is on disk and its bytes match, but the browser reported an error while closing the file. Check the folder before you publish.";
   }
   if (kind === "verified-original") {
-    return "theme.json is unchanged. The previous file and this draft were kept.";
+    return "theme.json is unchanged. The write did not happen.";
   }
   if (kind === "absent") {
-    return "theme.json is missing after the write. Inspect the folder before trying again.";
+    return "theme.json is missing after the write. Inspect the folder and export the backup before changing it.";
   }
   if (kind === "empty") {
-    return "theme.json is empty after the write. Inspect the folder before trying again.";
+    return "theme.json is empty after the write. Inspect the folder and export the backup before changing it.";
   }
   if (kind === "unreadable") {
-    return "theme.json could not be read after the write. Inspect the folder before trying again.";
+    return "theme.json could not be read after the write, so its contents are unknown. Inspect the folder and export the backup.";
   }
-  return "theme.json changed during the write. The current file was left as found. Export the draft and inspect the folder.";
+  return "theme.json now holds different bytes from both the previous and the proposed design. The current file was left as found. Export the backup and inspect the folder.";
 };
 
 const decodeBackupBytes = (value) => {
   if (value == null) return null;
   if (value instanceof Uint8Array) return value;
   if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-  if (typeof value !== "string") return null;
+  if (typeof value !== "string" || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(value)) return null;
   try {
     const binary = atob(value);
     const bytes = new Uint8Array(binary.length);
@@ -378,6 +410,126 @@ const refuseThemeWrite = (compiled, error, extra = {}) => ({
   error,
 });
 
+const themeWriteGuard = async (input) => {
+  const { filesystem } = input;
+  if (!centerThemeWritable(filesystem)) return "This center folder is read-only. The center was left unchanged.";
+  if (typeof filesystem.canWrite === "function") {
+    let allowed = false;
+    try {
+      allowed = await filesystem.canWrite();
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) return "Folio no longer has permission to write to this folder. The center was left unchanged.";
+  }
+  if (typeof input.guard === "function") {
+    try {
+      return (await input.guard()) || "";
+    } catch {
+      return "This design session could not be verified. The center was left unchanged.";
+    }
+  }
+  return "";
+};
+
+const storedBytesMatch = (stored, expected) => {
+  if (expected == null) return stored == null;
+  const bytes = decodeBackupBytes(stored);
+  return Boolean(bytes) && sameThemeBytes(bytes, expected);
+};
+
+// The one replacement path for Apply and recovery. The caller holds the center write lock.
+const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind, sourceOperationId, recheck, backupError, staleError }) => {
+  const { filesystem } = input;
+  const operation = {
+    operationId: crypto.randomUUID(),
+    kind,
+    centerId: input.centerId || null,
+    sourceOperationId: sourceOperationId || null,
+    state: current.state,
+    bytes: current.bytes,
+    digest: current.bytes ? await sha256(current.bytes) : null,
+    proposedBytes: proposed,
+    proposedDigest: await sha256(proposed),
+  };
+  try {
+    const saved = await input.saveBackup(operation);
+    if (!saved || saved.state !== operation.state || saved.digest !== operation.digest
+      || !storedBytesMatch(saved.bytes, operation.bytes)
+      || (saved.proposedBytes != null && !storedBytesMatch(saved.proposedBytes, proposed))
+      || (input.requireProposal && (saved.operationId !== operation.operationId || saved.proposedBytes == null))) {
+      return refuseThemeWrite(compiled, backupError);
+    }
+  } catch {
+    return refuseThemeWrite(compiled, backupError);
+  }
+  const abandon = async () => {
+    try {
+      await input.abortBackup?.(operation);
+    } catch {
+      // An unmarked attempt whose bytes never reached disk is ignored when the next recovery point is chosen.
+    }
+  };
+  const guardError = await themeWriteGuard(input);
+  if (guardError) {
+    await abandon();
+    return refuseThemeWrite(compiled, guardError);
+  }
+  const beforeWrite = await themeBytesState(filesystem);
+  if (!baselineMatches({ state: current.state, bytes: current.bytes }, beforeWrite)) {
+    await abandon();
+    return refuseThemeWrite(compiled, staleError, { stale: true, currentBytes: beforeWrite.bytes });
+  }
+  const again = recheck ? await recheck() : "";
+  if (again) {
+    await abandon();
+    return refuseThemeWrite(compiled, again);
+  }
+  let failed = false;
+  try {
+    await replaceCenterFile(filesystem, THEME_PATH, THEME_TEMP_PATH, proposed);
+  } catch {
+    failed = true;
+  }
+  const readback = await themeBytesState(filesystem);
+  const outcome = readback.bytes && sameThemeBytes(readback.bytes, proposed)
+    ? "verified-proposed"
+    : classifyThemeBytes(readback, current, proposed);
+  const backup = { ...operation, appliedDigest: operation.proposedDigest, appliedBytes: proposed };
+  const finish = async (label) => {
+    if (typeof input.finishBackup !== "function") return true;
+    try {
+      await input.finishBackup(operation, { appliedDigest: operation.proposedDigest, appliedBytes: proposed, outcome: label });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!failed && outcome === "verified-proposed") {
+    const receipt = await finish("verified");
+    return { ok: true, wrote: true, ...compiled, digest: operation.proposedDigest, backup, receipt, operationId: operation.operationId };
+  }
+  if (outcome === "verified-proposed") {
+    const receipt = await finish("closed-with-error");
+    return refuseThemeWrite(compiled, uncertainThemeMessage(outcome), {
+      uncertain: true, outcome, currentBytes: readback.bytes, backup, receipt, wrote: true,
+      digest: operation.proposedDigest, operationId: operation.operationId,
+    });
+  }
+  const untouched = outcome === "verified-original" || (current.state === "absent" && outcome === "absent");
+  if (untouched) {
+    await abandon();
+    return refuseThemeWrite(compiled, uncertainThemeMessage("verified-original"), {
+      uncertain: false, outcome: "verified-original", currentBytes: readback.bytes,
+    });
+  }
+  return refuseThemeWrite(compiled, uncertainThemeMessage(outcome), {
+    uncertain: true, outcome, currentBytes: readback.bytes, backup: operation, operationId: operation.operationId, wrote: true,
+  });
+};
+
+const sameThemeFields = (left, right) => THEME_FIELDS.every((name) => String(left?.[name] ?? "") === String(right?.[name] ?? ""));
+
 export const applyCenterDesign = async (input = {}) => {
   const filesystem = input.filesystem;
   const imageHashes = await listCenterImageHashes(filesystem);
@@ -391,100 +543,68 @@ export const applyCenterDesign = async (input = {}) => {
   if (!input.expected) {
     return refuseThemeWrite(compiled, "Review the design before applying it. The center was left unchanged.");
   }
+  if (input.requireProposal && (!input.reviewedBytes || !input.reviewedDigest || !input.centerId || typeof input.guard !== "function")) {
+    return refuseThemeWrite(compiled, "This review is incomplete. Review the design again. The center was left unchanged.");
+  }
   const requestedError = requestedDesignError(input, imageHashes);
   if (requestedError) return refuseThemeWrite(compiled, requestedError);
   if (input.requireBackup !== true || typeof input.saveBackup !== "function") {
     return refuseThemeWrite(compiled, "The previous theme could not be backed up, so the center was left unchanged.");
   }
+  const expected = { state: input.expected.state, bytes: input.expected.bytes == null ? null : asBytes(input.expected.bytes) };
+  const reviewedBytes = input.reviewedBytes ? asBytes(input.reviewedBytes) : null;
   return withCenterWriteLock(filesystem, async () => {
+    const guardError = await themeWriteGuard(input);
+    if (guardError) return refuseThemeWrite(compiled, guardError);
     const current = await themeBytesState(filesystem);
     if (current.state === "unreadable") {
       return refuseThemeWrite(compiled, "theme.json could not be read, so the original file was left unchanged.");
     }
-    if (!baselineMatches(input.expected, current)) {
-      return refuseThemeWrite(compiled, "theme.json changed after this design was reviewed. The current file was left unchanged.", {
-        stale: true,
-        currentBytes: current.bytes,
-      });
+    const staleError = "theme.json changed after this design was reviewed. The current file was left unchanged.";
+    if (!baselineMatches(expected, current)) {
+      return refuseThemeWrite(compiled, staleError, { stale: true, currentBytes: current.bytes });
     }
     if (current.bytes && current.bytes.byteLength > THEME_WRITE_LIMIT) {
       return refuseThemeWrite(compiled, "theme.json is larger than 64 KiB. Download the original file, repair it, then save again.", {
         originalBytes: current.bytes,
       });
     }
-    if (current.bytes) {
-      const decoded = decodeTheme(current.bytes);
-      if (themeWriteBlocked(decoded)) {
-        return refuseThemeWrite(compiled, "theme.json could not be replaced. Download the original file, repair it, then save again.", {
-          originalBytes: decoded.bytes,
-        });
-      }
+    const decoded = current.bytes ? decodeTheme(current.bytes) : null;
+    if (decoded && themeWriteBlocked(decoded)) {
+      return refuseThemeWrite(compiled, "theme.json could not be replaced. Download the original file, repair it, then save again.", {
+        originalBytes: decoded.bytes,
+      });
     }
-    const logoCheck = await verifyLogoBytes(filesystem, input.logo);
-    if (!logoCheck.ok) return refuseThemeWrite(compiled, logoCheck.error);
-    if (input.reviewedBytes && !sameThemeBytes(input.reviewedBytes, compiled.bytes)) {
-      return refuseThemeWrite(compiled, "The design changed after review. Review it again before applying.");
-    }
-    if (current.bytes && sameThemeBytes(current.bytes, compiled.bytes)) {
-      return { ok: true, wrote: false, unchanged: true, ...compiled, digest: await sha256(compiled.bytes) };
-    }
-    const backup = {
-      state: current.state,
-      bytes: current.bytes,
-      digest: current.bytes ? await sha256(current.bytes) : null,
-      proposedDigest: await sha256(compiled.bytes),
-      centerId: input.centerId || null,
+    const checkProposal = async () => {
+      const hashes = await listCenterImageHashes(filesystem);
+      const error = requestedDesignError(input, hashes);
+      if (error) return error;
+      const logoCheck = await verifyLogoBytes(filesystem, input.logo);
+      if (!logoCheck.ok) return logoCheck.error;
+      const fresh = compileCenterTheme({ ...input, imageHashes: hashes });
+      if (!sameThemeBytes(fresh.bytes, compiled.bytes)) return "The design changed after review. Review it again before applying.";
+      if (reviewedBytes && !sameThemeBytes(reviewedBytes, compiled.bytes)) return "The design changed after review. Review it again before applying.";
+      if (input.reviewedDigest && await sha256(compiled.bytes) !== input.reviewedDigest) return "The design changed after review. Review it again before applying.";
+      return "";
     };
-    try {
-      const saved = await input.saveBackup(backup);
-      if (!saved || saved.state !== backup.state || saved.digest !== backup.digest) {
-        return refuseThemeWrite(compiled, "The previous theme could not be backed up, so the center was left unchanged.");
-      }
-    } catch {
-      return refuseThemeWrite(compiled, "The previous theme could not be backed up, so the center was left unchanged.");
+    const proposalError = await checkProposal();
+    if (proposalError) return refuseThemeWrite(compiled, proposalError);
+    const original = decoded ? resolveTheme(decoded).effective : CENTER_THEME_DEFAULTS;
+    const losses = decoded ? themeRepairLosses(decoded) : [];
+    if ((current.bytes && sameThemeBytes(current.bytes, compiled.bytes))
+      || (sameThemeFields(original, compiled.theme) && input.repairAccepted !== true)) {
+      return { ok: true, wrote: false, unchanged: true, ...compiled, digest: current.bytes ? await sha256(current.bytes) : null };
     }
-    const beforeWrite = await themeBytesState(filesystem);
-    if (!baselineMatches({ state: current.state, bytes: current.bytes }, beforeWrite)) {
-      return refuseThemeWrite(compiled, "theme.json changed after this design was reviewed. The current file was left unchanged.", {
-        stale: true,
-        currentBytes: beforeWrite.bytes,
+    if (losses.length && input.repairAccepted !== true) {
+      return refuseThemeWrite(compiled, "This save would leave out or replace settings in theme.json. Review those losses first.", {
+        repairRequired: true, losses,
       });
     }
-    try {
-      await replaceCenterFile(filesystem, THEME_PATH, THEME_TEMP_PATH, compiled.bytes);
-    } catch {
-      const afterFail = await themeBytesState(filesystem);
-      const kind = classifyThemeBytes(afterFail, current, compiled.bytes);
-      return refuseThemeWrite(compiled, uncertainThemeMessage(kind), {
-        uncertain: true,
-        outcome: kind,
-        currentBytes: afterFail.bytes,
-        backup,
-        wrote: kind === "verified-proposed",
-      });
-    }
-    const readback = await themeBytesState(filesystem);
-    if (!readback.bytes || !sameThemeBytes(readback.bytes, compiled.bytes)) {
-      const kind = classifyThemeBytes(readback, current, compiled.bytes);
-      return refuseThemeWrite(compiled, uncertainThemeMessage(kind), {
-        uncertain: true,
-        outcome: kind,
-        currentBytes: readback.bytes,
-        backup,
-        wrote: kind !== "verified-original" && kind !== "absent",
-      });
-    }
-    return {
-      ok: true,
-      wrote: true,
-      ...compiled,
-      digest: await sha256(readback.bytes),
-      backup: {
-        ...backup,
-        appliedDigest: await sha256(readback.bytes),
-        appliedBytes: readback.bytes,
-      },
-    };
+    return replaceThemeUnderLock({
+      input, compiled, current, proposed: compiled.bytes, kind: "apply", recheck: checkProposal,
+      backupError: "The previous theme could not be backed up, so the center was left unchanged.",
+      staleError,
+    });
   });
 };
 
@@ -497,82 +617,73 @@ export const recoverCenterDesign = async (input = {}) => {
   if (input.destinationVerified !== true) {
     return refuseThemeWrite(compiled, "This folder is not a verified writable center. Download the backup instead.");
   }
-  const backup = input.backup;
-  if (!backup || backup.version !== 1 || !input.centerId || backup.centerId !== input.centerId) {
-    return refuseThemeWrite(compiled, "The stored backup does not belong to this center. The current file was left unchanged.");
-  }
-  if (backup.state === "absent") {
-    return refuseThemeWrite(compiled, "The previous design was absent. Restore it by removing theme.json in a copy after pausing writers.");
-  }
-  const bytes = decodeBackupBytes(backup.bytes);
-  if (!bytes || !bytes.byteLength) {
-    return refuseThemeWrite(compiled, "The previous theme backup could not be read. The current file was left unchanged.");
-  }
-  const digest = await sha256(bytes);
-  if (!backup.digest || digest !== backup.digest) {
-    return refuseThemeWrite(compiled, "The previous theme backup does not match its digest. The current file was left unchanged.");
-  }
-  const decoded = decodeTheme(bytes);
-  if (themeWriteBlocked(decoded) || bytes.byteLength > THEME_WRITE_LIMIT) {
-    return refuseThemeWrite(compiled, "The previous theme backup is not a supported v1 design. The current file was left unchanged.");
-  }
-  const appliedBytes = decodeBackupBytes(backup.appliedBytes);
-  if (!backup.appliedDigest || !appliedBytes || await sha256(appliedBytes) !== backup.appliedDigest) {
-    return refuseThemeWrite(compiled, "The last applied design could not be verified. The current file was left unchanged.");
-  }
   if (input.requireBackup !== true || typeof input.saveBackup !== "function") {
     return refuseThemeWrite(compiled, "The current theme could not be backed up, so recovery stopped.");
   }
+  if (input.requireProposal && (!input.operationId || typeof input.readOperation !== "function" || typeof input.guard !== "function")) {
+    return refuseThemeWrite(compiled, "No recovery point was chosen. The current file was left unchanged.");
+  }
   return withCenterWriteLock(filesystem, async () => {
+    const guardError = await themeWriteGuard(input);
+    if (guardError) return refuseThemeWrite(compiled, guardError);
+    const backup = input.readOperation ? await input.readOperation(input.operationId) : input.backup;
+    if (!backup || backup.version !== 1 || !input.centerId || backup.centerId !== input.centerId) {
+      return refuseThemeWrite(compiled, "The stored backup does not belong to this center. The current file was left unchanged.");
+    }
+    if (input.validateOperation) {
+      const checked = await input.validateOperation(backup);
+      if (!checked?.ok) return refuseThemeWrite(compiled, `${checked?.error || "The stored backup could not be read."} The current file was left unchanged.`);
+    }
+    if (input.operationId && backup.operationId !== input.operationId) {
+      return refuseThemeWrite(compiled, "The stored backup is a different operation. The current file was left unchanged.");
+    }
+    if (backup.aborted) {
+      return refuseThemeWrite(compiled, "That design change never reached the folder. The current file was left unchanged.");
+    }
+    if (backup.state === "absent") {
+      return refuseThemeWrite(compiled, "The previous design was absent. Restore it by removing theme.json in a copy after pausing writers.");
+    }
+    const bytes = decodeBackupBytes(backup.bytes);
+    if (!bytes || !bytes.byteLength) {
+      return refuseThemeWrite(compiled, "The previous theme backup could not be read. The current file was left unchanged.");
+    }
+    const digest = await sha256(bytes);
+    if (!backup.digest || digest !== backup.digest) {
+      return refuseThemeWrite(compiled, "The previous theme backup does not match its digest. The current file was left unchanged.");
+    }
+    const decoded = decodeTheme(bytes);
+    if (themeWriteBlocked(decoded) || bytes.byteLength > THEME_WRITE_LIMIT) {
+      return refuseThemeWrite(compiled, "The previous theme backup is not a supported v1 design. The current file was left unchanged.");
+    }
+    const appliedDigest = backup.proposedDigest || backup.appliedDigest;
+    const appliedBytes = decodeBackupBytes(backup.proposedBytes ?? backup.appliedBytes);
+    if (!appliedDigest || !appliedBytes || await sha256(appliedBytes) !== appliedDigest) {
+      return refuseThemeWrite(compiled, "The last applied design could not be verified. The current file was left unchanged.");
+    }
+    if (backup.receipt && backup.receipt.appliedDigest !== appliedDigest) {
+      return refuseThemeWrite(compiled, "The last applied design could not be verified. The current file was left unchanged.");
+    }
     const current = await themeBytesState(filesystem);
+    const staleError = "theme.json changed after the last verified Apply. The current file was left unchanged.";
     if (current.state !== "present" || !sameThemeBytes(current.bytes, appliedBytes)) {
-      return refuseThemeWrite(compiled, "theme.json changed after the last verified Apply. The current file was left unchanged.", {
-        stale: true,
-        currentBytes: current.bytes,
-      });
+      return refuseThemeWrite(compiled, staleError, { stale: true, currentBytes: current.bytes });
     }
-    const displaced = {
-      state: current.state,
-      bytes: current.bytes,
-      digest: await sha256(current.bytes),
-      centerId: input.centerId,
+    const stillCurrent = async () => {
+      if (!input.currentOperation) return "";
+      const latest = await input.currentOperation(await themeBaseline(current));
+      return latest?.operationId === backup.operationId
+        ? ""
+        : "Another design change was saved after this recovery point. The current file was left unchanged.";
     };
-    try {
-      const saved = await input.saveBackup(displaced);
-      if (!saved || saved.digest !== displaced.digest) {
-        return refuseThemeWrite(compiled, "The current theme could not be backed up, so recovery stopped.");
-      }
-    } catch {
-      return refuseThemeWrite(compiled, "The current theme could not be backed up, so recovery stopped.");
-    }
-    const beforeWrite = await themeBytesState(filesystem);
-    if (beforeWrite.state !== "present" || !sameThemeBytes(beforeWrite.bytes, appliedBytes)) {
-      return refuseThemeWrite(compiled, "theme.json changed after the last verified Apply. The current file was left unchanged.", {
-        stale: true,
-        currentBytes: beforeWrite.bytes,
-      });
-    }
-    try {
-      await replaceCenterFile(filesystem, THEME_PATH, THEME_TEMP_PATH, bytes);
-    } catch {
-      const afterFail = await themeBytesState(filesystem);
-      const kind = classifyThemeBytes(afterFail, current, bytes);
-      return refuseThemeWrite(compiled, uncertainThemeMessage(kind), {
-        uncertain: true,
-        outcome: kind,
-        currentBytes: afterFail.bytes,
-      });
-    }
-    const readback = await themeBytesState(filesystem);
-    if (!readback.bytes || !sameThemeBytes(readback.bytes, bytes)) {
-      const kind = classifyThemeBytes(readback, current, bytes);
-      return refuseThemeWrite(compiled, uncertainThemeMessage(kind), {
-        uncertain: true,
-        outcome: kind,
-        currentBytes: readback.bytes,
-      });
-    }
-    return { ok: true, wrote: true, digest, bytes };
+    const newer = await stillCurrent();
+    if (newer) return refuseThemeWrite(compiled, newer, { stale: true, currentBytes: current.bytes });
+    const result = await replaceThemeUnderLock({
+      input, compiled: { ...compiled, bytes }, current, proposed: bytes, kind: "recover",
+      sourceOperationId: backup.operationId || null, recheck: stillCurrent,
+      backupError: "The current theme could not be backed up, so recovery stopped.",
+      staleError,
+    });
+    return result.ok ? { ...result, digest, bytes } : result;
   });
 };
 
@@ -1513,6 +1624,10 @@ export const createFileSystemAccessPort = (rootHandle) => {
   };
   return {
     kind: "file-system-access",
+    async canWrite() {
+      if (typeof rootHandle.queryPermission !== "function") return true;
+      return await rootHandle.queryPermission({ mode: "readwrite" }) === "granted";
+    },
     // Folder handles expose no stable path to use as a cross-tab lock name.
     withWriteLock: locks ? (write) => locks.request("minimus-folio:center-write", write) : undefined,
     async readFile(path) {

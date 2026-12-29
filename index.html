@@ -799,6 +799,10 @@
             <div data-site-design-logos></div>
           </fieldset>
           <p data-site-design-theme-note hidden role="status"></p>
+          <section class="site-design__drafts" data-site-design-drafts hidden aria-label="Private drafts">
+            <h2 data-site-design-drafts-title>Other private drafts</h2>
+            <ul data-site-design-draft-list></ul>
+          </section>
           </div>
           <div class="site-design__actions">
             <button class="primary-soft" type="button" data-action="save-site-design-draft">Save draft</button>
@@ -806,13 +810,20 @@
             <button type="button" data-action="review-site-design" data-site-design-apply>Apply design</button>
             <button type="button" data-action="download-site-design">Download theme.json</button>
             <button type="button" data-action="recover-site-design" data-site-design-recover hidden>Recover previous design</button>
+            <button type="button" data-action="export-site-design-backup" data-site-design-backup-export hidden>Export previous design</button>
             <button type="button" data-action="export-site-design-draft" data-site-design-export hidden>Export draft</button>
+            <button type="button" data-action="reconcile-site-design" data-site-design-reconcile hidden>Review draft against current file</button>
           </div>
           <section class="site-design__review" data-site-design-review hidden>
-            <h2>Review design</h2>
+            <h2 tabindex="-1">Review design</h2>
             <p data-site-design-destination></p>
             <ul data-site-design-changes></ul>
-            <p>A watcher may publish other changes. Pause it before applying. Apply updates theme.json only. It does not publish the site.</p>
+            <div class="site-design__repair" data-site-design-repair hidden>
+              <p>This save changes settings that are in theme.json now:</p>
+              <ul data-site-design-repair-list></ul>
+              <label class="site-design__check"><input type="checkbox" data-site-design-repair-accept /> <span>Apply and accept these changes</span></label>
+            </div>
+            <p data-site-design-warning>A watcher may publish other changes. Pause it before applying. Apply updates theme.json only. It does not publish the site.</p>
             <div class="site-design__actions">
               <button class="primary-soft" type="button" data-action="confirm-site-design-apply" data-site-design-confirm>Apply to this center</button>
               <button type="button" data-action="cancel-site-design-review">Cancel</button>
@@ -820,12 +831,15 @@
             </div>
           </section>
           <section class="site-design__review" data-site-design-conflict hidden>
-            <h2>Theme changed</h2>
-            <p>theme.json changed after this draft was reviewed. Both versions are kept.</p>
+            <h2 tabindex="-1">Theme changed</h2>
+            <p data-site-design-conflict-text>theme.json in the folder is different from the file this draft started from. The folder was left unchanged.</p>
+            <ul data-site-design-conflict-changes></ul>
             <div class="site-design__actions">
               <button type="button" data-action="reload-site-design">Reload from folder</button>
               <button type="button" data-action="keep-site-design-draft">Keep this draft</button>
               <button type="button" data-action="export-site-design-draft">Export draft</button>
+              <button type="button" data-action="reconcile-site-design">Review draft against current file</button>
+              <button type="button" data-action="return-site-design-fields">Back to settings</button>
             </div>
           </section>
           <p data-site-design-status hidden role="status"></p>

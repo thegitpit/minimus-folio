@@ -106,6 +106,9 @@ Published page to save that file. Set the layout to Preview and save, then
 open Preview in Writer to see it. Republish to see the public page. Without
 that file the page stays a cream stack with Georgia type. The article text
 does not change. Raw CSS in theme.json is left out.
+Site Design saves private drafts in this browser and writes theme.json only
+after you review and apply. Publish stops when theme.json is damaged or uses
+a newer format, and the previous site stays in place.
 Check linkWarnings in the publish report for links to missing pages,
 unpublished articles, or missing headings. The report identifies the source
 article, link text, and destination. Warnings are advisory.

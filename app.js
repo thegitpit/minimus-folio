@@ -1,11 +1,12 @@
 import { mountSampleWorkspace } from "./ui/sample-workspace.js";
 import { createSiteDesign } from "./ui/site-design.js";
 import {
+  PICKED_DRAFTS,
   backupRecord,
+  centerIdentityHolds,
   createDesignStore,
-  decodeBytes,
   draftRecord,
-  draftBaselineMatches,
+  recoveryPointFor,
   resolveCenterIdentity,
   validateBackupRecord,
 } from "./ui/design-session.js";
@@ -99,13 +100,13 @@ import {
   prepareCenterFolderDownload,
   applyCenterDesign,
   recoverCenterDesign,
-  readCenterTheme,
+  readCenterThemeSnapshot,
+  decodeCenterThemeBytes,
   readCenterArticle,
   reviewFingerprint,
   resolveCenterOpen,
   saveCenterArticle,
   saveCenterDismissal,
-  saveCenterTheme,
 } from "./center-folder.js";
 import { previewFigureContent, previewFigureSlot } from "./scripts/screenshot-slot.js";
 import { articleForReviewQueue, centerReviewQueue, withDismissal } from "./scripts/publication-revision.js";
@@ -3719,16 +3720,10 @@ import {
       centerThemeSection.hidden = true;
       return;
     }
-    let theme;
-    try {
-      theme = await readCenterTheme(filesystem);
-    } catch {
-      theme = {
-        values: { background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "" },
-        notes: ["theme.json could not be read, so these are the built-in colors."],
-      };
-    }
+    const folder = centerFolderContext;
+    const { theme, baseline } = await readCenterThemeSnapshot(filesystem);
     const hashes = await listCenterImageHashes(filesystem).catch(() => []);
+    if (folder !== centerFolderContext) return;
     const logos = centerThemeSection.querySelector("[data-center-theme-logos]");
     if (logos) {
       logos.replaceChildren(...hashes.map((hash) => {
@@ -3738,10 +3733,11 @@ import {
       }));
     }
     showCenterTheme(theme.values, theme.notes, centerThemeWritable(filesystem), theme.canApply !== false);
-    if (centerFolderContext) {
-      centerFolderContext.layout = theme.values.layout;
-      centerFolderContext.themeCanApply = theme.canApply !== false;
-      centerFolderContext.themeOriginalBytes = theme.originalBytes || null;
+    if (folder) {
+      folder.layout = theme.values.layout;
+      folder.themeCanApply = theme.canApply !== false;
+      folder.themeOriginalBytes = theme.originalBytes || null;
+      folder.formBaseline = baseline;
     }
     applyWriterPreviewLayout();
   };
@@ -3765,12 +3761,7 @@ import {
       };
       saveTheme.disabled = true;
       try {
-        if (themeFilesystem && folder) {
-          const latest = await readCenterTheme(themeFilesystem);
-          folder.themeCanApply = latest.canApply !== false;
-          folder.themeOriginalBytes = latest.originalBytes || null;
-        }
-        if (folder?.themeCanApply === false) {
+        if (folder.themeCanApply === false) {
           const original = folder.themeOriginalBytes;
           if (original) downloadBlob(new Blob([original], { type: "application/json" }), "theme.json");
           showToast("Downloaded the original theme.json. Repair it, then save again.");
@@ -3784,7 +3775,7 @@ import {
           showToast("Downloaded theme.json. Place it beside catalog.json.");
           return;
         }
-        await openSiteDesign({ pendingFields: fields });
+        await openSiteDesign({ pending: { fields, baseline: folder.formBaseline || { state: "unreadable", bytes: null, digest: null } } });
         showToast("Review the design before applying it to this center.");
       } catch {
         showToast("theme.json could not be saved.");
@@ -3795,175 +3786,181 @@ import {
   }
 
   let siteDesignReturn = null;
+  let activeDesign = null;
   const designStore = createDesignStore();
-  const readThemeBaseline = async (filesystem) => {
-    try {
-      const bytes = await filesystem.readFile("theme.json");
-      if (bytes == null) return { state: "absent", bytes: null, digest: null, status: "absent" };
-      const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-      const digest = await crypto.subtle.digest("SHA-256", view);
-      return {
-        state: view.byteLength ? "present" : "empty",
-        bytes: view,
-        digest: [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join(""),
-        status: view.byteLength ? "present" : "empty",
-      };
-    } catch {
-      return { state: "unreadable", bytes: null, digest: null, status: "unreadable" };
-    }
+  const designThemeAt = (baseline) => {
+    if (!baseline || baseline.state === "unreadable") return null;
+    const theme = decodeCenterThemeBytes(baseline.bytes);
+    return theme.canApply === false ? null : (theme.effective || theme.values);
+  };
+  const readDesignSession = async (folder, identity, pending = null, activate = true) => {
+    const { theme, baseline, losses } = await readCenterThemeSnapshot(folder.themeFilesystem);
+    const verified = identity.verified === true;
+    const draftHome = verified ? identity.centerId : PICKED_DRAFTS;
+    const operations = verified ? designStore.listOperations(identity.centerId) : [];
+    const recovery = verified ? recoveryPointFor(operations, baseline) : null;
+    const images = (folder.galleryImages || []).map((image) => ({
+      hash: image.hash,
+      alt: image.alt || "",
+      bytes: image.bytes,
+      contentType: image.contentType || "image/png",
+    }));
+    const current = (folder.previewArticles || []).find((article) => article.id === currentDocumentId && article.publishable);
+    const sessionId = crypto.randomUUID();
+    if (activate) activeDesign = { sessionId, folder, identity };
+    return {
+      ready: true,
+      sessionId,
+      siteTitle: folder.catalog?.title || folder.folderName || "Help Center",
+      theme: theme.effective || theme.values,
+      themeCanApply: theme.canApply !== false,
+      themeOriginalBytes: theme.originalBytes || null,
+      themeNotes: theme.notes || [],
+      themeAt: designThemeAt,
+      baseline,
+      losses,
+      articles: folder.previewArticles || [],
+      categoryDescriptions: folder.catalog?.categoryDescriptions || {},
+      images,
+      screenshotSlots: folder.screenshotSlots || [],
+      articleId: current?.id || "",
+      categoryName: current?.category || "",
+      helpUrl: folder.catalog?.helpUrl || "",
+      siteLinks: folder.catalog?.siteLinks || [],
+      locale: folder.catalog?.locale || "",
+      description: folder.catalog?.description || "",
+      folderName: folder.folderName || "center",
+      writable: centerThemeWritable(folder.themeFilesystem),
+      verified,
+      centerId: verified ? identity.centerId : null,
+      draftHome,
+      drafts: designStore.listDrafts(draftHome),
+      recovery,
+      backupExport: recovery || operations.find((row) => !row.aborted) || null,
+      operationFor: (operationId) => (verified ? designStore.readOperation(identity.centerId, operationId) : null),
+      pending,
+    };
+  };
+  const liveDesign = (session) => (
+    session && activeDesign?.sessionId === session.sessionId && activeDesign.folder === centerFolderContext ? activeDesign : null
+  );
+  const designWriter = (session) => {
+    const live = liveDesign(session);
+    const centerId = live.identity.centerId;
+    const { folder } = live;
+    return {
+      filesystem: folder.themeFilesystem,
+      centerId,
+      destinationVerified: live.identity.verified === true,
+      requireBackup: true,
+      requireProposal: true,
+      guard: async () => {
+        if (liveDesign(session) !== live) return "This design session is no longer active. The center was left unchanged.";
+        if (!await centerIdentityHolds({ handle: folder.directoryHandle, centerId })) {
+          return "This folder no longer matches the verified center. The center was left unchanged.";
+        }
+        return liveDesign(session) === live ? "" : "This design session is no longer active. The center was left unchanged.";
+      },
+      saveBackup: async (operation) => {
+        const latest = designStore.listOperations(centerId)[0];
+        const record = await backupRecord({
+          centerId,
+          operationId: operation.operationId,
+          kind: operation.kind,
+          baseline: operation,
+          proposedBytes: operation.proposedBytes,
+          proposedDigest: operation.proposedDigest,
+          sourceOperationId: operation.sourceOperationId,
+          order: Math.max(Date.now(), (latest?.order || 0) + 1),
+        });
+        return designStore.writeBackup(centerId, record);
+      },
+      finishBackup: (operation, receipt) => designStore.finishBackup(centerId, operation.operationId, receipt),
+      abortBackup: (operation) => designStore.abortBackup(centerId, operation.operationId),
+    };
   };
   const siteDesign = createSiteDesign({
     root: siteDesignRoot,
-    getSession: async () => {
+    getSession: async ({ pending } = {}) => {
       const folder = centerFolderContext;
       if (!folder?.themeFilesystem) return { ready: false };
-      const theme = await readCenterTheme(folder.themeFilesystem);
       const identity = await resolveCenterIdentity({
         handle: folder.directoryHandle,
         kind: folder.themeFilesystem.kind,
         folderName: folder.folderName,
       });
-      folder.designCenterId = identity.centerId;
-      folder.designVerified = identity.verified;
-      const baseline = await readThemeBaseline(folder.themeFilesystem);
-      folder.themeBaseline = baseline;
-      const draft = identity.centerId ? designStore.readDraft(identity.centerId) : null;
-      const backup = identity.centerId ? designStore.readBackup(identity.centerId) : null;
-      const draftCurrent = draft ? await draftBaselineMatches(draft, baseline) : true;
-      folder.pendingDesignFields = folder.pendingDesignFields || null;
-      const images = (folder.galleryImages || []).map((image) => ({
-        hash: image.hash,
-        alt: image.alt || "",
-        bytes: image.bytes,
-        contentType: image.contentType || "image/png",
-      }));
-      const current = (folder.previewArticles || []).find((article) => article.id === currentDocumentId && article.publishable);
-      return {
-        ready: true,
-        siteTitle: folder.catalog?.title || folder.folderName || "Help Center",
-        theme: theme.effective || theme.values,
-        themeCanApply: theme.canApply !== false,
-        themeOriginalBytes: theme.originalBytes || null,
-        themeNotes: theme.notes || [],
-        articles: folder.previewArticles || [],
-        categoryDescriptions: folder.catalog?.categoryDescriptions || {},
-        images,
-        screenshotSlots: folder.screenshotSlots || [],
-        articleId: current?.id || "",
-        categoryName: current?.category || "",
-        helpUrl: folder.catalog?.helpUrl || "",
-        siteLinks: folder.catalog?.siteLinks || [],
-        locale: folder.catalog?.locale || "",
-        description: folder.catalog?.description || "",
-        folderName: folder.folderName || "center",
-        writable: centerThemeWritable(folder.themeFilesystem),
-        verified: identity.verified === true,
-        centerId: identity.centerId,
-        draft,
-        backup,
-        draftCurrent,
-        pendingFields: folder.pendingDesignFields,
-      };
+      if (folder !== centerFolderContext) return { ready: false };
+      const session = await readDesignSession(folder, identity, pending || null);
+      return folder === centerFolderContext ? session : { ready: false };
     },
-    onSaveDraft: async (fields) => {
-      const folder = centerFolderContext;
-      if (!folder?.designCenterId) {
-        return { ok: false, error: "This folder is not bound to a verified center, so the draft stays in this window only." };
-      }
+    refreshSession: async (session, { peek = false } = {}) => {
+      const live = liveDesign(session);
+      if (!live) return { ready: false };
+      const next = await readDesignSession(live.folder, live.identity, null, !peek);
+      return live.folder === centerFolderContext ? next : { ready: false };
+    },
+    onSaveDraft: async ({ session, fields, draftId, parent, baseline }) => {
+      const live = liveDesign(session);
+      if (!live) return { ok: false, error: "This design session is no longer active. Export the draft to keep a copy." };
       try {
-        const record = await draftRecord({
-          centerId: folder.designCenterId,
-          folderName: folder.folderName,
-          baseline: folder.themeBaseline,
+        const record = designStore.writeDraft(session.draftHome, await draftRecord({
+          centerId: session.draftHome,
+          draftId,
+          parent,
+          folderName: live.folder.folderName,
+          baseline,
           design: fields,
-        });
-        const saved = designStore.writeDraft(folder.designCenterId, record);
-        return { ok: true, revision: saved.revision, design: saved.design };
+        }));
+        return { ok: true, record, drafts: designStore.listDrafts(session.draftHome) };
       } catch {
-        return { ok: false, error: "The private draft could not be saved. The design is still open in this window." };
+        return { ok: false, error: "The private draft could not be saved. The design is still open in this window. Export it to keep a copy." };
       }
     },
-    onApply: async (fields) => {
-      const folder = centerFolderContext;
-      if (!folder?.themeFilesystem) return { ok: false, error: "Open a center folder before applying a design." };
-      const draft = folder.designCenterId ? designStore.readDraft(folder.designCenterId) : null;
-      if (draft && !(await draftBaselineMatches(draft, folder.themeBaseline))) {
-        return {
-          ok: false,
-          stale: true,
-          error: "theme.json changed after this draft was saved. Reload the folder or review the current file before applying.",
-        };
+    onApply: async ({ session, proposal }) => {
+      const live = liveDesign(session);
+      if (!live) return { ok: false, error: "This design session is no longer active. The center was left unchanged." };
+      if (!proposal || proposal.sessionId !== session.sessionId || proposal.centerId !== session.centerId
+        || proposal.expected !== session.baseline || !proposal.fields) {
+        return { ok: false, error: "This review is incomplete. Review the design again. The center was left unchanged." };
       }
-      const backupStore = {
-        saveBackup: async (backup) => {
-          if (!folder.designCenterId) throw new Error("missing center");
-          const record = await backupRecord({
-            centerId: folder.designCenterId,
-            baseline: backup,
-            proposedDigest: backup.proposedDigest,
-          });
-          return designStore.writeBackup(folder.designCenterId, record);
-        },
-      };
       const result = await applyCenterDesign({
-        filesystem: folder.themeFilesystem,
-        ...fields,
-        expected: fields.expected || folder.themeBaseline,
-        reviewedBytes: fields.reviewedBytes,
-        destinationVerified: folder.designVerified === true,
-        requireBackup: true,
-        saveBackup: backupStore.saveBackup,
-        centerId: folder.designCenterId,
+        ...proposal.fields,
+        ...designWriter(session),
+        expected: proposal.expected,
+        reviewedBytes: proposal.reviewedBytes,
+        reviewedDigest: proposal.reviewedDigest,
+        repairAccepted: proposal.repairAccepted === true,
       });
-      if (result.ok) {
-        folder.themeBaseline = await readThemeBaseline(folder.themeFilesystem);
-        if (result.wrote && folder.designCenterId && result.backup) {
-          const record = await backupRecord({
-            centerId: folder.designCenterId,
-            baseline: result.backup,
-            proposedDigest: result.backup.proposedDigest,
-            appliedDigest: result.digest,
-            appliedBytes: folder.themeBaseline.bytes,
-          });
-          await designStore.writeBackup(folder.designCenterId, record);
+      if (result.ok || result.outcome === "verified-proposed") {
+        if (proposal.revision) {
+          try {
+            designStore.retireDraft(session.draftHome, proposal.draftId, proposal.revision);
+          } catch {
+            result.retireFailed = true;
+          }
         }
-        if (fields.revision) designStore.retireDraft(folder.designCenterId, fields.revision);
-        folder.pendingDesignFields = null;
-        await refreshCenterThemeForm(folder.themeFilesystem);
+        if (live.folder === centerFolderContext) await refreshCenterThemeForm(live.folder.themeFilesystem);
       }
       return result;
     },
-    onRecover: async () => {
-      const folder = centerFolderContext;
-      const backup = folder?.designCenterId ? designStore.readBackup(folder.designCenterId) : null;
-      const checked = await validateBackupRecord(backup, folder?.designCenterId);
-      if (!checked.ok) return { ok: false, error: checked.error || "No previous theme backup is stored in this browser." };
+    onRecover: async ({ session, operationId }) => {
+      const live = liveDesign(session);
+      if (!live) return { ok: false, error: "This design session is no longer active. The current file was left unchanged." };
+      const centerId = live.identity.centerId;
       const result = await recoverCenterDesign({
-        filesystem: folder.themeFilesystem,
-        centerId: folder.designCenterId,
-        backup,
-        destinationVerified: folder.designVerified === true,
-        requireBackup: true,
-        saveBackup: async (displaced) => {
-          const record = await backupRecord({
-            centerId: folder.designCenterId,
-            baseline: displaced,
-            appliedDigest: displaced.digest,
-            appliedBytes: displaced.bytes,
-          });
-          return designStore.writeBackup(folder.designCenterId, record);
-        },
+        ...designWriter(session),
+        operationId,
+        readOperation: (id) => designStore.readOperation(centerId, id),
+        validateOperation: (record) => validateBackupRecord(record, centerId),
+        currentOperation: (current) => recoveryPointFor(designStore.listOperations(centerId), current),
       });
-      if (result.ok) {
-        folder.themeBaseline = await readThemeBaseline(folder.themeFilesystem);
-        await refreshCenterThemeForm(folder.themeFilesystem);
+      if ((result.ok || result.outcome === "verified-proposed") && live.folder === centerFolderContext) {
+        await refreshCenterThemeForm(live.folder.themeFilesystem);
       }
       return result;
-    },
-    onReload: async () => {
-      await siteDesign.open();
     },
     onClose: () => {
+      activeDesign = null;
       const back = siteDesignReturn;
       siteDesignReturn = null;
       if (!back) return;
@@ -3973,16 +3970,15 @@ import {
       editor?.focus();
     },
   });
-  const openSiteDesign = async ({ pendingFields } = {}) => {
+  const openSiteDesign = async ({ pending } = {}) => {
     siteDesignReturn = {
       documentId: currentDocumentId,
       surface: currentSurface,
       scroll: window.scrollY,
     };
-    if (centerFolderContext) centerFolderContext.pendingDesignFields = pendingFields || null;
     if (articlesDialog?.open) articlesDialog.close();
     if (toast) toast.hidden = true;
-    await siteDesign.open();
+    await siteDesign.open({ pending });
   };
 
   const revokeScreenshotUrls = (folder) => {
@@ -4159,6 +4155,7 @@ import {
   };
 
   const presentCenterFolder = async ({ filesystem, files, folderName, handle }) => {
+    if (siteDesign.isOpen()) siteDesign.close();
     const opened = await openCenterFolder({
       filesystem,
       files,

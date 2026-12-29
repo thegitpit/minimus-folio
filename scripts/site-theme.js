@@ -208,6 +208,24 @@ export const encodeThemeV1 = ({ background, text, link, font, layout, logo, imag
   };
 };
 
+// Settings a cleaned v1 save would leave out or replace.
+export const themeRepairLosses = (decoded) => {
+  const object = decoded?.object;
+  if (!object) return [];
+  const losses = Object.keys(object).filter((key) => !THEME_KEY_SET.has(key)).map((key) => `Leaves out ${key}.`);
+  for (const name of ["background", "text", "link"]) {
+    if (object[name] !== undefined && !(typeof object[name] === "string" && THEME_COLOR.test(object[name].trim()))) {
+      losses.push(`Replaces the ${name} value ${JSON.stringify(object[name])}.`);
+    }
+  }
+  if (object.font !== undefined && object.font !== "sans" && object.font !== "serif") losses.push(`Replaces the font value ${JSON.stringify(object.font)}.`);
+  if (object.layout !== undefined && !THEME_LAYOUTS.has(object.layout)) losses.push(`Replaces the layout value ${JSON.stringify(object.layout)}.`);
+  if (object.logo !== undefined && object.logo !== "" && !(typeof object.logo === "string" && THEME_IMAGE_HASH.test(object.logo.trim()))) {
+    losses.push(`Replaces the logo value ${JSON.stringify(object.logo)}.`);
+  }
+  return losses;
+};
+
 export const themeWriteBlocked = (decoded) => {
   const resolved = resolveTheme(decoded);
   return !resolved.canApply;

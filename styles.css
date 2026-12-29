@@ -6432,7 +6432,8 @@ textarea:focus-visible,
 .site-design__inspector label,
 .site-design__logos {
   display: grid;
-  gap: 0.35rem;
+  gap: 0.5rem;
+  min-width: 0;
 }
 
 .site-design__inspector input,
@@ -6475,8 +6476,12 @@ textarea:focus-visible,
   overflow-wrap: anywhere;
 }
 
-.site-design__logos > .site-design__logo:first-child {
+.site-design__logos [data-site-design-logos] > .site-design__logo:first-child {
   grid-template-columns: auto minmax(0, 1fr);
+}
+
+.site-design__logos [data-site-design-logo-note] {
+  margin: 0;
 }
 
 .site-design__logo img {

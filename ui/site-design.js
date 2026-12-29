@@ -314,7 +314,7 @@ export const createSiteDesign = ({
       img.src = image.url;
       img.alt = image.alt || "Center image";
       const text = document.createElement("span");
-      text.textContent = image.alt || image.hash.slice(0, 12);
+      text.textContent = image.alt || `Center image ${image.hash.slice(0, 8)}`;
       const usable = inspectLogoImage(image.bytes, { strict: image.hash !== session?.theme?.logo });
       if (!usable.ok && image.hash !== selected) {
         input.disabled = true;
@@ -443,7 +443,7 @@ export const createSiteDesign = ({
       summary.textContent = designPreviewSummary({
         view,
         theme: fields,
-        logoLabel: logo ? (logo.alt || logo.hash.slice(0, 12)) : "",
+        logoLabel: logo ? (logo.alt || `Center image ${logo.hash.slice(0, 8)}`) : "",
         width,
       });
       syncSummaryToggle();
@@ -844,6 +844,12 @@ export const createSiteDesign = ({
       logoAsset: asset ? Object.freeze({ hash: asset.hash, bytes: new Uint8Array(asset.bytes) }) : null,
       logoProblem: problem,
     });
+    const warning = root.querySelector("[data-site-design-warning]");
+    if (warning) {
+      warning.textContent = asset
+        ? "A watcher may publish other changes. Pause it before applying. Apply adds the logo file and updates theme.json. It does not publish the site."
+        : "A watcher may publish other changes. Pause it before applying. Apply updates theme.json only. It does not publish the site.";
+    }
     if (logoReview) {
       const changed = fields.logo !== (session.theme?.logo || "");
       logoReview.hidden = !(asset || problem || (changed && fields.logo));

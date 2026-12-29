@@ -255,35 +255,59 @@ export const centerThemeWritable = (filesystem) => (
   && typeof filesystem.writeFile === "function"
 );
 
-export const saveCenterTheme = async (input = {}) => {
+const themeBytesState = async (filesystem) => {
+  if (!filesystem?.readFile) return { state: "absent", bytes: null, error: null };
+  try {
+    const bytes = await filesystem.readFile(THEME_PATH);
+    if (bytes == null) return { state: "absent", bytes: null, error: null };
+    const view = asBytes(bytes);
+    return { state: view.byteLength ? "present" : "empty", bytes: view, error: null };
+  } catch (error) {
+    return { state: "unreadable", bytes: null, error };
+  }
+};
+
+const sameThemeBytes = (left, right) => {
+  if (left == null || right == null) return left == null && right == null;
+  const a = asBytes(left);
+  const b = asBytes(right);
+  if (a.byteLength !== b.byteLength) return false;
+  for (let index = 0; index < a.byteLength; index += 1) {
+    if (a[index] !== b[index]) return false;
+  }
+  return true;
+};
+
+const baselineMatches = (expected, current) => {
+  if (!expected) return true;
+  if (expected.state === "absent") return current.state === "absent";
+  if (current.state === "absent" || current.state === "unreadable") return false;
+  return sameThemeBytes(expected.bytes, current.bytes);
+};
+
+const verifyLogoBytes = async (filesystem, logo) => {
+  const hash = String(logo || "").trim().toLowerCase();
+  if (!hash) return { ok: true };
+  if (!THEME_IMAGE_HASH.test(hash)) return { ok: false, error: "The logo is not an image hash already in this center." };
+  let bytes = null;
+  try {
+    bytes = await filesystem.readFile(imagePath(hash));
+  } catch {
+    bytes = null;
+  }
+  if (!bytes || !asBytes(bytes).byteLength) {
+    return { ok: false, error: "The selected logo is missing from this center." };
+  }
+  if (await sha256(asBytes(bytes)) !== hash) {
+    return { ok: false, error: "The selected logo does not match its image bytes." };
+  }
+  return { ok: true };
+};
+
+export const applyCenterDesign = async (input = {}) => {
   const filesystem = input.filesystem;
   const imageHashes = await listCenterImageHashes(filesystem);
   const compiled = compileCenterTheme({ ...input, imageHashes });
-  let existing = null;
-  if (filesystem?.readFile) {
-    try {
-      existing = await filesystem.readFile(THEME_PATH);
-    } catch {
-      return {
-        ok: false,
-        wrote: false,
-        ...compiled,
-        error: "theme.json could not be read, so the original file was left unchanged.",
-      };
-    }
-  }
-  if (existing) {
-    const decoded = decodeTheme(existing);
-    if (themeWriteBlocked(decoded)) {
-      return {
-        ok: false,
-        wrote: false,
-        ...compiled,
-        originalBytes: decoded.bytes,
-        error: "theme.json could not be replaced. Download the original file, repair it, then save again.",
-      };
-    }
-  }
   if (!centerThemeWritable(filesystem)) {
     return {
       ok: false,
@@ -292,13 +316,133 @@ export const saveCenterTheme = async (input = {}) => {
       error: "This center folder is read-only. Download theme.json and place it beside catalog.json.",
     };
   }
-  try {
-    await withCenterWriteLock(filesystem, () => replaceCenterFile(filesystem, THEME_PATH, THEME_TEMP_PATH, compiled.bytes));
-  } catch {
-    return { ok: false, wrote: false, ...compiled, error: "theme.json could not be saved." };
+  if (input.destinationVerified === false) {
+    return {
+      ok: false,
+      wrote: false,
+      ...compiled,
+      error: "This folder is not a verified writable center. Download the design instead of applying it.",
+    };
   }
-  return { ok: true, wrote: true, ...compiled };
+  return withCenterWriteLock(filesystem, async () => {
+    const current = await themeBytesState(filesystem);
+    if (current.state === "unreadable") {
+      return {
+        ok: false,
+        wrote: false,
+        ...compiled,
+        error: "theme.json could not be read, so the original file was left unchanged.",
+      };
+    }
+    if (!baselineMatches(input.expected, current)) {
+      return {
+        ok: false,
+        wrote: false,
+        stale: true,
+        ...compiled,
+        currentBytes: current.bytes,
+        error: "theme.json changed after this design was reviewed. Both versions were kept.",
+      };
+    }
+    if (current.bytes) {
+      const decoded = decodeTheme(current.bytes);
+      if (themeWriteBlocked(decoded)) {
+        return {
+          ok: false,
+          wrote: false,
+          ...compiled,
+          originalBytes: decoded.bytes,
+          error: "theme.json could not be replaced. Download the original file, repair it, then save again.",
+        };
+      }
+    }
+    const logoCheck = await verifyLogoBytes(filesystem, compiled.theme.logo);
+    if (!logoCheck.ok) {
+      return { ok: false, wrote: false, ...compiled, error: logoCheck.error };
+    }
+    if (current.bytes && sameThemeBytes(current.bytes, compiled.bytes)) {
+      return { ok: true, wrote: false, unchanged: true, ...compiled, digest: await sha256(compiled.bytes) };
+    }
+    const backup = {
+      state: current.state,
+      bytes: current.bytes,
+      digest: current.bytes ? await sha256(current.bytes) : null,
+    };
+    if (typeof input.saveBackup === "function") {
+      try {
+        const saved = await input.saveBackup(backup);
+        if (!saved || saved.state !== backup.state || saved.digest !== backup.digest) {
+          return {
+            ok: false,
+            wrote: false,
+            ...compiled,
+            error: "The previous theme could not be backed up, so the center was left unchanged.",
+          };
+        }
+      } catch {
+        return {
+          ok: false,
+          wrote: false,
+          ...compiled,
+          error: "The previous theme could not be backed up, so the center was left unchanged.",
+        };
+      }
+    } else if (input.requireBackup) {
+      return {
+        ok: false,
+        wrote: false,
+        ...compiled,
+        error: "The previous theme could not be backed up, so the center was left unchanged.",
+      };
+    }
+    const beforeWrite = await themeBytesState(filesystem);
+    if (!baselineMatches({ state: current.state, bytes: current.bytes }, beforeWrite)) {
+      return {
+        ok: false,
+        wrote: false,
+        stale: true,
+        ...compiled,
+        currentBytes: beforeWrite.bytes,
+        error: "theme.json changed after this design was reviewed. Both versions were kept.",
+      };
+    }
+    try {
+      await replaceCenterFile(filesystem, THEME_PATH, THEME_TEMP_PATH, compiled.bytes);
+    } catch {
+      const afterFail = await themeBytesState(filesystem);
+      return {
+        ok: false,
+        wrote: false,
+        uncertain: true,
+        ...compiled,
+        currentBytes: afterFail.bytes,
+        backup,
+        error: "theme.json could not be saved. The previous file and this draft were both kept.",
+      };
+    }
+    const readback = await themeBytesState(filesystem);
+    if (!readback.bytes || !sameThemeBytes(readback.bytes, compiled.bytes)) {
+      return {
+        ok: false,
+        wrote: true,
+        uncertain: true,
+        ...compiled,
+        currentBytes: readback.bytes,
+        backup,
+        error: "theme.json was written, but the saved bytes could not be verified. Both versions were kept.",
+      };
+    }
+    return {
+      ok: true,
+      wrote: true,
+      ...compiled,
+      digest: await sha256(readback.bytes),
+      backup,
+    };
+  });
 };
+
+export const saveCenterTheme = async (input = {}) => applyCenterDesign(input);
 
 const memoryFilesystem = (files) => {
   const map = new Map();

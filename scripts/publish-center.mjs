@@ -395,29 +395,53 @@ const copyImages = async (centerRoot, accepted) => {
 
 const DEFAULT_THEME = THEME_DEFAULTS;
 
+const THEME_INSTALL_LIMIT = 64 * 1024;
+
 const readTheme = async (centerRoot) => {
   let bytes;
   try {
     bytes = await readFile(join(centerRoot, "theme.json"));
   } catch (error) {
     if (error?.code === "ENOENT") return { ...DEFAULT_THEME, source: "default" };
-    throw error;
+    return {
+      ...DEFAULT_THEME,
+      source: "default",
+      blocked: "theme.json could not be read. The previous site was left unchanged.",
+    };
+  }
+  if (!bytes.byteLength) {
+    return {
+      ...DEFAULT_THEME,
+      source: "default",
+      blocked: "theme.json is empty. Repair or restore the original file before publishing.",
+    };
+  }
+  if (bytes.byteLength > THEME_INSTALL_LIMIT) {
+    return {
+      ...DEFAULT_THEME,
+      source: "theme.json",
+      blocked: "theme.json is larger than 64 KiB. Repair or restore the original file before publishing.",
+    };
   }
   const decoded = decodeTheme(bytes);
   const resolved = resolveTheme(decoded);
-  if (decoded.status === "malformed" || decoded.status === "empty") {
-    return { ...DEFAULT_THEME, source: "default", ignored: "theme.json is not valid JSON." };
+  if (decoded.status === "malformed") {
+    return { ...DEFAULT_THEME, source: "default", blocked: "theme.json is not valid JSON. The previous site was left unchanged." };
   }
   if (decoded.status === "invalid") {
-    return { ...DEFAULT_THEME, source: "default", ignored: "theme.json must be a JSON object." };
+    return { ...DEFAULT_THEME, source: "default", blocked: "theme.json must be a JSON object. The previous site was left unchanged." };
   }
   if (decoded.status === "absent") return { ...DEFAULT_THEME, source: "default" };
+  if (decoded.status === "future" || decoded.status === "unsupported-version" || decoded.status === "unsupported-nested" || decoded.status === "empty") {
+    return {
+      ...resolved.effective,
+      source: "theme.json",
+      blocked: `${resolved.issues.join(" ") || "theme.json cannot be published."} The previous site was left unchanged.`.trim(),
+    };
+  }
   return {
     ...resolved.effective,
     source: "theme.json",
-    ...(decoded.status === "future" || decoded.status === "unsupported-version" || decoded.status === "unsupported-nested"
-      ? { ignored: resolved.issues.join(" ") }
-      : {}),
   };
 };
 
@@ -1375,6 +1399,27 @@ export const publishCenter = async ({
   const baseline = await readOutput(outRoot);
   const { articles, title: siteTitle, categoryDescriptions, helpUrl, siteLinks, locale, description } = await readCenterCatalog(centerRoot);
   const theme = await readTheme(centerRoot);
+  if (theme.blocked) {
+    const report = {
+      base: normalizedBase,
+      published: [],
+      held: [],
+      skipped: [],
+      omittedImages: [],
+      linkWarnings: [],
+      blockers: [{ reason: theme.blocked }],
+      theme: {
+        source: theme.source,
+        font: theme.font,
+        layout: themeLayout(theme.layout),
+        logo: false,
+        blocked: theme.blocked,
+      },
+      changes: { files: { added: [], removed: [], changed: [] }, articles: { added: [], removed: [], changed: [] } },
+    };
+    if (check) return report;
+    return report;
+  }
   const { skipped, accepted, addressable } = await classifyRows(centerRoot, articles);
   const live = await readLivePages({ centerRoot, outRoot, manifest: baseline.manifest, base: normalizedBase });
   const blockers = [];

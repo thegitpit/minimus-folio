@@ -6580,6 +6580,37 @@ textarea:focus-visible,
   -webkit-line-clamp: unset;
 }
 
+.site-design__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.site-design__actions button,
+.site-design__review button {
+  min-height: 44px;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--folio-rule);
+  background: var(--folio-surface);
+  color: var(--folio-ink);
+}
+
+.site-design__review {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.65rem 0;
+}
+
+.site-design__review h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.site-design__review ul {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
 .site-design__summary-toggle {
   min-height: 44px;
   margin-top: 0.35rem;

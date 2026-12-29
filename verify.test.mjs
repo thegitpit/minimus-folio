@@ -5036,12 +5036,14 @@ test("A theme file sets colors, type, and a logo, and a bad color stays at the b
     assert.equal((await publicFiles(out)).includes(`images/${hash}.png`), true);
 
     await writeFile(join(center, "theme.json"), "{");
-    const ignored = runPublishCenter(center, out);
+    const blocked = spawnPublishCenter(center, out);
+    assert.equal(blocked.status, 1, blocked.stderr || blocked.stdout);
+    const ignored = JSON.parse(blocked.stdout);
     assert.equal(ignored.theme.source, "default");
-    assert.match(ignored.theme.ignored, /not valid JSON/);
+    assert.match(ignored.theme.blocked, /not valid JSON/);
     const restored = await readFile(join(out, "index.html"), "utf8");
-    assert.match(restored, /--folio-background: #f2ead3/);
-    assert.doesNotMatch(restored, /class="site-logo"/);
+    assert.match(restored, /--folio-background: #112233/);
+    assert.match(restored, /class="site-logo"/);
 
     await writeFile(join(center, "theme.json"), JSON.stringify({
       layout: "sidebar",
@@ -12851,19 +12853,20 @@ test("D01 T4 pins unreadable and future theme files without rewriting them on re
         if (contents !== null) await writeFile(join(center, "theme.json"), contents);
         const before = contents;
         const browser = await readCenterTheme(createNodeCenterFilesystem(center));
-        const report = publishDesignCenter(center, out, ["--base", base]);
-        if (contents !== null) assert.equal(await readFile(join(center, "theme.json"), "utf8"), before);
-        if (name === "version-9" || name === "string-version") {
-          assert.equal(browser.values.background, "#abcdef");
-          assert.equal(report.theme.font, "sans");
-          assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #abcdef/);
-        } else if (name === "nested-v2") {
-          assert.equal(browser.values.background, "#f2ead3");
-          assert.equal(report.theme.source, "theme.json");
-          assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #f2ead3/);
-        } else {
+        if (contents === null) {
+          const report = publishDesignCenter(center, out, ["--base", base]);
           assert.equal(report.theme.source, "default");
           assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #f2ead3/);
+        } else {
+          const blocked = spawnSync(process.execPath, [resolve("scripts/publish-center.mjs"), "--center", center, "--out", out, "--base", base], { encoding: "utf8" });
+          assert.equal(blocked.status, 1, blocked.stderr || blocked.stdout);
+          const report = JSON.parse(blocked.stdout);
+          assert.equal(typeof report.theme.blocked, "string");
+          assert.equal(await readFile(join(center, "theme.json"), "utf8"), before);
+          await assert.rejects(readFile(join(out, "index.html"), "utf8"));
+          const checked = spawnSync(process.execPath, [resolve("scripts/publish-center.mjs"), "--center", center, "--out", out, "--base", base, "--check"], { encoding: "utf8" });
+          assert.equal(checked.status, 0, checked.stderr || checked.stdout);
+          assert.match(JSON.parse(checked.stdout).theme.blocked, /unchanged|Repair|restore|64 KiB|JSON|object|newer|supported/i);
         }
       });
     }
@@ -12871,10 +12874,11 @@ test("D01 T4 pins unreadable and future theme files without rewriting them on re
     await withPublishDirs(async (center, out) => {
       await copyDesignSample(center);
       await writeFile(join(center, "theme.json"), oversized);
-      const report = publishDesignCenter(center, out, ["--base", base]);
-      assert.equal(report.theme.source, "theme.json");
-      assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #abcdef/);
+      const blocked = spawnSync(process.execPath, [resolve("scripts/publish-center.mjs"), "--center", center, "--out", out, "--base", base], { encoding: "utf8" });
+      assert.equal(blocked.status, 1, blocked.stderr || blocked.stdout);
+      assert.match(JSON.parse(blocked.stdout).theme.blocked, /64 KiB/);
       assert.equal(await readFile(join(center, "theme.json"), "utf8"), oversized);
+      await assert.rejects(readFile(join(out, "index.html"), "utf8"));
     });
   }
 });
@@ -13191,17 +13195,12 @@ test("D02 future and damaged theme files stay byte-identical after a refused sav
       assert.equal(saved.ok, false);
       assert.equal(saved.wrote, false);
       assert.deepEqual(await readFile(join(center, "theme.json")), before);
-      const report = publishDesignCenter(center, out);
-      if (name === "future") {
-        assert.equal(report.theme.font, "sans");
-        assert.match(report.theme.ignored, /newer format/);
-        assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #abcdef/);
-      } else if (name === "nested") {
-        assert.equal(report.theme.source, "theme.json");
-        assert.match(await readFile(join(out, "index.html"), "utf8"), /--folio-background: #f2ead3/);
-      } else {
-        assert.equal(report.theme.source, "default");
-      }
+      const blocked = spawnSync(process.execPath, [resolve("scripts/publish-center.mjs"), "--center", center, "--out", out], { encoding: "utf8" });
+      assert.equal(blocked.status, 1, blocked.stderr || blocked.stdout);
+      const report = JSON.parse(blocked.stdout);
+      assert.equal(typeof report.theme.blocked, "string");
+      assert.deepEqual(await readFile(join(center, "theme.json")), before);
+      await assert.rejects(readFile(join(out, "index.html"), "utf8"));
     });
   }
 });
@@ -14006,4 +14005,120 @@ test("D05 Site Design keeps usable controls and preview when messages and descri
   await expect(page.locator("[data-writer-title]")).toBeVisible();
   assert.deepEqual(errors, []);
   assert.deepEqual(requests, []);
+});
+
+test("D06 apply refuses a stale theme and keeps the previous bytes", async () => {
+  await withCenterFixture(async (root) => {
+    const filesystem = createNodeCenterFilesystem(root);
+    await writeFile(join(root, "theme.json"), `${JSON.stringify({
+      version: 1, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "",
+    }, null, 2)}\n`);
+    const original = await readFile(join(root, "theme.json"));
+    const saved = await saveCenterTheme({
+      filesystem,
+      background: "#abcdef",
+      text: "#111111",
+      link: "#222222",
+      font: "sans",
+      layout: "sidebar",
+      logo: "",
+      expected: { state: "present", bytes: Buffer.from("changed-elsewhere") },
+    });
+    assert.equal(saved.ok, false);
+    assert.equal(saved.wrote, false);
+    assert.equal(saved.stale, true);
+    assert.deepEqual(await readFile(join(root, "theme.json")), original);
+  });
+});
+
+test("D06 apply stops when the previous theme cannot be backed up", async () => {
+  await withCenterFixture(async (root) => {
+    const filesystem = createNodeCenterFilesystem(root);
+    await writeFile(join(root, "theme.json"), `${JSON.stringify({
+      version: 1, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "",
+    }, null, 2)}\n`);
+    const original = await readFile(join(root, "theme.json"));
+    const saved = await saveCenterTheme({
+      filesystem,
+      background: "#abcdef",
+      text: "#111111",
+      link: "#222222",
+      font: "sans",
+      layout: "sidebar",
+      logo: "",
+      expected: { state: "present", bytes: original },
+      requireBackup: true,
+      saveBackup: async () => {
+        throw new Error("backup denied");
+      },
+    });
+    assert.equal(saved.ok, false);
+    assert.equal(saved.wrote, false);
+    assert.deepEqual(await readFile(join(root, "theme.json")), original);
+  });
+});
+
+test("D06 browser Site Design saves a private draft without changing the center", async (t) => {
+  const server = createDemoServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => closeListeningServer(server));
+  const browser = await chromium.launch({ timeout: 15000 });
+  t.after(() => closeBrowser(browser));
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.addInitScript(() => {
+    window.showDirectoryPicker = async () => {
+      const root = await navigator.storage.getDirectory();
+      return root.getDirectoryHandle("Sample center");
+    };
+    FileSystemFileHandle.prototype.move = undefined;
+  });
+  const page = await context.newPage();
+  await page.goto(origin);
+  await seedSiteDesignCenter(page);
+  await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+    const handle = await folder.getFileHandle("theme.json", { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(`${JSON.stringify({
+      version: 1, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "",
+    }, null, 2)}\n`);
+    await writable.close();
+  });
+  const before = await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+    const file = await (await folder.getFileHandle("theme.json")).getFile();
+    return await file.text();
+  });
+  let design = await openSiteDesignFromWriter(page);
+  await design.locator("[data-site-design-background]").fill("#abcdef");
+  await design.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(design.locator("[data-site-design-status]")).toContainText("center folder is unchanged");
+  await expect(design.locator("[data-site-design-draft-state]")).toHaveText("Saved in this browser");
+  const afterDraft = await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+    try {
+      const file = await (await folder.getFileHandle("theme.json")).getFile();
+      return await file.text();
+    } catch {
+      return null;
+    }
+  });
+  assert.equal(afterDraft, before);
+  await design.getByRole("button", { name: "Back to Writer", exact: true }).click();
+  design = await openSiteDesignFromWriter(page);
+  await expect(design.locator("[data-site-design-background]")).toHaveValue("#abcdef");
+  await design.getByRole("button", { name: "Review design", exact: true }).click();
+  await expect(design.locator("[data-site-design-review]")).toBeVisible();
+  await expect(design.locator("[data-site-design-changes]")).toContainText("background");
+  await design.getByRole("button", { name: "Apply to this center", exact: true }).click();
+  await expect(design.locator("[data-site-design-status]")).toContainText("Applied theme.json");
+  const applied = await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+    const file = await (await folder.getFileHandle("theme.json")).getFile();
+    return JSON.parse(await file.text());
+  });
+  assert.equal(applied.background, "#abcdef");
+  await design.getByRole("button", { name: "Recover previous design", exact: true }).click();
+  await expect(design.locator("[data-site-design-status]")).toContainText("Restored the previous theme.json");
 });

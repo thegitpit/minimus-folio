@@ -747,10 +747,10 @@
           <p class="site-design__kicker">Site Design</p>
           <h1 id="site-design-heading" data-site-design-title>Help Center</h1>
         </div>
-        <p class="site-design__badge">Preview only</p>
+        <p class="site-design__badge" data-site-design-draft-state>Unsaved draft</p>
       </header>
       <div class="site-design__empty" data-site-design-empty hidden>
-        <p>Open a center folder to preview its published pages. Site Design does not change the folder.</p>
+        <p>Open a center folder to preview its published pages. A private draft does not change the folder.</p>
       </div>
       <div class="site-design__panes" role="group" aria-label="Site Design pane">
         <button type="button" data-site-design-pane="preview" aria-pressed="true">Preview</button>
@@ -800,7 +800,33 @@
           </fieldset>
           <p data-site-design-theme-note hidden role="status"></p>
           </div>
-          <button class="primary-soft" type="button" data-action="download-site-design">Download theme.json</button>
+          <div class="site-design__actions">
+            <button class="primary-soft" type="button" data-action="save-site-design-draft">Save draft</button>
+            <button type="button" data-action="review-site-design">Review design</button>
+            <button type="button" data-action="apply-site-design" data-site-design-apply>Apply design</button>
+            <button type="button" data-action="download-site-design">Download theme.json</button>
+            <button type="button" data-action="recover-site-design" data-site-design-recover hidden>Recover previous design</button>
+            <button type="button" data-action="export-site-design-draft" data-site-design-export hidden>Export draft</button>
+          </div>
+          <section class="site-design__review" data-site-design-review hidden>
+            <h2>Review design</h2>
+            <p data-site-design-destination></p>
+            <ul data-site-design-changes></ul>
+            <p>A watcher may publish other changes. Pause it before applying. Apply updates theme.json only. It does not publish the site.</p>
+            <div class="site-design__actions">
+              <button class="primary-soft" type="button" data-action="confirm-site-design-apply">Apply to this center</button>
+              <button type="button" data-action="cancel-site-design-review">Cancel</button>
+            </div>
+          </section>
+          <section class="site-design__review" data-site-design-conflict hidden>
+            <h2>Theme changed</h2>
+            <p>theme.json changed after this draft was reviewed. Both versions are kept.</p>
+            <div class="site-design__actions">
+              <button type="button" data-action="reload-site-design">Reload from folder</button>
+              <button type="button" data-action="keep-site-design-draft">Keep this draft</button>
+              <button type="button" data-action="export-site-design-draft">Export draft</button>
+            </div>
+          </section>
           <p data-site-design-status hidden role="status"></p>
         </aside>
         <div class="site-design__stage">

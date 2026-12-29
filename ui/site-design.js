@@ -1,6 +1,7 @@
 import { compileCenterTheme } from "../center-folder.js";
 import { downloadBlob } from "./export-drawer.js";
 import { buildDesignPreviewPage, designPreviewSummary, effectiveDesignTheme } from "./design-preview.js";
+import { designChanges, designFields } from "./design-session.js";
 
 const WIDTHS = [1280, 768, 390];
 const THEME_COLOR = /^#[0-9A-Fa-f]{6}$/u;
@@ -24,6 +25,10 @@ export const createSiteDesign = ({
   root,
   getSession,
   onClose,
+  onSaveDraft,
+  onApply,
+  onRecover,
+  onReload,
 } = {}) => {
   if (!root) return { open() {}, close() {}, isOpen: () => false };
 
@@ -35,7 +40,12 @@ export const createSiteDesign = ({
   const logoList = root.querySelector("[data-site-design-logos]");
   const empty = root.querySelector("[data-site-design-empty]");
   const workspace = root.querySelector("[data-site-design-workspace]");
+  const draftState = root.querySelector("[data-site-design-draft-state]");
+  const review = root.querySelector("[data-site-design-review]");
+  const conflict = root.querySelector("[data-site-design-conflict]");
   let session = null;
+  let savedDesign = null;
+  let dirty = false;
   let view = "home";
   let width = 1280;
   let pane = "preview";
@@ -58,6 +68,28 @@ export const createSiteDesign = ({
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-pressed", String(active));
     });
+  };
+
+  const paintDraftState = () => {
+    if (!draftState) return;
+    if (!session?.ready) {
+      draftState.textContent = "No center";
+      return;
+    }
+    if (!session.verified) draftState.textContent = dirty ? "Unsaved draft" : "Read-only draft";
+    else draftState.textContent = dirty ? "Unsaved draft" : "Saved in this browser";
+  };
+
+  const markDirty = () => {
+    const current = designFields(currentFields());
+    const baseline = designFields(savedDesign || session?.theme || {});
+    dirty = ["background", "text", "link", "font", "layout", "logo"].some((name) => current[name] !== baseline[name]);
+    paintDraftState();
+  };
+
+  const hideReview = () => {
+    if (review) review.hidden = true;
+    if (conflict) conflict.hidden = true;
   };
 
   const currentFields = () => ({
@@ -235,8 +267,19 @@ export const createSiteDesign = ({
         url: bytesToDataUrl(image.bytes, image.contentType),
       })),
     };
-    fillFields(session.theme);
-    renderLogos(session.theme?.logo || "");
+    const resumed = session.draft?.design || session.theme;
+    fillFields(resumed);
+    renderLogos(resumed?.logo || session.theme?.logo || "");
+    savedDesign = designFields(session.draft?.design || session.theme);
+    dirty = Boolean(session.draft?.design);
+    paintDraftState();
+    hideReview();
+    const applyButton = root.querySelector("[data-site-design-apply]");
+    if (applyButton) applyButton.hidden = !session.writable || !session.verified || session.themeCanApply === false;
+    const recoverButton = root.querySelector("[data-site-design-recover]");
+    if (recoverButton) recoverButton.hidden = !session.backup;
+    const exportButton = root.querySelector("[data-site-design-export]");
+    if (exportButton) exportButton.hidden = !session.draft;
     if (themeNote) {
       const blocked = session.themeCanApply === false;
       themeNote.hidden = !blocked && !(session.themeNotes || []).length;
@@ -294,11 +337,13 @@ export const createSiteDesign = ({
       if (input) input.value = event.target.value;
     }
     showStatus(status, "");
+    markDirty();
     renderPreview();
   });
   root.addEventListener("change", () => {
     if (!session?.ready) return;
     showStatus(status, "");
+    markDirty();
     renderPreview();
   });
   root.addEventListener("click", (event) => {
@@ -309,6 +354,106 @@ export const createSiteDesign = ({
       return;
     }
     if (action === "download-site-design") {
+      event.preventDefault();
+      downloadDesign();
+      return;
+    }
+    if (action === "save-site-design-draft") {
+      event.preventDefault();
+      Promise.resolve(onSaveDraft?.(currentFields())).then((result) => {
+        if (result?.ok) {
+          savedDesign = designFields(currentFields());
+          dirty = false;
+          paintDraftState();
+          const exportButton = root.querySelector("[data-site-design-export]");
+          if (exportButton) exportButton.hidden = false;
+          showStatus(status, "Saved a private design draft in this browser. The center folder is unchanged.");
+        } else {
+          showStatus(status, result?.error || "The private draft could not be saved. The design is still open in this window.");
+        }
+      }).catch(() => {
+        showStatus(status, "The private draft could not be saved. The design is still open in this window.");
+      });
+      return;
+    }
+    if (action === "review-site-design") {
+      event.preventDefault();
+      hideReview();
+      if (review) {
+        const destination = root.querySelector("[data-site-design-destination]");
+        const list = root.querySelector("[data-site-design-changes]");
+        if (destination) {
+          destination.textContent = session?.writable && session?.verified
+            ? `Destination: theme.json in the ${session.folderName || "center"} folder.`
+            : "This folder cannot be changed from Site Design. Download the design instead.";
+        }
+        if (list) {
+          const changes = designChanges(session?.theme || {}, currentFields());
+          list.replaceChildren(...(changes.length ? changes : [{ field: "design", from: "current", to: "unchanged" }]).map((change) => {
+            const item = document.createElement("li");
+            item.textContent = change.field === "design"
+              ? "No design fields changed."
+              : `${change.field}: ${change.from} → ${change.to}`;
+            return item;
+          }));
+        }
+        review.hidden = false;
+      }
+      return;
+    }
+    if (action === "cancel-site-design-review") {
+      event.preventDefault();
+      hideReview();
+      return;
+    }
+    if (action === "confirm-site-design-apply" || action === "apply-site-design") {
+      event.preventDefault();
+      Promise.resolve(onApply?.(currentFields())).then((result) => {
+        if (result?.stale) {
+          hideReview();
+          if (conflict) conflict.hidden = false;
+          showStatus(status, result.error || "theme.json changed after this draft was reviewed. Both versions were kept.");
+          return;
+        }
+        if (result?.ok) {
+          hideReview();
+          savedDesign = designFields(currentFields());
+          dirty = false;
+          paintDraftState();
+          const recoverButton = root.querySelector("[data-site-design-recover]");
+          if (recoverButton) recoverButton.hidden = !result.backup;
+          showStatus(status, result.wrote === false
+            ? "The center theme already matches this design. No file was written."
+            : "Applied theme.json to this center. Publish to update the public site.");
+          return;
+        }
+        showStatus(status, result?.error || "The design could not be applied. The center folder is unchanged.");
+      }).catch(() => {
+        showStatus(status, "The design could not be applied. The center folder is unchanged.");
+      });
+      return;
+    }
+    if (action === "recover-site-design") {
+      event.preventDefault();
+      Promise.resolve(onRecover?.()).then((result) => {
+        showStatus(status, result?.ok
+          ? "Restored the previous theme.json. Publish to update the public site."
+          : (result?.error || "The previous theme could not be restored."));
+      });
+      return;
+    }
+    if (action === "reload-site-design") {
+      event.preventDefault();
+      Promise.resolve(onReload?.()).then(() => hideReview());
+      return;
+    }
+    if (action === "keep-site-design-draft") {
+      event.preventDefault();
+      hideReview();
+      showStatus(status, "Kept this private draft. The center folder is unchanged.");
+      return;
+    }
+    if (action === "export-site-design-draft") {
       event.preventDefault();
       downloadDesign();
       return;

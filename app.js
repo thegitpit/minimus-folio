@@ -1,5 +1,12 @@
 import { mountSampleWorkspace } from "./ui/sample-workspace.js";
 import { createSiteDesign } from "./ui/site-design.js";
+import {
+  backupRecord,
+  createDesignStore,
+  decodeBytes,
+  draftRecord,
+  resolveCenterIdentity,
+} from "./ui/design-session.js";
 import { guides, PRACTICE_MISTAKE, guideHTML, earlierRevision, related, catalog, SAMPLE_COMPARISON_ORIGIN } from "./guides.js";
 import { createDraftSummary, writeDraftSummary, removeDraftSummary, readDraftSummary, TEMPLATE_DOCUMENT_IDS } from "./draft-summary.js";
 import { compileArticleHealth, linkAuthorityForDocument } from "./article-health.js";
@@ -88,6 +95,7 @@ import {
   openCenterFolder,
   saveCenterGalleryImage,
   prepareCenterFolderDownload,
+  applyCenterDesign,
   readCenterTheme,
   readCenterArticle,
   reviewFingerprint,
@@ -3773,7 +3781,12 @@ import {
           showToast("Downloaded theme.json. Place it beside catalog.json.");
           return;
         }
-        const saved = await saveCenterTheme({ filesystem: themeFilesystem, ...fields });
+        const baseline = await readThemeBaseline(themeFilesystem);
+        const saved = await saveCenterTheme({
+          filesystem: themeFilesystem,
+          ...fields,
+          expected: baseline,
+        });
         if (folder !== centerFolderContext) return;
         if (!saved.ok) {
           showToast(saved.error || "theme.json could not be saved.");
@@ -3792,12 +3805,40 @@ import {
   }
 
   let siteDesignReturn = null;
+  const designStore = createDesignStore();
+  const readThemeBaseline = async (filesystem) => {
+    try {
+      const bytes = await filesystem.readFile("theme.json");
+      if (bytes == null) return { state: "absent", bytes: null, digest: null, status: "absent" };
+      const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      const digest = await crypto.subtle.digest("SHA-256", view);
+      return {
+        state: view.byteLength ? "present" : "empty",
+        bytes: view,
+        digest: [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join(""),
+        status: view.byteLength ? "present" : "empty",
+      };
+    } catch {
+      return { state: "unreadable", bytes: null, digest: null, status: "unreadable" };
+    }
+  };
   const siteDesign = createSiteDesign({
     root: siteDesignRoot,
     getSession: async () => {
       const folder = centerFolderContext;
       if (!folder?.themeFilesystem) return { ready: false };
       const theme = await readCenterTheme(folder.themeFilesystem);
+      const identity = await resolveCenterIdentity({
+        handle: folder.directoryHandle,
+        kind: folder.themeFilesystem.kind,
+        folderName: folder.folderName,
+      });
+      folder.designCenterId = identity.centerId;
+      folder.designVerified = identity.verified;
+      const baseline = await readThemeBaseline(folder.themeFilesystem);
+      folder.themeBaseline = baseline;
+      const draft = identity.centerId ? designStore.readDraft(identity.centerId) : null;
+      const backup = identity.centerId ? designStore.readBackup(identity.centerId) : null;
       const images = (folder.galleryImages || []).map((image) => ({
         hash: image.hash,
         alt: image.alt || "",
@@ -3822,7 +3863,78 @@ import {
         siteLinks: folder.catalog?.siteLinks || [],
         locale: folder.catalog?.locale || "",
         description: folder.catalog?.description || "",
+        folderName: folder.folderName || "center",
+        writable: centerThemeWritable(folder.themeFilesystem),
+        verified: identity.verified === true,
+        centerId: identity.centerId,
+        draft,
+        backup,
       };
+    },
+    onSaveDraft: async (fields) => {
+      const folder = centerFolderContext;
+      if (!folder?.designCenterId) {
+        return { ok: false, error: "This folder is not bound to a verified center, so the draft stays in this window only." };
+      }
+      try {
+        const record = await draftRecord({
+          centerId: folder.designCenterId,
+          folderName: folder.folderName,
+          baseline: folder.themeBaseline,
+          design: fields,
+        });
+        designStore.writeDraft(folder.designCenterId, record);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: "The private draft could not be saved. The design is still open in this window." };
+      }
+    },
+    onApply: async (fields) => {
+      const folder = centerFolderContext;
+      if (!folder?.themeFilesystem) return { ok: false, error: "Open a center folder before applying a design." };
+      const backupStore = {
+        saveBackup: async (backup) => {
+          if (!folder.designCenterId) throw new Error("missing center");
+          const record = await backupRecord({ centerId: folder.designCenterId, baseline: backup });
+          return designStore.writeBackup(folder.designCenterId, record);
+        },
+      };
+      const result = await applyCenterDesign({
+        filesystem: folder.themeFilesystem,
+        ...fields,
+        expected: folder.themeBaseline,
+        destinationVerified: folder.designVerified === true,
+        requireBackup: true,
+        saveBackup: backupStore.saveBackup,
+      });
+      if (result.ok) folder.themeBaseline = await readThemeBaseline(folder.themeFilesystem);
+      return result;
+    },
+    onRecover: async () => {
+      const folder = centerFolderContext;
+      const backup = folder?.designCenterId ? designStore.readBackup(folder.designCenterId) : null;
+      if (!backup) return { ok: false, error: "No previous theme backup is stored in this browser." };
+      if (backup.state === "absent") {
+        return { ok: false, error: "The previous design was absent. Restore it by removing theme.json in a copy after pausing writers." };
+      }
+      const bytes = decodeBytes(backup.bytes);
+      if (!bytes) return { ok: false, error: "The previous theme backup could not be read." };
+      try {
+        const current = await readThemeBaseline(folder.themeFilesystem);
+        if (current.state === "unreadable") return { ok: false, error: "theme.json could not be read, so recovery stopped." };
+        await folder.themeFilesystem.writeFile("theme.json", bytes);
+        const readback = await readThemeBaseline(folder.themeFilesystem);
+        if (readback.digest !== backup.digest) {
+          return { ok: false, error: "The restored theme could not be verified. Both versions were kept." };
+        }
+        folder.themeBaseline = readback;
+        return { ok: true };
+      } catch {
+        return { ok: false, error: "The previous theme could not be restored." };
+      }
+    },
+    onReload: async () => {
+      await siteDesign.open();
     },
     onClose: () => {
       const back = siteDesignReturn;
@@ -4018,7 +4130,7 @@ import {
     renderCenterReviewQueue(rows);
   };
 
-  const presentCenterFolder = async ({ filesystem, files, folderName }) => {
+  const presentCenterFolder = async ({ filesystem, files, folderName, handle }) => {
     const opened = await openCenterFolder({
       filesystem,
       files,
@@ -4035,6 +4147,7 @@ import {
     const figures = await screenshotFiguresForFolder(opened.filesystem || filesystem);
     centerFolderContext = {
       filesystem,
+      directoryHandle: handle || null,
       themeFilesystem: opened.filesystem || filesystem,
       folderName: folderName || "center",
       catalog: opened.catalog,
@@ -4114,6 +4227,7 @@ import {
         const handle = await window.showDirectoryPicker({ mode: "readwrite", id: "minimus-folio-center" });
         await presentCenterFolder({
           filesystem: createFileSystemAccessPort(handle),
+          handle,
           folderName: handle.name || "center",
         });
       } catch (error) {

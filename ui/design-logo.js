@@ -110,6 +110,33 @@ export const checkPendingLogo = async (hash, bytes) => {
   return { hash, bytes: view, contentType: "image/png", pending: true };
 };
 
+const imageExtension = (bytes) => {
+  const info = inspectLogoImage(bytes);
+  if (info.format === "jpeg") return "jpg";
+  if (info.format === "webp") return "webp";
+  if (info.format === "gif") return "gif";
+  return "png";
+};
+
+export const checkArchiveAsset = async (hash, bytes, { icon = false, dark = false, pending = false } = {}) => {
+  if (!HASH.test(hash || "") || !bytes) return null;
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (await bytesDigest(view) !== hash) return null;
+  if (pending || isCleanPng(view)) {
+    const cleaned = await checkPendingLogo(hash, view);
+    if (!cleaned) return null;
+    if (icon && (inspectIconImage(view, { strict: true }).ok !== true)) return null;
+    if (dark && !inspectLogoImage(view, { strict: true }).ok) return null;
+    return cleaned;
+  }
+  const inspect = icon
+    ? inspectIconImage(view, { strict: true })
+    : inspectLogoImage(view, { strict: dark });
+  const info = await checkLogoPixels(view, inspect);
+  if (!info.ok) return null;
+  return { hash, bytes: view, contentType: info.type || "application/octet-stream", pending: false, extension: imageExtension(view) };
+};
+
 const openAssets = () => new Promise((resolve, reject) => {
   const request = indexedDB.open("folio-design-assets", 1);
   request.onupgradeneeded = () => {
@@ -166,11 +193,27 @@ export const saveLogoAsset = async (home, asset) => {
 
 const namedAssets = async (theme, assets) => {
   const parsed = JSON.parse(new TextDecoder().decode(theme));
-  const wanted = [...new Set([parsed.logo, parsed.brand?.darkLogo, parsed.brand?.icon].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean))];
+  const roles = [
+    [parsed.logo, { icon: false, dark: false }],
+    [parsed.brand?.darkLogo, { icon: false, dark: true }],
+    [parsed.brand?.icon, { icon: true, dark: false }],
+  ];
+  const wanted = [];
+  for (const [value, role] of roles) {
+    const hash = String(value || "").trim().toLowerCase();
+    if (!hash) continue;
+    const existing = wanted.find((item) => item.hash === hash);
+    if (existing) {
+      existing.icon = existing.icon || role.icon;
+      existing.dark = existing.dark || role.dark;
+      continue;
+    }
+    wanted.push({ hash, ...role });
+  }
   const checked = [];
-  for (const hash of wanted) {
-    const asset = (assets || []).find((item) => item?.hash === hash);
-    const ready = await checkPendingLogo(asset?.hash, asset?.bytes);
+  for (const item of wanted) {
+    const asset = (assets || []).find((entry) => entry?.hash === item.hash);
+    const ready = await checkArchiveAsset(asset?.hash, asset?.bytes, { icon: item.icon, dark: item.dark, pending: asset?.pending === true });
     if (!ready) throw new Error("A selected image could not be verified.");
     checked.push(ready);
   }
@@ -187,13 +230,18 @@ export const designArchive = async ({ theme, logo, assets, purpose = "install" }
   const themeDigest = await bytesDigest(theme);
   if (purpose === "private") {
     const themeName = "draft/theme-draft.json";
-    const imageEntries = checked.map((asset) => ({ name: `draft/logo-${asset.hash}.png`, bytes: asset.bytes, hash: asset.hash }));
+    const imageEntries = checked.map((asset) => ({
+      name: `draft/image-${asset.hash}.${asset.extension || "png"}`,
+      bytes: asset.bytes,
+      hash: asset.hash,
+    }));
     const sums = `${imageEntries.map((entry) => `${entry.hash}  ${entry.name}`).join("\n")}${imageEntries.length ? "\n" : ""}${themeDigest}  ${themeName}\n`;
     const steps = [
       "This is a private recovery copy. It is not an installation archive.",
       "Keep these files in this browser or in a private folder.",
       "To use the design, open Site Design, review it, and apply it through the normal checks.",
       "Do not copy these files into a center folder and do not publish from this archive.",
+      "Each image keeps its original bytes and uses a matching file extension.",
       "SHA256SUMS lists the digest of each file.",
       "",
     ].join("\n");

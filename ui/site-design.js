@@ -71,6 +71,8 @@ export const createSiteDesign = ({
   let choosingIcon = 0;
   let preparing = false;
   let preparingRole = "";
+  const preparingRoles = new Set();
+  const choiceStamp = () => `${choosing}:${choosingDark}:${choosingIcon}`;
   let surface = "light";
   let reviewing = 0;
   const logoCancel = root.querySelector("[data-site-design-logo-cancel]");
@@ -243,11 +245,11 @@ export const createSiteDesign = ({
     for (const control of root.querySelectorAll("[data-action='save-site-design-draft'], [data-action='review-site-design'], [data-action='download-site-design'], [data-site-design-export]")) {
       control.disabled = preparing;
     }
-    if (logoCancel) logoCancel.hidden = preparingRole !== "logo";
+    if (logoCancel) logoCancel.hidden = !preparingRoles.has("logo");
     const darkCancel = root.querySelector("[data-site-design-dark-logo-cancel]");
     const iconCancel = root.querySelector("[data-site-design-icon-cancel]");
-    if (darkCancel) darkCancel.hidden = preparingRole !== "darkLogo";
-    if (iconCancel) iconCancel.hidden = preparingRole !== "icon";
+    if (darkCancel) darkCancel.hidden = !preparingRoles.has("darkLogo");
+    if (iconCancel) iconCancel.hidden = !preparingRoles.has("icon");
     if (busy) lockControls();
   };
 
@@ -337,7 +339,11 @@ export const createSiteDesign = ({
     icon: { list: root.querySelector("[data-site-design-icons]"), attr: "data-site-design-icon", name: "site-design-icon", empty: "No favicon", missing: "Favicon missing from this center", invalid: "Favicon is not an image hash", note: "[data-site-design-icon-note]", kept: () => session?.theme?.icon, icon: true },
   };
 
-  const inspectRole = (bytes, role, strict) => (roleMeta[role].icon ? inspectIconImage(bytes, { strict }) : inspectLogoImage(bytes, { strict }));
+  const inspectRole = (bytes, role, strict) => (
+    roleMeta[role].icon
+      ? inspectIconImage(bytes, { strict: true })
+      : inspectLogoImage(bytes, { strict: role === "darkLogo" ? true : strict })
+  );
 
   const renderRoleList = (role, selected = "") => {
     const meta = roleMeta[role];
@@ -505,16 +511,15 @@ export const createSiteDesign = ({
     const chosen = logoImage(fields.logo);
     const usable = chosen && !chosen.problem && inspectLogoImage(chosen.bytes).ok ? chosen : null;
     const darkChosen = logoImage(fields.darkLogo);
-    const darkUsable = darkChosen && !darkChosen.problem && inspectLogoImage(darkChosen.bytes).ok ? darkChosen : null;
+    const darkUsable = darkChosen && !darkChosen.problem && inspectLogoImage(darkChosen.bytes, { strict: true }).ok ? darkChosen : null;
     const iconChosen = logoImage(fields.icon);
-    const iconUsable = iconChosen && !iconChosen.problem && inspectIconImage(iconChosen.bytes).ok ? iconChosen : null;
+    const iconUsable = iconChosen && !iconChosen.problem && inspectIconImage(iconChosen.bytes, { strict: true }).ok ? iconChosen : null;
     const hashes = imageHashes().filter((hash) => (hash !== fields.logo || usable) && (hash !== fields.darkLogo || darkUsable) && (hash !== fields.icon || iconUsable));
     const byHash = new Map(images.map((image) => [image.hash, image.url]));
     if (usable) byHash.set(usable.hash, usable.url);
     if (darkUsable) byHash.set(darkUsable.hash, darkUsable.url);
     if (iconUsable) byHash.set(iconUsable.hash, iconUsable.url);
-    const shown = surface === "dark" ? (darkUsable || usable) : usable;
-    const paint = (logoConfirmed) => {
+    const paint = (logoConfirmed, shown, decodedDark, decodedPrimary) => {
       if (ticket !== previewTicket || !session) return;
       const html = buildDesignPreviewPage({
       view,
@@ -524,8 +529,8 @@ export const createSiteDesign = ({
       theme: { ...fields, version: fields.showName === false || fields.darkLogo || fields.icon || fields.version === 2 ? 2 : 1, logoConfirmed, surface },
       imageHashes: hashes,
       imageSrc: (hash) => byHash.get(hash) || "",
-      logoSrc: usable?.url || "",
-      darkLogoSrc: darkUsable?.url || "",
+      logoSrc: decodedPrimary?.url || "",
+      darkLogoSrc: decodedDark?.url || "",
       iconHref: iconUsable?.url || "",
       surface,
       categoryName: session.categoryName,
@@ -538,7 +543,6 @@ export const createSiteDesign = ({
     });
     frame.style.width = `${width}px`;
     frame.srcdoc = html;
-    const logo = usable;
     if (summary) {
       summary.textContent = designPreviewSummary({
         view,
@@ -551,9 +555,13 @@ export const createSiteDesign = ({
     paintSwatches();
     paintLogo(fields.logo);
     };
-    if (shown && fields.showName === false) {
-      void verifyLogoDecodes(shown.bytes).then((decoded) => paint(decoded.ok));
-    } else paint(false);
+    void (async () => {
+      const decodedPrimary = usable && (await verifyLogoDecodes(usable.bytes, { strict: false })).ok ? usable : null;
+      const decodedDark = darkUsable && (await verifyLogoDecodes(darkUsable.bytes, { strict: true })).ok ? darkUsable : null;
+      if (ticket !== previewTicket || !session) return;
+      const shown = surface === "dark" ? (decodedDark || decodedPrimary) : decodedPrimary;
+      paint(Boolean(shown), shown, decodedDark, decodedPrimary);
+    })();
     root.querySelectorAll("[data-site-design-surface]").forEach((button) => {
       const active = button.dataset.siteDesignSurface === surface;
       button.classList.toggle("is-active", active);
@@ -669,6 +677,7 @@ export const createSiteDesign = ({
     choosing += 1;
     choosingDark += 1;
     choosingIcon += 1;
+    preparingRoles.clear();
     preparing = false;
     preparingRole = "";
     session = next;
@@ -747,6 +756,7 @@ export const createSiteDesign = ({
     choosing += 1;
     choosingDark += 1;
     choosingIcon += 1;
+    preparingRoles.clear();
     preparing = false;
     preparingRole = "";
     onClose?.();
@@ -763,8 +773,9 @@ export const createSiteDesign = ({
   const downloadArchive = async (theme, asset, message, purpose = "install", extra = []) => {
     const token = sessionToken;
     try {
+      const stamp = choiceStamp();
       const archive = await designArchive({ theme, logo: asset, assets: extra.length ? extra : (asset ? [asset] : []), purpose });
-      if (token !== sessionToken) return;
+      if (token !== sessionToken || stamp !== choiceStamp() || preparing) return;
       const filename = purpose === "private" ? "folio-design-draft.zip" : "folio-design.zip";
       downloadBlob(new Blob([archive], { type: "application/zip" }), filename);
       const next = purpose === "private"
@@ -809,8 +820,8 @@ export const createSiteDesign = ({
     downloading += 1;
     const attempt = downloading;
     const token = sessionToken;
-    const choice = choosing;
-    const current = () => token === sessionToken && attempt === downloading && choice === choosing && !busy && sameDesign(fields, currentFields());
+    const choice = choiceStamp();
+    const current = () => token === sessionToken && attempt === downloading && choice === choiceStamp() && !busy && !preparing && sameDesign(fields, currentFields());
     for (const [hash, role] of [[fields.logo, "logo"], [fields.darkLogo, "dark logo"], [fields.icon, "favicon"]]) {
       if (!hash) continue;
       showStatus(status, "");
@@ -826,9 +837,17 @@ export const createSiteDesign = ({
         showStatus(status, `${problem}${advice} Nothing was downloaded.`);
         return;
       }
+      if (role === "dark logo") {
+        const image = logoImage(hash);
+        const info = image ? inspectLogoImage(image.bytes, { strict: true }) : null;
+        if (!info?.ok) {
+          showStatus(status, `${info?.reason || "This image cannot be used as a dark logo."} Choose another image or remove it. Nothing was downloaded.`);
+          return;
+        }
+      }
       if (role === "favicon") {
         const image = logoImage(hash);
-        const info = image ? inspectIconImage(image.bytes) : null;
+        const info = image ? inspectIconImage(image.bytes, { strict: true }) : null;
         if (!info?.ok) {
           showStatus(status, `${info?.reason || "The favicon must be a square PNG image."} Choose another image or remove it. Nothing was downloaded.`);
           return;
@@ -1043,8 +1062,11 @@ export const createSiteDesign = ({
   };
 
   const setPreparing = (on, role = "") => {
-    preparing = on;
-    preparingRole = on ? role : "";
+    if (on && role) preparingRoles.add(role);
+    else if (!on && role) preparingRoles.delete(role);
+    else if (!on) preparingRoles.clear();
+    preparing = preparingRoles.size > 0;
+    preparingRole = preparing ? (on && role ? role : ([...preparingRoles][0] || "")) : "";
     paintState();
     paintLogo(currentFields().logo);
   };
@@ -1063,8 +1085,7 @@ export const createSiteDesign = ({
     if (!current()) return;
     const synced = result.ok && await syncLogo(result.asset.hash, token, current);
     if (!current()) return;
-    preparing = false;
-    preparingRole = "";
+    setPreparing(false, role);
     if (!result.ok || !synced) {
       paintState();
       paintLogo(currentFields().logo);
@@ -1090,12 +1111,13 @@ export const createSiteDesign = ({
     if (!role || role === "logo") choosing += 1;
     if (!role || role === "darkLogo") choosingDark += 1;
     if (!role || role === "icon") choosingIcon += 1;
-    if (preparing && (!role || preparingRole === role)) setPreparing(false);
+    if (preparing && (!role || preparingRoles.has(role))) setPreparing(false, role);
   };
 
   const waitForLogo = () => {
     if (!preparing) return false;
-    showStatus(status, "Wait for the logo to finish preparing, or cancel the logo choice.");
+    const labels = [...preparingRoles].map((role) => (role === "icon" ? "favicon" : role === "darkLogo" ? "dark logo" : "logo"));
+    showStatus(status, `Wait for the ${labels.join(" and ")} to finish preparing, or cancel that choice.`);
     return true;
   };
 
@@ -1206,7 +1228,8 @@ export const createSiteDesign = ({
     hideReview();
     const token = sessionToken;
     const attempt = reviewing;
-    const current = () => token === sessionToken && attempt === reviewing && !preparing;
+    const stamp = choiceStamp();
+    const current = () => token === sessionToken && attempt === reviewing && !preparing && stamp === choiceStamp();
     const fields = designFields(currentFields());
     const upgrade = session.theme?.version !== 2 && (fields.showName === false || Boolean(fields.darkLogo) || Boolean(fields.icon));
     if (upgrade) fields.version = 2;
@@ -1228,27 +1251,33 @@ export const createSiteDesign = ({
       const decoded = await verifyLogoDecodes(image.bytes, { strict: !keep });
       if (!decoded.ok) problem = `This image cannot be used as a logo. ${decoded.reason}`;
     }
-    if (!problem && fields.darkLogo) {
+    let darkProblem = "";
+    let iconProblem = "";
+    if (fields.darkLogo) {
       const darkImage = logoImage(fields.darkLogo);
-      if (!darkImage) problem = "The selected dark logo is missing. Choose the same image again to restore it, or remove the dark logo.";
+      if (!darkImage) darkProblem = "The selected dark logo is missing. Choose the same image again to restore it, or remove the dark logo.";
       else {
-        const keep = fields.darkLogo === session.theme?.darkLogo && !darkAsset;
-        const decoded = await verifyLogoDecodes(darkImage.bytes, { strict: !keep });
-        if (!decoded.ok) problem = `This image cannot be used as a dark logo. ${decoded.reason}`;
-      }
-    }
-    if (!problem && fields.icon) {
-      const iconImage = logoImage(fields.icon);
-      if (!iconImage) problem = "The selected favicon is missing. Choose the same image again to restore it, or remove the favicon.";
-      else {
-        const info = inspectIconImage(iconImage.bytes, { strict: fields.icon !== session.theme?.icon || Boolean(iconAsset) });
-        if (!info.ok) problem = info.reason;
+        const info = inspectLogoImage(darkImage.bytes, { strict: true });
+        if (!info.ok) darkProblem = `This image cannot be used as a dark logo. ${info.reason}`;
         else {
-          const decoded = await verifyLogoDecodes(iconImage.bytes, { strict: true });
-          if (!decoded.ok) problem = `This image cannot be used as a favicon. ${decoded.reason}`;
+          const decoded = await verifyLogoDecodes(darkImage.bytes, { strict: true });
+          if (!decoded.ok) darkProblem = `This image cannot be used as a dark logo. ${decoded.reason}`;
         }
       }
     }
+    if (fields.icon) {
+      const iconImage = logoImage(fields.icon);
+      if (!iconImage) iconProblem = "The selected favicon is missing. Choose the same image again to restore it, or remove the favicon.";
+      else {
+        const info = inspectIconImage(iconImage.bytes, { strict: true });
+        if (!info.ok) iconProblem = info.reason;
+        else {
+          const decoded = await verifyLogoDecodes(iconImage.bytes, { strict: true });
+          if (!decoded.ok) iconProblem = `This image cannot be used as a favicon. ${decoded.reason}`;
+        }
+      }
+    }
+    if (!problem) problem = darkProblem || iconProblem;
     if (!current() || !sameDesign({ ...currentFields(), version: fields.version }, fields)) return;
     const changes = designChanges(session.theme || {}, fields);
     const losses = changes.length ? [...(session.losses || [])] : [];
@@ -1283,23 +1312,41 @@ export const createSiteDesign = ({
         ? "A watcher may publish other changes. Pause it before applying. Apply adds the selected image files and updates theme.json. It does not publish the site. A multi-file change is not atomic."
         : "A watcher may publish other changes. Pause it before applying. Apply updates theme.json only. It does not publish the site.";
     }
-    if (logoReview) {
-      const changed = fields.logo !== (session.theme?.logo || "");
-      logoReview.hidden = !(asset || problem || (changed && fields.logo));
-      const thumb = logoReview.querySelector("[data-site-design-logo-review-thumb]");
-      const text = logoReview.querySelector("[data-site-design-logo-review-text]");
+    const paintRoleReview = (role, hash, pending, roleProblem) => {
+      const key = role === "darkLogo" ? "dark-logo" : role;
+      const box = root.querySelector(`[data-site-design-${key}-review]`);
+      if (!box) return;
+      const previous = role === "logo" ? (session.theme?.logo || "") : (session.theme?.[role] || "");
+      const changed = hash !== previous;
+      const image = hash ? logoImage(hash) : null;
+      box.hidden = !(pending || roleProblem || changed);
+      const thumb = box.querySelector(`[data-site-design-${key}-review-thumb]`);
+      const text = box.querySelector(`[data-site-design-${key}-review-text]`);
       if (thumb) {
-        thumb.hidden = !image;
-        if (image) thumb.src = image.url;
+        thumb.hidden = !image?.url;
+        if (image?.url) thumb.src = image.url;
+        else thumb.removeAttribute("src");
       }
-      if (text) {
-        const info = image ? inspectLogoImage(image.bytes) : null;
-        const details = info?.ok ? ` (${describeLogo(info)})` : "";
-        if (problem) text.textContent = problem;
-        else if (repairOnly) text.textContent = `Adds the missing logo file${details} as images/${asset.hash.slice(0, 12)}…. theme.json already names this logo and stays unchanged. Adding the image alone can restore the public logo on the next publish.`;
-        else if (asset) text.textContent = `Adds a new logo file${details} to the images folder as images/${asset.hash.slice(0, 12)}…, then updates theme.json. A watcher may run when the logo file appears, even if theme.json is not updated. Pause watchers and other writers first.`;
-        else text.textContent = `Uses an image already in this center${details}. No new image file is added.`;
-      }
+      if (!text) return;
+      const info = image?.bytes ? inspectRole(image.bytes, role, true) : null;
+      const details = info?.ok ? ` (${describeLogo(info)})` : "";
+      const label = role === "icon" ? "favicon" : role === "darkLogo" ? "dark logo" : "logo";
+      const short = hash ? `images/${hash.slice(0, 12)}…` : "";
+      if (roleProblem) text.textContent = roleProblem;
+      else if (!hash && previous) text.textContent = `Clears the ${label}. theme.json will no longer name that image.`;
+      else if (pending && repairOnly) text.textContent = role === "logo"
+        ? `Adds the missing logo file${details} as ${short}. theme.json already names this logo and stays unchanged. Adding the image alone can restore the public logo on the next publish.`
+        : `Adds the missing ${label} file${details} as ${short}. theme.json already names this ${label} and stays unchanged. Adding the image alone can restore it on the next publish.`;
+      else if (pending) text.textContent = `Adds a new ${label} file${details} to the images folder as ${short}, then updates theme.json. A watcher may run when the image file appears, even if theme.json is not updated. Pause watchers and other writers first.`;
+      else if (hash) text.textContent = `Uses an image already in this center${details} as the ${label}. No new image file is added.`;
+      else text.textContent = `No ${label} is selected.`;
+    };
+    paintRoleReview("logo", fields.logo, asset, logoProblem(fields.logo) || (problem && !darkProblem && !iconProblem ? problem : ""));
+    paintRoleReview("darkLogo", fields.darkLogo, darkAsset, darkProblem);
+    paintRoleReview("icon", fields.icon, iconAsset, iconProblem);
+    if (session.theme?.version === 2 && (fields.darkLogo || fields.icon) && !(session.theme?.darkLogo || session.theme?.icon)) {
+      const warning = root.querySelector("[data-site-design-warning]");
+      if (warning) warning.textContent = `${warning.textContent} Older format 2 readers such as the 68546dd build can refuse a dark logo or favicon.`;
     }
     const destination = root.querySelector("[data-site-design-destination]");
     if (destination) {

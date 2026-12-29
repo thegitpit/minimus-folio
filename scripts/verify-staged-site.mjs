@@ -187,6 +187,30 @@ export const verifyStagedSite = async ({ directory, base, files, pages, moved = 
           } else if (shown.icons) {
             fail("icon", activePath, "The page shows an icon that was not expected.");
           }
+          if (header.darkLogo) {
+            const darkUrl = new URL(header.darkLogo, origin + expected.href).href;
+            const darkResponse = await page.request.get(darkUrl);
+            if (!darkResponse.ok()) fail("darkLogo", activePath, `The dark logo ${header.darkLogo} did not load.`);
+            else {
+              const bytes = Buffer.from(await darkResponse.body());
+              const png = bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+              const width = png ? bytes.readUInt32BE(16) : 0;
+              const height = png ? bytes.readUInt32BE(20) : 0;
+              const decoded = await page.evaluate(async (source) => {
+                const image = new Image();
+                image.src = source;
+                try {
+                  await image.decode();
+                  return { width: image.naturalWidth, height: image.naturalHeight };
+                } catch {
+                  return { width: 0, height: 0 };
+                }
+              }, darkUrl);
+              if (!decoded.width || !decoded.height) fail("darkLogo", activePath, `The dark logo ${header.darkLogo} did not decode.`);
+              else if (png && (decoded.width !== width || decoded.height !== height)) fail("darkLogo", activePath, `The dark logo ${header.darkLogo} did not decode.`);
+              else report.darkLogos = (report.darkLogos || 0) + 1;
+            }
+          }
         }
       } catch (error) {
         fail("page", activePath, error.message);

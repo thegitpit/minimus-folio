@@ -384,10 +384,25 @@ const logoProblem = (bytes) => {
   return "";
 };
 
+const roleLogoProblem = (bytes) => {
+  const info = inspectLogoImage(bytes, { strict: true });
+  if (!info.ok) return info.reason;
+  if (info.format !== "png") return "";
+  const expected = pngDecodedLength(info);
+  if (expected > PNG_DECODE_LIMIT) return "The PNG image is too large to check.";
+  try {
+    const pixels = inflateSync(pngData(bytes, info), { maxOutputLength: expected + 1 });
+    if (!pngScanlinesValid(pixels, info)) return "The PNG file is damaged or incomplete.";
+  } catch {
+    return "The PNG file is damaged or incomplete.";
+  }
+  return "";
+};
+
 const iconProblem = (bytes) => {
-  const problem = logoProblem(bytes);
+  const problem = roleLogoProblem(bytes);
   if (problem) return problem;
-  const info = inspectIconImage(bytes);
+  const info = inspectIconImage(bytes, { strict: true });
   return info.ok ? "" : info.reason;
 };
 
@@ -1542,7 +1557,7 @@ export const publishCenter = async ({
       }
     }
     if (theme.darkLogo) {
-      const dark = await takeBrandImage(theme.darkLogo, logoProblem);
+      const dark = await takeBrandImage(theme.darkLogo, roleLogoProblem);
       if (dark.problem) {
         darkLogoWarning = `The dark logo was left out: ${dark.problem.replace(/\.+$/u, "")}.`;
       } else {
@@ -1698,6 +1713,7 @@ export const publishCenter = async ({
             home: normalizedBase,
             logo: logoFile ? siteFileHref(normalizedBase, logoFile) : "",
             icon: iconFile ? siteFileHref(normalizedBase, iconFile) : "",
+            darkLogo: darkLogoFile ? siteFileHref(normalizedBase, darkLogoFile) : "",
           },
           moved: moved.map(({ href, to, title }) => ({ from: href, to, title })),
           searchArticle: published[0] && { title: published[0].title, href: published[0].href },

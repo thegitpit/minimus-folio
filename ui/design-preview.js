@@ -236,9 +236,10 @@ export const buildDesignPreviewPage = ({
 
 export const designPreviewSummary = ({ view, theme, logoLabel, width }) => {
   const resolved = effectiveDesignTheme(theme);
+  const dark = theme.surface === "dark";
   return [
-    `Previewing the ${view} page at ${width} pixels wide.`,
-    `Background ${resolved.background}, text ${resolved.text}, links ${resolved.link}.`,
+    `Previewing the ${dark ? "dark sample of the " : ""}${view} page at ${width} pixels wide.`,
+    `Background ${dark ? "#10152e" : resolved.background}, text ${dark ? "#e9decc" : resolved.text}, links ${dark ? "#91c0bc" : resolved.link}.`,
     `${resolved.font === "sans" ? "Sans" : "Serif"} type, ${resolved.layout} layout.`,
     logoLabel ? `Logo ${logoLabel}.` : "No logo.",
     "This preview does not change the center folder.",

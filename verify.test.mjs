@@ -15569,8 +15569,12 @@ const withD06Engine = async (t, engineName, run, options = {}) => {
   t.after(() => closeListeningServer(server));
   const origin = `http://127.0.0.1:${server.address().port}`;
   const profile = await mkdtemp(join(tmpdir(), "folio-webkit-"));
-  t.after(() => rm(profile, { recursive: true, force: true }));
-  const context = await engine.launchPersistentContext(profile, {
+  let context = null;
+  t.after(async () => {
+    if (context) await context.close().catch(() => {});
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  context = await engine.launchPersistentContext(profile, {
     headless: true, viewport: { width: 1280, height: 800 }, acceptDownloads: true, hasTouch: true,
     env: { ...process.env, WEBKIT_SKIA_ENABLE_CPU_RENDERING: "1" },
   }).catch((error) => {
@@ -15578,7 +15582,6 @@ const withD06Engine = async (t, engineName, run, options = {}) => {
     return null;
   });
   if (!context) return t.skip("run: pnpm exec playwright install webkit");
-  t.after(() => context.close().catch(() => {}));
   const problems = [];
   context.on("page", (page) => page.on("pageerror", (error) => problems.push(error.message)));
   context.on("request", (request) => {

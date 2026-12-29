@@ -3749,6 +3749,8 @@ import {
     font: centerThemeField("font")?.value,
     layout: centerThemeField("layout")?.value,
     logo: centerThemeField("logo")?.value,
+    showName: centerFolderContext?.themeShowName !== false,
+    version: centerFolderContext?.themeVersion === 2 ? 2 : 1,
   });
   const sameCenterThemeFields = (left, right) => ["background", "text", "link", "font", "layout", "logo"].every((name) => String(left?.[name] ?? "") === String(right?.[name] ?? ""));
   const setCenterThemeStatus = (message) => {

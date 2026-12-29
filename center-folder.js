@@ -708,7 +708,8 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
 };
 
 const sameThemeFields = (left, right) => ["background", "text", "link", "font", "layout", "logo"].every((name) => String(left?.[name] ?? "") === String(right?.[name] ?? ""))
-  && (left?.showName !== false) === (right?.showName !== false);
+  && (left?.showName !== false) === (right?.showName !== false)
+  && (left?.version === 2 ? 2 : 1) === (right?.version === 2 ? 2 : 1);
 
 export const applyCenterDesign = async (input = {}) => {
   const filesystem = input.filesystem;
@@ -718,7 +719,10 @@ export const applyCenterDesign = async (input = {}) => {
   const imageHashes = withAsset(await listCenterImageHashes(filesystem));
   const liveDesign = async () => {
     const state = await themeBytesState(filesystem);
-    if (!state.bytes) return { version: 1, showName: true };
+    if (!state.bytes) {
+      if (input.upgradeAccepted === true && input.version === 2) return { version: 2, showName: input.showName !== false };
+      return { version: 1, showName: true };
+    }
     const decoded = decodeTheme(state.bytes);
     if (decoded.status !== "v2") {
       if (input.upgradeAccepted === true && input.version === 2) return { version: 2, showName: input.showName !== false };

@@ -209,6 +209,10 @@ export const decodeTheme = (input) => {
       text,
     };
   }
+  const strictKeys = parseThemeJson(text);
+  if (!strictKeys.ok && /repeats a key|unsafe key|nested too deeply/.test(strictKeys.reason)) {
+    return blocked(raw && raw.version === 2 ? "unsupported-v2" : "unsupported-version", [strictKeys.reason], bytes, text);
+  }
   if (raw && typeof raw === "object" && !Array.isArray(raw) && raw.version === 2) {
     const strict = parseThemeJson(text);
     if (!strict.ok) return blocked(strict.reason.includes("built-in") ? "malformed" : "unsupported-v2", [strict.reason], bytes, text);
@@ -360,15 +364,15 @@ export const encodeThemeV1 = ({ background, text, link, font, layout, logo, imag
 
 export const encodeThemeV2 = (input = {}) => {
   const encoded = encodeThemeV1(input);
-  const theme = {
+  const written = {
     ...encoded.theme,
     version: 2,
     brand: { showName: input.showName !== false },
   };
   return {
-    theme,
+    theme: { ...written, showName: written.brand.showName },
     notes: encoded.notes,
-    bytes: textEncoder.encode(`${JSON.stringify(theme, null, 2)}\n`),
+    bytes: textEncoder.encode(`${JSON.stringify(written, null, 2)}\n`),
   };
 };
 

@@ -128,11 +128,14 @@ const readJpeg = (b, strict) => {
     }
     at += length;
     if (marker === 0xda) {
+      if (length < 6) return fail("The JPEG file is damaged or incomplete.");
+      const scanStart = at;
       scanned = true;
       while (at + 1 < b.length) {
         if (b[at] === 0xff && b[at + 1] !== 0x00 && !(b[at + 1] >= 0xd0 && b[at + 1] <= 0xd7)) break;
         at += 1;
       }
+      if (at === scanStart) return fail("The JPEG file is damaged or incomplete.");
     }
   }
   return fail("The JPEG file is damaged or incomplete.");

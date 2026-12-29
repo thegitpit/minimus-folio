@@ -18082,3 +18082,132 @@ test("K03 B3: the name control stays reachable on small screens", async (t) => {
     }
   });
 });
+
+test("K03 corrections: hiding the site name alone writes format 2", async (t) => {
+  const logoBytes = await d07Png(16, 8);
+  const logo = d07Hash(logoBytes);
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${logo}`, logoBytes);
+    await d06Theme(first, d06Json({ logo }));
+    const ui = await open(first);
+    await ui.design.locator("[data-site-design-show-name]").uncheck();
+    await ui.save();
+    await ui.review();
+    await ui.design.locator("[data-site-design-upgrade-tools]").check();
+    await ui.design.locator("[data-site-design-upgrade-copies]").check();
+    assert.match(await ui.confirm(), /Applied theme\.json/);
+    const written = JSON.parse(await d06Theme(first));
+    assert.equal(written.version, 2);
+    assert.equal(written.brand.showName, false);
+    assert.equal(written.logo, logo);
+  });
+});
+
+test("K03 corrections: a center without theme.json can complete the first upgrade", async (t) => {
+  const logoBytes = await d07Png(16, 8);
+  const logo = d07Hash(logoBytes);
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${logo}`, logoBytes);
+    await first.evaluate(async () => {
+      const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+      await folder.removeEntry("theme.json");
+    });
+    const ui = await open(first);
+    await ui.design.locator(`[data-site-design-logo][value="${logo}"]`).check();
+    await ui.design.locator("[data-site-design-show-name]").uncheck();
+    await ui.review();
+    await ui.design.locator("[data-site-design-upgrade-tools]").check();
+    await ui.design.locator("[data-site-design-upgrade-copies]").check();
+    assert.match(await ui.confirm(), /Applied theme\.json/);
+    const written = JSON.parse(await d06Theme(first));
+    assert.equal(written.version, 2);
+    assert.equal(written.brand.showName, false);
+  });
+});
+
+test("K03 corrections: a Published page color edit keeps a hidden site name", async (t) => {
+  const logoBytes = await d07Png(16, 8);
+  const logo = d07Hash(logoBytes);
+  const theme = `${JSON.stringify({
+    version: 2, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo,
+    brand: { showName: false },
+  }, null, 2)}\n`;
+  await withD06Browser(t, chromium, async ({ first }) => {
+    await d07Write(first, `images/${logo}`, logoBytes);
+    await d06Theme(first, theme);
+    await first.locator('[data-action="articles"]:visible').click();
+    await first.getByRole("button", { name: "Open center folder", exact: true }).click();
+    await expect(first.locator("[data-writer-title]")).toBeVisible();
+    if (!await first.locator("[data-articles-dialog]").evaluate((dialog) => dialog.open)) {
+      await first.locator('[data-action="articles"]:visible').click();
+    }
+    await expect(first.locator("[data-center-theme-logo]")).toHaveValue(logo);
+    await first.locator("[data-center-theme-background]").fill("#abcdef");
+    await first.locator("[data-action='save-center-theme']").click();
+    const design = first.locator("[data-site-design]");
+    await expect(design).toBeVisible();
+    await expect(design.locator("[data-site-design-show-name]")).not.toBeChecked();
+    await design.locator("[data-action='review-site-design']").first().click();
+    await expect(design.locator("[data-site-design-review]")).toBeVisible();
+    assert.doesNotMatch(await design.locator("[data-site-design-changes]").textContent(), /Site name/);
+    await design.locator("[data-action='confirm-site-design-apply']").click();
+    await expect(design.locator("[data-site-design-status]")).toContainText("Applied theme.json");
+    const written = JSON.parse(await d06Theme(first));
+    assert.equal(written.background, "#abcdef");
+    assert.equal(written.version, 2);
+    assert.equal(written.brand.showName, false);
+  }, { theme });
+});
+
+test("K03 corrections: an incomplete JPEG logo leaves the site name visible", async () => {
+  const { inspectLogoImage } = await import("./scripts/logo-image.js");
+  const { decodeTheme } = await import("./scripts/site-theme.js");
+  assert.equal(inspectLogoImage(D07_BAD_JPEG).ok, false);
+  assert.equal(decodeTheme('{"version":2,"version":1,"background":"#abcdef"}').issues[0], "theme.json repeats a key.");
+  assert.equal(decodeTheme('{"version":1,"version":2,"background":"#abcdef"}').issues[0], "theme.json repeats a key.");
+  const hash = d07Hash(D07_BAD_JPEG);
+  for (const publisher of ["scripts/publish-center.mjs", "dist-demo/publish-center.mjs"]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      await writeFile(join(center, "images", hash), D07_BAD_JPEG);
+      await writeFile(join(center, "theme.json"), `${JSON.stringify({
+        version: 2, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: hash,
+        brand: { showName: false },
+      }, null, 2)}\n`);
+      const report = publishDesignCenter(center, out, ["--base", "/help/"], publisher);
+      assert.equal(report.theme.logo, false);
+      const html = await readFile(join(out, "index.html"), "utf8");
+      assert.match(html, /<a class="site-name"[^>]*>\s*<span>Minimus Folio Help Center<\/span>/);
+      assert.doesNotMatch(html, /site-name-text/);
+    });
+  }
+});
+
+test("K03 corrections: a v2 download keeps the hidden name and refuses the incomplete logo", async (t) => {
+  const logoBytes = await d07Png(16, 8);
+  const logo = d07Hash(logoBytes);
+  const bad = d07Hash(D07_BAD_JPEG);
+  const theme = `${JSON.stringify({
+    version: 2, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo,
+    brand: { showName: false },
+  }, null, 2)}\n`;
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${logo}`, logoBytes);
+    await d07Write(first, `images/${bad}`, D07_BAD_JPEG);
+    const ui = await open(first);
+    await d07CaptureFiles(first);
+    await ui.action("download-site-design").click();
+    await expect(ui.status).toContainText("Downloaded theme.json");
+    const downloaded = JSON.parse((await d07Files(first))[0].bytes);
+    assert.equal(downloaded.version, 2);
+    assert.equal(downloaded.brand.showName, false);
+  }, { theme });
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${bad}`, D07_BAD_JPEG);
+    const ui = await open(first);
+    await d07CaptureFiles(first);
+    await ui.action("download-site-design").click();
+    await expect(ui.status).toContainText("Nothing was downloaded");
+    assert.deepEqual(await d07Files(first), []);
+  }, { theme: theme.replace(logo, bad) });
+});

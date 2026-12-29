@@ -489,6 +489,68 @@ const storedBytesMatch = (stored, expected) => {
   return Boolean(bytes) && sameThemeBytes(bytes, expected);
 };
 
+const writeLogoAsset = async (filesystem, asset) => {
+  const path = imagePath(asset.hash);
+  let written = false;
+  let problem = "";
+  try {
+    const created = typeof filesystem.createFile === "function"
+      ? await filesystem.createFile(path, asset.bytes)
+      : (await filesystem.writeFile(path, asset.bytes), true);
+    if (created === false) problem = `${path} appeared while the logo was being saved. Folio left that file unchanged.`;
+    else written = true;
+  } catch (error) {
+    problem = storageProblem(error, "The logo could not be saved in the center folder.");
+    written = (await filesystem.readFile(path).catch(() => null)) != null;
+  }
+  if (!problem) {
+    const stored = await filesystem.readFile(path).catch(() => null);
+    if (stored == null || !sameThemeBytes(stored, asset.bytes)) problem = "The saved logo file does not match the reviewed image.";
+  }
+  return { written, problem };
+};
+
+// Adds only a missing logo file that the unchanged theme.json already names. The caller holds the center write lock.
+const repairLogoUnderLock = async ({ input, compiled, current, asset, recheck, staleError }) => {
+  const { filesystem } = input;
+  const path = imagePath(asset.hash);
+  let again = "";
+  try {
+    again = await recheck();
+  } catch {
+    again = "The design could not be checked before writing. The center was left unchanged.";
+  }
+  if (again) return refuseThemeWrite(compiled, again);
+  const guardError = await themeWriteGuard(input);
+  if (guardError) return refuseThemeWrite(compiled, guardError);
+  const target = await logoTarget(filesystem, asset);
+  if (target.error) return refuseThemeWrite(compiled, target.error);
+  const digest = await sha256(current.bytes);
+  const live = await themeBytesState(filesystem);
+  if (!baselineMatches({ state: current.state, bytes: current.bytes }, live)) {
+    return refuseThemeWrite(compiled, staleError, { stale: true, currentBytes: live.bytes });
+  }
+  if (target.present) return { ok: true, wrote: false, unchanged: true, ...compiled, digest };
+  let sessionError = "";
+  try {
+    sessionError = typeof input.beginCommit === "function" ? input.beginCommit() || "" : "";
+  } catch {
+    sessionError = "This design session could not be verified. The center was left unchanged.";
+  }
+  if (sessionError) return refuseThemeWrite(compiled, sessionError);
+  const { written, problem } = await writeLogoAsset(filesystem, asset);
+  const left = written ? { assetWritten: asset.hash, wrote: true } : {};
+  const note = written ? ` The logo file ${path} stays in the folder for inspection or a later Apply.` : "";
+  if (problem) return refuseThemeWrite(compiled, `${problem} theme.json was not changed.${note}`, left);
+  const after = await themeBytesState(filesystem);
+  if (!baselineMatches({ state: current.state, bytes: current.bytes }, after)) {
+    return refuseThemeWrite(compiled, `theme.json changed while the logo file was being added. Folio did not change theme.json.${note}`, {
+      stale: true, currentBytes: after.bytes, ...left,
+    });
+  }
+  return { ok: true, wrote: true, repaired: true, ...compiled, digest, assetWritten: asset.hash };
+};
+
 // The one replacement path for Apply and recovery. The caller holds the center write lock.
 const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind, sourceOperationId, recheck, backupError, staleError, asset = null }) => {
   const { filesystem } = input;
@@ -565,22 +627,9 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
         await abandon();
         return refuseThemeWrite(compiled, sessionError);
       }
-      let problem = "";
-      try {
-        const created = typeof filesystem.createFile === "function"
-          ? await filesystem.createFile(imagePath(asset.hash), asset.bytes)
-          : (await filesystem.writeFile(imagePath(asset.hash), asset.bytes), true);
-        if (created === false) problem = `images/${asset.hash} appeared while the logo was being saved. Folio left that file unchanged.`;
-        else assetWritten = true;
-      } catch (error) {
-        problem = storageProblem(error, "The logo could not be saved in the center folder.");
-        const remains = await filesystem.readFile(imagePath(asset.hash)).catch(() => null);
-        assetWritten = remains != null;
-      }
-      if (!problem) {
-        const stored = await filesystem.readFile(imagePath(asset.hash)).catch(() => null);
-        if (stored == null || !sameThemeBytes(stored, asset.bytes)) problem = "The saved logo file does not match the reviewed image.";
-      }
+      const result = await writeLogoAsset(filesystem, asset);
+      assetWritten = result.written;
+      const { problem } = result;
       if (problem) {
         await abandon();
         return refuseThemeWrite(compiled, `${problem} theme.json was not changed.${assetNote()}`, leftAsset());
@@ -736,6 +785,11 @@ export const applyCenterDesign = async (input = {}) => {
     const losses = decoded ? themeRepairLosses(decoded) : [];
     if ((current.bytes && sameThemeBytes(current.bytes, compiled.bytes))
       || (sameThemeFields(original, compiled.theme) && input.repairAccepted !== true)) {
+      if (asset && current.bytes) {
+        const target = await logoTarget(filesystem, asset);
+        if (target.error) return refuseThemeWrite(compiled, target.error);
+        if (!target.present) return repairLogoUnderLock({ input, compiled, current, asset, recheck: checkProposal, staleError });
+      }
       return { ok: true, wrote: false, unchanged: true, ...compiled, digest: current.bytes ? await sha256(current.bytes) : null };
     }
     if (losses.length && input.repairAccepted !== true) {

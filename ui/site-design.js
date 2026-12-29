@@ -845,8 +845,11 @@ export const createSiteDesign = ({
       logoProblem: problem,
     });
     const warning = root.querySelector("[data-site-design-warning]");
+    const repairOnly = Boolean(asset) && !changes.length;
     if (warning) {
-      warning.textContent = asset
+      warning.textContent = repairOnly
+        ? "A watcher may publish other changes. Pause it before applying. Apply adds only the logo file and leaves theme.json unchanged."
+        : asset
         ? "A watcher may publish other changes. Pause it before applying. Apply adds the logo file and updates theme.json. It does not publish the site."
         : "A watcher may publish other changes. Pause it before applying. Apply updates theme.json only. It does not publish the site.";
     }
@@ -863,6 +866,7 @@ export const createSiteDesign = ({
         const info = image ? inspectLogoImage(image.bytes) : null;
         const details = info?.ok ? ` (${describeLogo(info)})` : "";
         if (problem) text.textContent = problem;
+        else if (repairOnly) text.textContent = `Adds the missing logo file${details} as images/${asset.hash.slice(0, 12)}…. theme.json already names this logo and stays unchanged. Adding the image alone can restore the public logo on the next publish.`;
         else if (asset) text.textContent = `Adds a new logo file${details} to the images folder as images/${asset.hash.slice(0, 12)}…, then updates theme.json. A watcher may run when the logo file appears, even if theme.json is not updated. Pause watchers and other writers first.`;
         else text.textContent = `Uses an image already in this center${details}. No new image file is added.`;
       }
@@ -975,7 +979,8 @@ export const createSiteDesign = ({
         if (!await settleOnDisk(token, { wasApplied: result.wrote !== false, expected: proposal.fields })) return;
         const receipt = result.receipt === false ? " The recovery receipt could not be stored in this browser. The backup is still available." : "";
         const retired = result.retireFailed ? " The saved draft could not be cleared from this browser." : "";
-        if (result.ok && result.wrote === false) showStatus(status, `The center theme already matches this design. No file was written.${retired}`);
+        if (result.ok && result.repaired) showStatus(status, `Added the missing logo file. theme.json is unchanged. Publish to update the public site.${retired}`);
+        else if (result.ok && result.wrote === false) showStatus(status, `The center theme already matches this design. No file was written.${retired}`);
         else if (result.ok) showStatus(status, `Applied theme.json to this center. Publish to update the public site.${receipt}${retired}`);
         else showStatus(status, `${result.error}${receipt}${retired}`);
         return;

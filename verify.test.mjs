@@ -16955,3 +16955,200 @@ test("D07 corrections: Apply refuses a PNG with malformed pixel data", async () 
     assert.equal(await readFile(join(folder, "theme.json"), "utf8"), D06_BASE);
   });
 });
+
+const d07Remove = (page, hash) => page.evaluate(async (name) => {
+  await (await (await window.showDirectoryPicker()).getDirectoryHandle("images")).removeEntry(name);
+}, hash);
+const d07CountWrites = (page) => page.evaluate(() => {
+  window.d07Writes = [];
+  const create = FileSystemFileHandle.prototype.createWritable;
+  FileSystemFileHandle.prototype.createWritable = function counted(...args) {
+    window.d07Writes.push(this.name);
+    return create.apply(this, args);
+  };
+});
+const d07Writes = (page) => page.evaluate(() => [...window.d07Writes]);
+const d07ChooseSame = async (ui, bytes, size) => {
+  await d07Choose(ui, bytes);
+  await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText(size);
+  return d07Selected(ui);
+};
+
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+  test(`D07 corrections: a missing logo file that theme.json names can be repaired in ${engineName}`, async (t) => {
+    await withD06Engine(t, engineName, async ({ first, page, open }) => {
+      const source = await d07Png(30, 12);
+      let ui = await open(first);
+      const hash = await d07Pick(ui, source);
+      await ui.review();
+      assert.match(await ui.confirm(), /Applied theme\.json/);
+      const spelled = `${JSON.stringify({ ...D06_THEME, logo: hash })}  \n`;
+      await d06Theme(first, spelled);
+      await d07Remove(first, hash);
+      await first.close();
+
+      const next = await page();
+      ui = await open(next);
+      await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("missing");
+      assert.equal(await d07ChooseSame(ui, source, "30 × 12"), hash);
+      assert.match(await ui.save(), /Saved a private design draft/);
+      await d07CountWrites(next);
+      await ui.review();
+      const review = ui.design.locator("[data-site-design-logo-review]");
+      await expect(review).toContainText("Adds the missing logo file");
+      await expect(review).toContainText("restore the public logo on the next publish");
+      assert.match(await ui.confirm(), /Added the missing logo file/);
+      assert.deepEqual(await d07Writes(next), [hash]);
+      assert.equal(await d06Theme(next), spelled);
+      assert.equal(d07Hash(await d07Read(next, `images/${hash}`)), hash);
+      assert.equal((await d06Operations(next)).length, 1);
+      await next.close();
+
+      const last = await page();
+      ui = await open(last);
+      await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("30 × 12");
+      await expect(ui.design.frameLocator("[data-site-design-frame]").locator(".site-logo")).toBeVisible();
+      await d07CountWrites(last);
+      await ui.review();
+      assert.match(await ui.confirm(), /No file was written/);
+      assert.deepEqual(await d07Writes(last), []);
+      await withPublishDirs(async (center, out) => {
+        await copyDesignSample(center);
+        await writeFile(join(center, "images", hash), await d07Read(last, `images/${hash}`));
+        await writeFile(join(center, "theme.json"), await d06Theme(last));
+        assert.equal(publishDesignCenter(center, out).theme.logo, true);
+      });
+    });
+  });
+}
+
+test("D07 corrections: a refused or failed logo repair keeps the draft and the earlier recovery point", async (t) => {
+  for (const mode of ["stale", "close"]) {
+    await withD06Browser(t, chromium, async ({ first, page, open }) => {
+      const source = await d07Png(20, 10);
+      let ui = await open(first);
+      const hash = await d07Pick(ui, source);
+      await ui.review();
+      await ui.confirm();
+      const applied = await d06Theme(first);
+      const [prior] = await d06Operations(first);
+      await d07Remove(first, hash);
+      await first.close();
+      const next = await page();
+      ui = await open(next);
+      await d07ChooseSame(ui, source, "20 × 10");
+      await ui.save();
+      await ui.review();
+      if (mode === "stale") await d06Theme(next, `${applied} `);
+      else {
+        await next.evaluate((name) => {
+          const create = FileSystemFileHandle.prototype.createWritable;
+          FileSystemFileHandle.prototype.createWritable = async function failing(...args) {
+            const writable = await create.apply(this, args);
+            if (this.name === name) {
+              FileSystemFileHandle.prototype.createWritable = create;
+              writable.close = async () => { throw new Error("close failed"); };
+            }
+            return writable;
+          };
+        }, hash);
+      }
+      const message = await ui.confirm();
+      assert.match(message, mode === "stale" ? /changed after/ : /could not be saved/);
+      assert.equal(await d06Theme(next), mode === "stale" ? `${applied} ` : applied);
+      assert.deepEqual(await d06Records(next, "folio.design.retired.v1."), []);
+      assert.deepEqual(await d06Operations(next), [prior]);
+      assert.equal(await d07Selected(ui), hash);
+      const exportButton = mode === "stale"
+        ? ui.design.locator("[data-site-design-conflict] [data-action='export-site-design-draft']")
+        : ui.design.locator("[data-site-design-export]");
+      const archive = await d07Archive(next, () => exportButton.click());
+      assert.equal(d07Hash(archive[`images/${hash}`]), hash);
+      if (mode === "close") {
+        assert.match(message, new RegExp(`images/${hash}`));
+        await ui.review();
+        assert.match(await ui.confirm(), /different or empty/);
+        assert.equal((await d07Read(next, `images/${hash}`)).length, 0);
+        await d07Remove(next, hash);
+        await ui.review();
+        assert.match(await ui.confirm(), /Added the missing logo file/);
+        assert.match(await ui.recover(), /Restored the previous theme\.json/);
+        assert.equal(await d06Theme(next), D06_BASE);
+      }
+    });
+  }
+});
+
+test("D07 corrections: logo repair handles races and matching files", async () => {
+  const { createDesignStore } = await import("./ui/design-session.js");
+  const bytes = await d07Png(8, 8);
+  const hash = d07Hash(bytes);
+  const path = `images/${hash}`;
+  const theme = d06Json({ logo: hash });
+  const run = async (setup) => withCenterFixture(async (folder) => {
+    await writeFile(join(folder, "theme.json"), theme);
+    const base = createNodeCenterFilesystem(folder);
+    const writes = [];
+    const filesystem = { ...base, writeFile: async (target, data) => { writes.push(target); await base.writeFile(target, data); } };
+    const store = createDesignStore(d06MemoryStorage());
+    const extra = await setup({ base, filesystem }) || {};
+    const result = await d07Apply(filesystem, store, bytes, extra);
+    return { result, writes, theme: await readFile(join(folder, "theme.json"), "utf8"), image: await base.readFile(path), operations: store.listOperations("c1") };
+  });
+  const fixed = await run(() => {});
+  assert.equal(fixed.result.repaired, true);
+  assert.deepEqual(fixed.writes, [path]);
+  assert.equal(fixed.theme, theme);
+  assert.deepEqual(fixed.operations, []);
+  const matching = await run(async ({ base }) => { await base.writeFile(path, bytes); });
+  assert.equal(matching.result.unchanged, true);
+  assert.deepEqual(matching.writes, []);
+  const empty = await run(async ({ base }) => { await base.writeFile(path, Buffer.alloc(0)); });
+  assert.match(empty.result.error, /different or empty/);
+  assert.deepEqual(empty.writes, []);
+  const during = await run(({ base }) => {
+    let calls = 0;
+    return { guard: async () => { if ((calls += 1) === 2) await base.writeFile("theme.json", '{"version":2}'); return ""; } };
+  });
+  assert.equal(during.result.stale, true);
+  assert.deepEqual(during.writes, []);
+  assert.equal(during.theme, '{"version":2}');
+  const closed = await run(() => ({ beginCommit: () => "closed" }));
+  assert.equal(closed.result.error, "closed");
+  assert.deepEqual(closed.writes, []);
+  const appeared = await run(({ base, filesystem }) => {
+    filesystem.createFile = async (target) => { await base.writeFile(target, "other"); return false; };
+  });
+  assert.match(appeared.result.error, /appeared/);
+  assert.equal(appeared.image.toString(), "other");
+  const after = await run(({ base, filesystem }) => {
+    filesystem.createFile = async (target, data) => { await base.writeFile(target, data); await base.writeFile("theme.json", `${theme} `); return true; };
+  });
+  assert.equal(after.result.ok, false);
+  assert.equal(after.result.assetWritten, hash);
+  assert.match(after.result.error, new RegExp(path));
+  assert.equal(after.theme, `${theme} `);
+  const unlocked = await run(({ filesystem }) => { filesystem.kind = "file-system-access"; });
+  assert.match(unlocked.result.error, /cannot coordinate/);
+  assert.deepEqual(unlocked.writes, []);
+});
+
+test("D07 corrections: a repair draft without Web Locks can only be exported", async (t) => {
+  await withD06Browser(t, chromium, async ({ context, first, page, open }) => {
+    const source = await d07Png(20, 10);
+    const ui = await open(first);
+    const hash = await d07Pick(ui, source);
+    await ui.review();
+    await ui.confirm();
+    await d07Remove(first, hash);
+    const tab = await d06NoLocks(context, first, page);
+    const again = await open(tab);
+    await d07ChooseSame(again, source, "20 × 10");
+    await again.review();
+    await expect(again.action("confirm-site-design-apply")).toBeHidden();
+    await again.design.locator("[data-site-design-return-fields]").click();
+    const archive = await d07Archive(tab, () => again.action("download-site-design").click());
+    assert.equal(d07Hash(archive[`images/${hash}`]), hash);
+    assert.deepEqual(await d07Images(tab), [DESIGN_SAMPLE_HASH]);
+  });
+});

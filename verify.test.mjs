@@ -14131,9 +14131,10 @@ test("D06 browser Site Design saves a private draft without changing the center"
   });
   let design = await openSiteDesignFromWriter(page);
   await design.locator("[data-site-design-background]").fill("#abcdef");
+  await design.getByRole("button", { name: "Save draft", exact: true }).click();
   await design.getByRole("button", { name: "Apply design", exact: true }).click();
   await expect(design.locator("[data-site-design-review]")).toBeVisible();
-  await design.getByRole("button", { name: "Save draft", exact: true }).click();
+  await design.getByRole("button", { name: "Back to settings", exact: true }).click();
   await expect(design.locator("[data-site-design-status]")).toContainText("center folder is unchanged");
   await expect(design.locator("[data-site-design-draft-state]")).toHaveText("Saved in this browser");
   const afterDraft = await page.evaluate(async () => {

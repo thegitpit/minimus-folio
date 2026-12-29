@@ -6406,6 +6406,7 @@ textarea:focus-visible,
   display: grid;
   grid-template-columns: minmax(16rem, 20rem) minmax(0, 1fr);
   min-height: 0;
+  overflow: hidden;
 }
 
 .site-design__inspector {
@@ -6414,7 +6415,8 @@ textarea:focus-visible,
   gap: 0.75rem;
   min-height: 0;
   padding: 1rem;
-  overflow: hidden;
+  overflow: auto;
+  contain: paint;
   border-right: 1px solid var(--folio-rule);
   background: var(--folio-surface);
 }
@@ -6542,6 +6544,9 @@ textarea:focus-visible,
 .site-design__panes {
   display: none;
   gap: 0.4rem;
+  position: relative;
+  z-index: 2;
+  background: var(--folio-paper);
 }
 
 .site-design__panes button {
@@ -6624,6 +6629,17 @@ textarea:focus-visible,
   display: none;
 }
 
+.site-design__inspector.is-reviewing > .site-design__actions {
+  display: none;
+}
+
+.site-design__actions button {
+  flex: 0 0 auto;
+  width: auto;
+  height: auto;
+  min-height: 44px;
+}
+
 .site-design__summary-toggle {
   min-height: 44px;
   margin-top: 0.35rem;
@@ -6669,6 +6685,9 @@ textarea:focus-visible,
   }
 
   .site-design__inspector {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
     border-right: 0;
     max-height: none;
     overflow: auto;
@@ -6717,6 +6736,14 @@ textarea:focus-visible,
 }
 
 @media (max-height: 32rem) {
+  .site-design:has(.site-design__inspector.is-reviewing) {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .site-design:has(.site-design__inspector.is-reviewing) .site-design__panes {
+    display: none;
+  }
+
   .site-design__inspector {
     display: flex;
     flex-direction: column;

@@ -102,9 +102,11 @@ export const createSiteDesign = ({
     if (review) review.hidden = true;
     if (conflict) conflict.hidden = true;
     root.querySelector(".site-design__fields")?.removeAttribute("hidden");
+    root.querySelector(".site-design__inspector")?.classList.remove("is-reviewing");
   };
 
   const showReviewStep = () => {
+    root.querySelector(".site-design__inspector")?.classList.add("is-reviewing");
     if (window.matchMedia("(max-width: 767px), (max-height: 32rem)").matches) {
       root.querySelector(".site-design__fields")?.setAttribute("hidden", "");
     }
@@ -304,7 +306,10 @@ export const createSiteDesign = ({
     sessionToken += 1;
     paintDraftState();
     hideReview();
-    if (conflicted && conflict) conflict.hidden = false;
+    if (conflicted && conflict) {
+      conflict.hidden = false;
+      showReviewStep();
+    }
     const applyButton = root.querySelector("[data-site-design-apply]");
     if (applyButton) applyButton.hidden = !session.writable || !session.verified || session.themeCanApply === false;
     const confirmButton = root.querySelector("[data-site-design-confirm]");
@@ -460,6 +465,7 @@ export const createSiteDesign = ({
         }
         review.hidden = false;
         showReviewStep();
+        root.querySelector(".site-design__inspector")?.scrollTo(0, 0);
       }
       return;
     }
@@ -509,6 +515,7 @@ export const createSiteDesign = ({
           hideReview();
           conflicted = true;
           if (conflict) conflict.hidden = false;
+          showReviewStep();
           paintDraftState();
           showStatus(status, result.error || "theme.json changed after this design was reviewed. The current file was left unchanged.");
           return;

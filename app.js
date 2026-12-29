@@ -3,6 +3,7 @@ import { createSiteDesign } from "./ui/site-design.js";
 import {
   PICKED_DRAFTS,
   backupRecord,
+  bytesDigest,
   centerIdentityHolds,
   createDesignStore,
   draftRecord,
@@ -10,6 +11,7 @@ import {
   resolveCenterIdentity,
   validateBackupRecord,
 } from "./ui/design-session.js";
+import { loadLogoAsset, saveLogoAsset } from "./ui/design-logo.js";
 import { guides, PRACTICE_MISTAKE, guideHTML, earlierRevision, related, catalog, SAMPLE_COMPARISON_ORIGIN } from "./guides.js";
 import { createDraftSummary, writeDraftSummary, removeDraftSummary, readDraftSummary, TEMPLATE_DOCUMENT_IDS } from "./draft-summary.js";
 import { compileArticleHealth, linkAuthorityForDocument } from "./article-health.js";
@@ -3700,6 +3702,8 @@ import {
       if (field) field.value = values[name] ?? "";
     }
     paintCenterThemeSwatches();
+    const logoState = centerThemeSection.querySelector("[data-center-theme-logo-state]");
+    if (logoState) logoState.textContent = values.logo ? "Logo set" : "No logo";
     const save = centerThemeSection.querySelector("[data-action='save-center-theme']");
     if (save) save.textContent = writable && canApply ? "Save theme" : "Download theme.json";
     const note = centerThemeSection.querySelector("[data-center-theme-note]");
@@ -3724,16 +3728,7 @@ import {
     }
     const folder = centerFolderContext;
     const { theme, baseline } = await readCenterThemeSnapshot(filesystem);
-    const hashes = await listCenterImageHashes(filesystem).catch(() => []);
     if (folder !== centerFolderContext) return;
-    const logos = centerThemeSection.querySelector("[data-center-theme-logos]");
-    if (logos) {
-      logos.replaceChildren(...hashes.map((hash) => {
-        const option = document.createElement("option");
-        option.value = hash;
-        return option;
-      }));
-    }
     showCenterTheme(theme.values, theme.notes, centerThemeWritable(filesystem), theme.canApply !== false);
     if (folder) {
       folder.layout = theme.values.layout;
@@ -3747,6 +3742,12 @@ import {
     centerThemeSection.addEventListener("input", paintCenterThemeSwatches);
     centerThemeSection.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
+    });
+    centerThemeSection.querySelector("[data-action='choose-center-theme-logo']")?.addEventListener("click", async () => {
+      const folder = centerFolderContext;
+      if (!folder?.themeFilesystem) return;
+      const fields = Object.fromEntries(["background", "text", "link", "font", "layout", "logo"].map((name) => [name, centerThemeField(name)?.value]));
+      await openSiteDesign({ pending: { fields, baseline: folder.formBaseline || { state: "unreadable", bytes: null, digest: null }, focusLogo: true } });
     });
     const saveTheme = centerThemeSection.querySelector("[data-action='save-center-theme']");
     saveTheme?.addEventListener("click", async () => {
@@ -3808,6 +3809,9 @@ import {
       contentType: image.contentType || "image/png",
     }));
     const current = (folder.previewArticles || []).find((article) => article.id === currentDocumentId && article.publishable);
+    const drafts = designStore.listDrafts(draftHome);
+    const wanted = [...new Set(drafts.map((row) => row.logoAsset).filter((hash) => hash && !images.some((image) => image.hash === hash)))];
+    const logoAssets = (await Promise.all(wanted.map((hash) => loadLogoAsset(draftHome, hash)))).filter(Boolean);
     const sessionId = crypto.randomUUID();
     if (activate) activeDesign = { sessionId, folder, identity };
     return {
@@ -3837,7 +3841,8 @@ import {
       verified,
       centerId: verified ? identity.centerId : null,
       draftHome,
-      drafts: designStore.listDrafts(draftHome),
+      drafts,
+      logoAssets,
       recovery,
       backupExport: recovery || operations.find((row) => !row.aborted) || null,
       operationFor: (operationId) => (verified ? designStore.readOperation(identity.centerId, operationId) : null),
@@ -3886,6 +3891,14 @@ import {
       abortBackup: (operation) => designStore.abortBackup(centerId, operation.operationId),
     };
   };
+  const readStoredLogo = async (filesystem, hash) => {
+    try {
+      const bytes = await filesystem.readFile(`images/${hash}`);
+      return bytes && await bytesDigest(bytes) === hash ? new Uint8Array(bytes) : null;
+    } catch {
+      return null;
+    }
+  };
   let detachedDesignOutcome = "";
   const reportDetachedDesign = (session, result, done) => {
     if (liveDesign(session) || !(result?.wrote || result?.uncertain)) return;
@@ -3915,9 +3928,17 @@ import {
       const next = await readDesignSession(live.folder, live.identity, null, !peek);
       return live.folder === centerFolderContext ? next : { ready: false };
     },
-    onSaveDraft: async ({ session, fields, draftId, parent, baseline }) => {
+    onSaveDraft: async ({ session, fields, draftId, parent, baseline, logoAsset }) => {
       const live = liveDesign(session);
       if (!live) return { ok: false, error: "This design session is no longer active. Export the draft to keep a copy." };
+      if (logoAsset) {
+        try {
+          await saveLogoAsset(session.draftHome, logoAsset);
+        } catch (error) {
+          const reason = error?.name === "QuotaExceededError" ? "This browser is out of storage for the logo." : "The logo could not be saved in this browser.";
+          return { ok: false, error: `${reason} The earlier draft is unchanged. Export this design to keep a copy.` };
+        }
+      }
       try {
         const record = designStore.writeDraft(session.draftHome, await draftRecord({
           centerId: session.draftHome,
@@ -3926,6 +3947,7 @@ import {
           folderName: live.folder.folderName,
           baseline,
           design: fields,
+          logoAsset: logoAsset?.hash,
         }));
         return { ok: true, record, drafts: designStore.listDrafts(session.draftHome) };
       } catch {
@@ -3946,7 +3968,16 @@ import {
         reviewedBytes: proposal.reviewedBytes,
         reviewedDigest: proposal.reviewedDigest,
         repairAccepted: proposal.repairAccepted === true,
+        logoAsset: proposal.logoAsset || null,
+        logoApproved: proposal.logoAsset?.hash || "",
       });
+      if (result.assetWritten) {
+        const asset = proposal.logoAsset;
+        const stored = await readStoredLogo(live.folder.themeFilesystem, asset.hash);
+        if (stored && !(live.folder.galleryImages || []).some((image) => image.hash === asset.hash)) {
+          live.folder.galleryImages = [...(live.folder.galleryImages || []), { hash: asset.hash, alt: "", contentType: "image/png", bytes: stored }];
+        }
+      }
       if (result.ok || result.outcome === "verified-proposed") {
         if (proposal.revision) {
           try {

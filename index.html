@@ -622,10 +622,12 @@
                 <option value="preview">Preview</option>
               </select>
             </label>
-            <label>Logo
-              <input data-center-theme-logo list="center-theme-logos" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Image hash, or leave empty" />
-              <datalist id="center-theme-logos" data-center-theme-logos></datalist>
-            </label>
+            <div class="center-theme__logo">
+              <span>Logo</span>
+              <input type="hidden" data-center-theme-logo />
+              <span data-center-theme-logo-state>No logo</span>
+              <button class="quiet-button" type="button" data-action="choose-center-theme-logo">Choose logo in Site Design</button>
+            </div>
           </div>
           <p data-center-theme-status hidden role="status"></p>
           <div class="center-theme__actions">
@@ -793,8 +795,18 @@
               <option value="preview">Preview</option>
             </select>
           </label>
-          <fieldset class="site-design__logos">
+          <fieldset class="site-design__logos" data-site-design-logo-section>
             <legend>Logo</legend>
+            <div class="site-design__logo-current" data-site-design-logo-current>
+              <img data-site-design-logo-thumb alt="" hidden />
+              <p data-site-design-logo-details role="status"></p>
+            </div>
+            <div class="site-design__logo-actions">
+              <button type="button" data-action="choose-site-design-logo" data-site-design-logo-choose>Choose logo from device</button>
+              <button type="button" data-action="remove-site-design-logo" data-site-design-logo-remove hidden>Remove logo</button>
+              <input type="file" accept="image/png,image/jpeg,image/webp" data-site-design-logo-file hidden tabindex="-1" />
+            </div>
+            <p data-site-design-logo-public>Applying a logo adds it to the center folder, and publishing can make it public.</p>
             <p data-site-design-logo-note></p>
             <div data-site-design-logos></div>
           </fieldset>
@@ -818,6 +830,10 @@
             <h2 tabindex="-1">Review design</h2>
             <p data-site-design-destination></p>
             <ul data-site-design-changes></ul>
+            <div class="site-design__logo-review" data-site-design-logo-review hidden>
+              <img data-site-design-logo-review-thumb alt="" />
+              <p data-site-design-logo-review-text></p>
+            </div>
             <div class="site-design__repair" data-site-design-repair hidden>
               <p>This save changes settings that are in theme.json now:</p>
               <ul data-site-design-repair-list></ul>

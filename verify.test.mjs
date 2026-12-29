@@ -2668,10 +2668,12 @@ test("Browser center theme: Published page saves colors, type, and a logo hash",
   await themeSection.locator("[data-center-theme-background]").fill("#abcdef");
   await themeSection.locator("[data-center-theme-font]").selectOption("sans");
   await themeSection.locator("[data-center-theme-layout]").selectOption("sidebar");
-  await themeSection.locator("[data-center-theme-logo]").fill(hash);
-  await themeSection.getByRole("button", { name: "Save theme", exact: true }).click();
+  await themeSection.getByRole("button", { name: "Choose logo in Site Design", exact: true }).click();
   const designFromForm = page.locator("[data-site-design]");
   await expect(designFromForm).toBeVisible();
+  await expect(designFromForm.locator("[data-site-design-background]")).toHaveValue("#abcdef");
+  await expect(designFromForm.locator("[data-site-design-layout]")).toHaveValue("sidebar");
+  await designFromForm.locator(`[data-site-design-logo][value="${hash}"]`).check();
   await designFromForm.getByRole("button", { name: "Review design", exact: true }).click();
   await expect(designFromForm.locator("[data-site-design-repair]")).toContainText("css");
   await designFromForm.locator("[data-site-design-repair-accept]").check();
@@ -2698,15 +2700,15 @@ test("Browser center theme: Published page saves colors, type, and a logo hash",
     layout: "sidebar",
     logo: hash,
   });
-  await themeSection.locator("[data-center-theme-logo]").fill("not-a-hash");
+  await themeSection.locator("[data-center-theme-logo]").evaluate((node) => { node.value = "not-a-hash"; });
   await themeSection.getByRole("button", { name: "Save theme", exact: true }).click();
   await expect(designFromForm).toBeVisible();
   await designFromForm.getByRole("button", { name: "Review design", exact: true }).click();
-  await designFromForm.getByRole("button", { name: "Apply to this center", exact: true }).click();
-  await expect(designFromForm.locator("[data-site-design-status]")).toContainText("logo");
+  await expect(designFromForm.locator("[data-site-design-logo-review]")).toContainText("logo");
+  await expect(designFromForm.getByRole("button", { name: "Apply to this center", exact: true })).toBeDisabled();
   await designFromForm.getByRole("button", { name: "Back to Writer", exact: true }).click();
   await page.locator('[data-action="articles"]:visible').click();
-  await themeSection.locator("[data-center-theme-logo]").fill(hash);
+  await themeSection.locator("[data-center-theme-logo]").evaluate((node, value) => { node.value = value; }, hash);
   await themeSection.locator("[data-center-theme-layout]").selectOption("preview");
   await themeSection.getByRole("button", { name: "Save theme", exact: true }).click();
   await expect(designFromForm).toBeVisible();
@@ -16009,5 +16011,834 @@ test("D06 write safety: concurrent WebKit drafts resume from the UI in a persist
     await ui.design.getByRole("button", { name: "Open this draft" }).click();
     await expect(ui.background).toHaveValue(other);
     assert.equal(await d06Theme(fresh), D06_BASE);
+  });
+});
+
+const d07Crc = (bytes) => {
+  let crc = 0xffffffff;
+  for (const value of bytes) {
+    crc ^= value;
+    for (let bit = 0; bit < 8; bit += 1) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+};
+const d07Chunk = (type, data = Buffer.alloc(0)) => {
+  const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(d07Crc(body));
+  return Buffer.concat([length, body, crc]);
+};
+const d07Png = async (width, height, { color = [200, 40, 40, 255], extra = [] } = {}) => {
+  const { deflateSync } = await import("node:zlib");
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 6;
+  const rows = Buffer.alloc((width * 4 + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const at = y * (width * 4 + 1) + 1 + x * 4;
+      const inside = x >= width / 4 && x < (width * 3) / 4 && y >= height / 4 && y < (height * 3) / 4;
+      if (inside) rows.set(color, at);
+    }
+  }
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    d07Chunk("IHDR", header),
+    ...extra,
+    d07Chunk("IDAT", deflateSync(rows)),
+    d07Chunk("IEND"),
+  ]);
+};
+const d07Hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const D07_GIF = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+
+test("D07: the publisher leaves out a logo that is not a usable image", async () => {
+  for (const publisher of [resolve("scripts/publish-center.mjs"), join(root, "publish-center.mjs")]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      const cases = {
+        text: Buffer.from("Synthetic example text, not an image.\n"),
+        signature: Buffer.from("89504e470d0a1a0a", "hex"),
+        truncated: (await d07Png(16, 16)).subarray(0, 40),
+        svg: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+      };
+      for (const [name, bytes] of Object.entries(cases)) {
+        const hash = d07Hash(bytes);
+        await writeFile(join(center, "images", hash), bytes);
+        await writeFile(join(center, "theme.json"), JSON.stringify({ version: 1, logo: hash }));
+        const checked = publishDesignCenter(center, out, ["--check", "--base", "/help/"], publisher);
+        assert.equal(checked.theme.logo, false, name);
+        assert.match(checked.theme.logoWarning, /logo/i, name);
+        const report = publishDesignCenter(center, out, ["--base", "/help/"], publisher);
+        assert.equal(report.theme.logo, false, name);
+        const home = await readFile(join(out, "index.html"), "utf8");
+        assert.doesNotMatch(home, /class="site-logo"/, name);
+        assert.match(home, /class="site-name"/);
+        assert.equal((await publicFiles(out)).some((file) => file.includes(hash)), false, name);
+      }
+      await writeFile(join(center, "theme.json"), JSON.stringify({ version: 1, logo: "a".repeat(64) }));
+      const missing = publishDesignCenter(center, out, [], publisher);
+      assert.equal(missing.theme.logo, false);
+      assert.match(missing.theme.logoWarning, /missing/i);
+      const gif = d07Hash(D07_GIF);
+      await writeFile(join(center, "images", gif), D07_GIF);
+      await writeFile(join(center, "theme.json"), JSON.stringify({ version: 1, logo: gif }));
+      const legacy = publishDesignCenter(center, out, [], publisher);
+      assert.equal(legacy.theme.logo, true);
+      assert.equal(legacy.theme.logoWarning, undefined);
+    });
+  }
+});
+
+const d07Choose = (ui, bytes, name = "private-holiday-photo.png", mimeType = "image/png") =>
+  ui.design.locator("[data-site-design-logo-file]").setInputFiles({ name, mimeType, buffer: Buffer.from(bytes) });
+const d07Selected = (ui) => ui.design.locator("[data-site-design-logo]:checked").inputValue();
+const d07Pick = async (ui, bytes, name) => {
+  const before = await d07Selected(ui);
+  await d07Choose(ui, bytes, name);
+  await expect.poll(() => d07Selected(ui)).not.toBe(before);
+  return d07Selected(ui);
+};
+const d07Images = (page) => page.evaluate(async () => {
+  const folder = await window.showDirectoryPicker();
+  const images = await folder.getDirectoryHandle("images");
+  const names = [];
+  for await (const name of images.keys()) names.push(name);
+  return names.sort();
+});
+const d07Read = async (page, path) => Buffer.from(await page.evaluate(async (target) => {
+  const parts = target.split("/");
+  const name = parts.pop();
+  let folder = await window.showDirectoryPicker();
+  for (const part of parts) folder = await folder.getDirectoryHandle(part);
+  return [...new Uint8Array(await (await (await folder.getFileHandle(name)).getFile()).arrayBuffer())];
+}, path));
+const d07Write = (page, path, bytes) => page.evaluate(async ([target, data]) => {
+  const parts = target.split("/");
+  const name = parts.pop();
+  let folder = await window.showDirectoryPicker();
+  for (const part of parts) folder = await folder.getDirectoryHandle(part, { create: true });
+  const writable = await (await folder.getFileHandle(name, { create: true })).createWritable();
+  await writable.write(Uint8Array.from(data));
+  await writable.close();
+}, [path, [...Buffer.from(bytes)]]);
+const d07Archive = async (page, trigger) => {
+  const [download] = await Promise.all([page.waitForEvent("download"), trigger()]);
+  assert.equal(download.suggestedFilename(), "folio-design.zip");
+  const path = await download.path();
+  execFileSync("unzip", ["-t", path]);
+  const names = execFileSync("unzip", ["-Z1", path]).toString().trim().split("\n");
+  return Object.fromEntries(names.map((name) => [name, execFileSync("unzip", ["-p", path, name])]));
+};
+const d07Encode = async (page, type, width = 40, height = 20) => {
+  const data = await page.evaluate(async ([mime, w, h]) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#336699";
+    context.fillRect(0, 0, w / 2, h);
+    context.fillStyle = "#cc6633";
+    context.fillRect(w / 2, 0, w / 2, h);
+    const blob = await new Promise((done) => canvas.toBlob(done, mime, 0.9));
+    return blob?.type === mime ? [...new Uint8Array(await blob.arrayBuffer())] : null;
+  }, [type, width, height]);
+  return data ? Buffer.from(data) : null;
+};
+// A 1×1 lossless WebP.
+const D07_WEBP = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
+
+test("D07: logo checks accept still PNG, JPEG and WebP and reject unsafe or excessive files", async () => {
+  const { inspectLogoImage, cleanPng, isCleanPng } = await import("./scripts/logo-image.js");
+  const source = await readFile("scripts/logo-image.js", "utf8");
+  assert.doesNotMatch(source, /from ["']node:/);
+  assert.equal(await readFile(join(root, "logo-image.js"), "utf8"), source);
+  const png = await d07Png(32, 16);
+  const info = inspectLogoImage(png, { strict: true });
+  assert.deepEqual([info.ok, info.format, info.width, info.height], [true, "png", 32, 16]);
+  assert.equal(inspectLogoImage(D07_WEBP, { strict: true }).format, "webp");
+  assert.equal(inspectLogoImage(await readFile(join("demo/sample-center/images", DESIGN_SAMPLE_HASH)), { strict: true }).ok, true);
+  const tagged = await d07Png(8, 8, { extra: [d07Chunk("tEXt", Buffer.from("Comment\0secret-location"))] });
+  assert.equal(isCleanPng(tagged), false);
+  assert.equal(Buffer.from(cleanPng(tagged)).includes("secret-location"), false);
+  const apng = await d07Png(8, 8, { extra: [d07Chunk("acTL", Buffer.from([0, 0, 0, 2, 0, 0, 0, 0]))] });
+  const webpChunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.write(type, 0, "latin1");
+    head.writeUInt32LE(data.length, 4);
+    return Buffer.concat([head, data, Buffer.alloc(data.length & 1)]);
+  };
+  const vp8x = Buffer.from([0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const body = Buffer.concat([Buffer.from("WEBP"), webpChunk("VP8X", vp8x), webpChunk("ANIM", Buffer.alloc(6)), webpChunk("ANMF", Buffer.alloc(16))]);
+  const riff = Buffer.alloc(8);
+  riff.write("RIFF", 0, "latin1");
+  riff.writeUInt32LE(body.length, 4);
+  const corrupt = Buffer.from(png);
+  corrupt[corrupt.length - 20] ^= 0xff;
+  const cases = [
+    [Buffer.alloc(0), /empty/],
+    [Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"), /PNG, JPEG, or still WebP/],
+    [Buffer.from("<html><script>x()</script></html>"), /PNG, JPEG, or still WebP/],
+    [D07_GIF, /GIF/],
+    [apng, /Animated/],
+    [Buffer.concat([riff, body]), /Animated/],
+    [png.subarray(0, png.length - 6), /damaged or incomplete/],
+    [corrupt, /damaged or incomplete/],
+    [Buffer.concat([png, Buffer.from("<script>")]), /extra data/],
+    [Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0]), /damaged or incomplete/],
+    [D07_WEBP.subarray(0, 20), /damaged or incomplete/],
+    [await d07Png(2049, 1), /2048/],
+    [await d07Png(2048, 2000), /4,000,000/],
+    [Buffer.alloc(1024 * 1024 + 1, 1), /1 MiB/],
+  ];
+  for (const [bytes, reason] of cases) {
+    const result = inspectLogoImage(bytes, { strict: true });
+    assert.equal(result.ok, false, String(reason));
+    assert.match(result.reason, reason);
+  }
+  assert.equal(inspectLogoImage(D07_GIF).ok, true);
+  assert.equal(inspectLogoImage(await d07Png(2049, 1)).ok, true);
+});
+
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+  test(`D07: a device logo is normalized, kept private, applied and restored in ${engineName}`, async (t) => {
+    await withD06Engine(t, engineName, async ({ first, page, open }) => {
+      let ui = await open(first);
+      const original = await d07Images(first);
+      const tagged = await d07Png(48, 24, { extra: [d07Chunk("tEXt", Buffer.from("GPS\0secret-location"))] });
+      const hash = await d07Pick(ui, tagged);
+      assert.notEqual(hash, d07Hash(tagged));
+      await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("PNG, 48 × 24 pixels");
+      await expect(ui.design.locator("[data-site-design-logo-thumb]")).toBeVisible();
+      await expect(ui.design.locator("[data-site-design-logo-choose]")).toHaveText("Replace logo from device");
+      const frame = ui.design.frameLocator("[data-site-design-frame]");
+      for (const view of ["home", "category", "article"]) {
+        await ui.design.locator(`[data-site-design-view='${view}']`).click();
+        await expect(frame.locator(".site-logo")).toBeVisible();
+        await expect.poll(() => frame.locator(".site-logo").evaluate((node) => node.naturalWidth)).toBe(48);
+        await expect(frame.locator(".site-logo")).toHaveAttribute("alt", "");
+      }
+      assert.match(await ui.save(), /Saved a private design draft/);
+      const [draft] = await d06Records(first, "folio.design.draft.v1.");
+      assert.equal(draft.value.logoAsset, hash);
+      assert.ok(JSON.stringify(draft.value).length < 4000);
+      assert.equal(JSON.stringify(draft.value).includes("private-holiday"), false);
+      assert.deepEqual(await d07Images(first), original);
+      await first.close();
+
+      const next = await page();
+      ui = await open(next);
+      assert.equal(await d07Selected(ui), hash);
+      assert.equal(await ui.state(), "Saved in this browser");
+      await ui.review();
+      await expect(ui.design.locator("[data-site-design-logo-review]")).toContainText(`images/${hash.slice(0, 12)}`);
+      await ui.action("cancel-site-design-review").click();
+      assert.deepEqual(await d07Images(next), original);
+      await ui.review();
+      assert.match(await ui.confirm(), /Applied theme\.json/);
+      const stored = await d07Read(next, `images/${hash}`);
+      assert.equal(d07Hash(stored), hash);
+      assert.equal(stored.includes("secret-location"), false);
+      assert.equal(JSON.parse(await d06Theme(next)).logo, hash);
+      const alpha = await next.evaluate(async (data) => {
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(data)], { type: "image/png" }));
+        const canvas = document.createElement("canvas");
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const context = canvas.getContext("2d");
+        context.drawImage(bitmap, 0, 0);
+        return [context.getImageData(0, 0, 1, 1).data[3], context.getImageData(24, 12, 1, 1).data[3]];
+      }, [...stored]);
+      assert.deepEqual(alpha, [0, 255]);
+
+      const article = `articles/${SITE_DESIGN_SAMPLE_IDS[0]}.json`;
+      const edited = Buffer.concat([await d07Read(next, article), Buffer.from("\n")]);
+      await d07Write(next, article, edited);
+      assert.match(await ui.recover(), /Restored the previous theme\.json/);
+      assert.equal(await d06Theme(next), D06_BASE);
+      assert.deepEqual(await d07Read(next, article), edited);
+      assert.deepEqual(await d07Read(next, `images/${hash}`), stored);
+
+      const jpeg = await d07Encode(next, "image/jpeg");
+      assert.ok(jpeg);
+      await d07Pick(ui, jpeg, "photo.jpg");
+      await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("PNG, 40 × 20 pixels");
+      await d07Pick(ui, D07_WEBP, "mark.webp");
+      await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("PNG, 1 × 1 pixels");
+      await ui.action("remove-site-design-logo").click();
+      assert.equal(await d07Selected(ui), "");
+      await d07Choose(ui, D07_GIF, "moving.gif", "image/gif");
+      await expect(ui.status).toContainText("GIF");
+      assert.equal(await d07Selected(ui), "");
+    });
+  });
+}
+
+test("D07: JPEG orientation is applied and EXIF is dropped", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    const jpeg = await d07Encode(first, "image/jpeg", 40, 20);
+    const tiff = Buffer.from("4d4d002a00000008000101120003000000010006000000000000", "hex");
+    const payload = Buffer.concat([Buffer.from("Exif\0\0", "latin1"), tiff, Buffer.from("secret-gps")]);
+    const head = Buffer.from([0xff, 0xe1, 0, 0]);
+    head.writeUInt16BE(payload.length + 2, 2);
+    const rotated = Buffer.concat([jpeg.subarray(0, 2), head, payload, jpeg.subarray(2)]);
+    const hash = await d07Pick(ui, rotated, "rotated.jpg");
+    await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("20 × 40 pixels");
+    const archive = await d07Archive(first, () => ui.action("download-site-design").click());
+    assert.equal(archive[`images/${hash}`].includes("secret-gps"), false);
+    assert.equal(archive[`images/${hash}`].includes("Exif"), false);
+  });
+});
+
+test("D07: a slow logo choice does not replace a later one", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    await first.evaluate(() => {
+      const read = Blob.prototype.arrayBuffer;
+      let release;
+      const held = new Promise((done) => { release = done; });
+      window.d07Release = release;
+      Blob.prototype.arrayBuffer = async function slow() {
+        if (this instanceof File && this.name === "slow.png") {
+          window.d07Held = true;
+          await held;
+          const bytes = await read.call(this);
+          window.d07Done = true;
+          return bytes;
+        }
+        return read.call(this);
+      };
+    });
+    await d07Choose(ui, await d07Png(10, 10), "slow.png");
+    await first.waitForFunction(() => window.d07Held === true);
+    await ui.action("review-site-design").first().click();
+    await expect(ui.status).toContainText("Wait for the logo");
+    const later = await d07Pick(ui, await d07Png(20, 20), "later.png");
+    await first.evaluate(() => window.d07Release());
+    await first.waitForFunction(() => window.d07Done === true);
+    await first.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.equal(await d07Selected(ui), later);
+    await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("20 × 20");
+  });
+});
+
+test("D07: logo drafts stay separate across tabs, revisions and folders", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, page, open }) => {
+    const second = await page();
+    const a = await open(first);
+    const b = await open(second);
+    const one = await d07Pick(a, await d07Png(12, 12));
+    const two = await d07Pick(b, await d07Png(14, 14));
+    await Promise.all([a.save(), b.save()]);
+    const three = await d07Pick(a, await d07Png(16, 16));
+    await a.save();
+    await first.close();
+    await second.close();
+    const fresh = await page();
+    const ui = await open(fresh);
+    assert.equal(await d07Selected(ui), three);
+    await expect(ui.design.locator(`[data-site-design-logo][value="${one}"]`)).toHaveCount(0);
+    await expect(ui.design.locator(`[data-site-design-logo][value="${two}"]`)).toHaveCount(0);
+    await ui.design.getByRole("button", { name: "Open this draft" }).click();
+    assert.equal(await d07Selected(ui), two);
+    await ui.action("remove-site-design-logo").click();
+    await ui.save();
+    await ui.design.locator("[data-site-design-back]").click();
+    const again = await open(fresh);
+    assert.equal(await d07Selected(again), "");
+    await again.design.locator("[data-site-design-back]").click();
+    await fresh.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      const copy = await (await root.getDirectoryHandle("other", { create: true })).getDirectoryHandle("Sample center", { create: true });
+      const clone = async (from, to) => {
+        for await (const [name, handle] of from.entries()) {
+          if (handle.kind === "directory") { await clone(handle, await to.getDirectoryHandle(name, { create: true })); continue; }
+          const writable = await (await to.getFileHandle(name, { create: true })).createWritable();
+          await writable.write(await handle.getFile());
+          await writable.close();
+        }
+      };
+      await clone(await root.getDirectoryHandle("Sample center"), copy);
+      window.showDirectoryPicker = async () => copy;
+    });
+    const elsewhere = await open(fresh);
+    assert.equal(await d07Selected(elsewhere), "");
+    await expect(elsewhere.design.locator(`[data-site-design-logo][value="${three}"]`)).toHaveCount(0);
+  });
+});
+
+test("D07: a failed logo or draft save keeps the earlier draft and the new choice", async (t) => {
+  for (const mode of ["blob", "revision"]) {
+    await withD06Browser(t, chromium, async ({ first, open }) => {
+      const ui = await open(first);
+      const kept = await d07Pick(ui, await d07Png(12, 12));
+      await ui.save();
+      await first.evaluate((kind) => {
+        if (kind === "blob") {
+          const put = IDBObjectStore.prototype.put;
+          IDBObjectStore.prototype.put = function full(...args) {
+            if (this.name === "logos") throw new DOMException("full", "QuotaExceededError");
+            return put.apply(this, args);
+          };
+        } else {
+          const set = Storage.prototype.setItem;
+          Storage.prototype.setItem = function full(key, value) {
+            if (key.startsWith("folio.design.draft.")) throw new DOMException("full", "QuotaExceededError");
+            return set.call(this, key, value);
+          };
+        }
+      }, mode);
+      const next = await d07Pick(ui, await d07Png(18, 18));
+      assert.match(await ui.save(), /Export/);
+      assert.equal(await d07Selected(ui), next);
+      const rows = await d06Records(first, "folio.design.draft.v1.");
+      assert.deepEqual(rows.map((row) => row.value.logoAsset), [kept]);
+      const archive = await d07Archive(first, () => ui.design.locator("[data-site-design-export]").click());
+      assert.equal(d07Hash(archive[`images/${next}`]), next);
+      await ui.design.locator("[data-site-design-back]").click();
+      const again = await open(first);
+      assert.equal(await d07Selected(again), kept);
+    });
+  }
+});
+
+test("D07: a logo draft survives a conflict reload and a damaged stored logo is shown as missing", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    const hash = await d07Pick(ui, await d07Png(12, 12));
+    await ui.save();
+    await ui.review();
+    await d06Theme(first, d06Json({ background: "#ffeedd" }));
+    assert.match(await ui.confirm(), /changed after/);
+    assert.deepEqual(await d07Images(first), [DESIGN_SAMPLE_HASH]);
+    await ui.action("reload-site-design").click();
+    await expect(ui.background).toHaveValue("#ffeedd");
+    const archive = await d07Archive(first, () => ui.design.locator("[data-site-design-export]").click());
+    assert.ok(archive[`images/${hash}`]);
+    await ui.action("reconcile-site-design").first().click();
+    await expect(ui.design.locator("[data-site-design-review]")).toBeVisible();
+    assert.equal(await d07Selected(ui), hash);
+    await ui.design.locator("[data-site-design-back]").click();
+    await first.evaluate(() => new Promise((done) => {
+      const request = indexedDB.open("folio-design-assets", 1);
+      request.onsuccess = () => {
+        const db = request.result;
+        const store = db.transaction("logos", "readwrite").objectStore("logos");
+        const all = store.getAll();
+        all.onsuccess = () => { for (const row of all.result) store.put({ ...row, bytes: new Uint8Array([1, 2, 3]).buffer }); };
+        store.transaction.oncomplete = () => { db.close(); done(); };
+      };
+    }));
+    const again = await open(first);
+    await expect(again.design.locator("[data-site-design-logo-details]")).toContainText("missing");
+  });
+});
+
+test("D07: legacy GIF logos keep working and cannot be newly chosen", async (t) => {
+  const gif = d07Hash(D07_GIF);
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${gif}`, D07_GIF);
+    let ui = await open(first);
+    await expect(ui.design.locator(`[data-site-design-logo][value="${gif}"]`)).toBeDisabled();
+    await ui.design.locator("[data-site-design-back]").click();
+    await d06Theme(first, d06Json({ logo: gif }));
+    ui = await open(first);
+    assert.equal(await d07Selected(ui), gif);
+    await ui.apply("#abcdef");
+    assert.equal(JSON.parse(await d06Theme(first)).logo, gif);
+  });
+});
+
+test("D07: an invalid article image is never used as the published logo", async () => {
+  await withPublishDirs(async (center, out) => {
+    const bytes = Buffer.from("not really a picture");
+    const hash = d07Hash(bytes);
+    await writeFile(join(center, "images", hash), bytes);
+    await writePublishableResetArticle(center, { includeImage: true, imageHash: hash });
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([centerRow("reset-password", "/help/reset-password", "Account")]));
+    await writeFile(join(center, "theme.json"), JSON.stringify({ version: 1, logo: hash }));
+    const report = runPublishCenter(center, out);
+    assert.equal(report.theme.logo, false);
+    assert.match(report.theme.logoWarning, /logo/);
+    assert.doesNotMatch(await readFile(join(out, "index.html"), "utf8"), /class="site-logo"/);
+    assert.ok((await publicFiles(out)).includes(`images/${hash}.bin`));
+  });
+});
+
+const d07Apply = async (filesystem, store, bytes, extra = {}) => {
+  const hash = d07Hash(bytes);
+  const { baseline } = await centerFolderApi.readCenterThemeSnapshot(filesystem);
+  const { version: _version, ...fields } = { ...D06_THEME, logo: hash };
+  const compiled = compileCenterTheme({ ...fields, imageHashes: [hash] });
+  return centerFolderApi.applyCenterDesign({
+    ...fields, expected: baseline, reviewedBytes: compiled.bytes, reviewedDigest: d07Hash(compiled.bytes),
+    ...await d06Writer(filesystem, store), logoAsset: { hash, bytes }, logoApproved: hash, ...extra,
+  });
+};
+
+test("D07: Apply writes a missing logo once, reuses a matching one and refuses a conflicting file", async () => {
+  const { createDesignStore } = await import("./ui/design-session.js");
+  const bytes = await d07Png(8, 8);
+  const hash = d07Hash(bytes);
+  await withCenterFixture(async (folder) => {
+    await writeFile(join(folder, "theme.json"), D06_BASE);
+    const writes = [];
+    const base = createNodeCenterFilesystem(folder);
+    const filesystem = { ...base, writeFile: async (path, data) => { writes.push(path); return base.writeFile(path, data); } };
+    const store = createDesignStore(d06MemoryStorage());
+    assert.match((await d07Apply(filesystem, store, bytes, { logoApproved: "" })).error, /Review the new logo/);
+    assert.match((await d07Apply(filesystem, store, bytes, { logoAsset: { hash, bytes: await d07Png(9, 9) } })).error, /does not match/);
+    assert.match((await d07Apply(filesystem, store, bytes, { logoAsset: { hash: "b".repeat(64), bytes } })).error, /does not match/);
+    const tagged = await d07Png(8, 8, { extra: [d07Chunk("tEXt", Buffer.from("a\0b"))] });
+    assert.match((await d07Apply(filesystem, store, tagged)).error, /cleaned PNG/);
+    assert.deepEqual(writes, []);
+    const result = await d07Apply(filesystem, store, bytes);
+    assert.equal(result.ok, true);
+    assert.equal(result.assetWritten, hash);
+    assert.deepEqual(writes, [`images/${hash}`, "theme.json.tmp"]);
+    await writeFile(join(folder, "theme.json"), D06_BASE);
+    writes.length = 0;
+    const reused = await d07Apply(filesystem, store, bytes);
+    assert.equal(reused.ok, true);
+    assert.equal(reused.assetWritten, undefined);
+    assert.deepEqual(writes, ["theme.json.tmp"]);
+    for (const bad of [Buffer.alloc(0), Buffer.from("other")]) {
+      await writeFile(join(folder, "theme.json"), D06_BASE);
+      await writeFile(join(folder, "images", hash), bad);
+      writes.length = 0;
+      const refused = await d07Apply(filesystem, store, bytes);
+      assert.equal(refused.ok, false);
+      assert.match(refused.error, /different or empty/);
+      assert.deepEqual(writes, []);
+      assert.deepEqual(await readFile(join(folder, "images", hash)), bad);
+    }
+  });
+});
+
+test("D07: each failure while applying a logo leaves theme.json and reports any new file", async () => {
+  const { createDesignStore } = await import("./ui/design-session.js");
+  const bytes = await d07Png(8, 8);
+  const hash = d07Hash(bytes);
+  const path = `images/${hash}`;
+  const cases = {
+    backup: { extra: { saveBackup: async () => { throw new Error("quota"); } }, asset: false, match: /backed up/ },
+    stale: { during: async (base) => base.writeFile("theme.json", `${D06_BASE} `), asset: false, match: /changed after/, theme: `${D06_BASE} ` },
+    closed: { extra: { beginCommit: () => "closed" }, asset: false, match: /closed/ },
+    quota: { fail: (target) => target === path && Object.assign(new Error("full"), { name: "QuotaExceededError" }), asset: false, match: /storage space/ },
+    denied: { fail: (target) => target === path && Object.assign(new Error("no"), { name: "NotAllowedError" }), asset: false, match: /permission/ },
+    corrupt: { after: async (base, target) => { if (target === path) await base.writeFile(path, "broken"); }, asset: true, match: /does not match the reviewed image/ },
+    raced: { after: async (base, target) => { if (target === path) await base.writeFile("theme.json", '{"version":2}'); }, asset: true, match: /changed after/, theme: '{"version":2}' },
+    theme: { fail: (target) => target === "theme.json.tmp" && new Error("no"), asset: true, match: /unchanged/ },
+  };
+  for (const [name, spec] of Object.entries(cases)) {
+    await withCenterFixture(async (folder) => {
+      await writeFile(join(folder, "theme.json"), D06_BASE);
+      const base = createNodeCenterFilesystem(folder);
+      const store = createDesignStore(d06MemoryStorage());
+      const prior = await centerFolderApi.applyCenterDesign({ ...await d06Proposal(base, { background: "#112233" }), ...await d06Writer(base, store) });
+      await writeFile(join(folder, "theme.json"), D06_BASE);
+      const filesystem = {
+        ...base,
+        writeFile: async (target, data) => {
+          const error = spec.fail?.(target);
+          if (error) throw error;
+          await base.writeFile(target, data);
+          await spec.after?.(base, target);
+        },
+      };
+      const writer = await d06Writer(filesystem, store);
+      const extra = { ...spec.extra };
+      if (spec.during) extra.saveBackup = async (operation) => { const saved = await writer.saveBackup(operation); await spec.during(base); return saved; };
+      const result = await d07Apply(filesystem, store, bytes, extra);
+      assert.equal(result.ok, false, name);
+      assert.match(result.error, spec.match, name);
+      assert.equal(await readFile(join(folder, "theme.json"), "utf8"), spec.theme || D06_BASE, name);
+      assert.equal((await base.readFile(path)) != null, spec.asset, name);
+      if (spec.asset) {
+        assert.equal(result.assetWritten, hash, name);
+        assert.match(result.error, new RegExp(path), name);
+      }
+      assert.equal(store.readOperation("c1", prior.operationId).aborted, false, name);
+      if (name === "theme") {
+        const retry = await d07Apply(base, store, bytes);
+        assert.equal(retry.ok, true);
+        assert.equal(retry.assetWritten, undefined);
+      }
+    });
+  }
+});
+
+test("D07: a failed theme write after a new logo is reported in Site Design", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    const hash = await d07Pick(ui, await d07Png(12, 12));
+    await d06DenyNextStream(first);
+    await ui.review();
+    const message = await ui.confirm();
+    assert.match(message, new RegExp(`images/${hash}`));
+    assert.equal(await d06Theme(first), D06_BASE);
+    assert.equal(await d07Selected(ui), hash);
+    await ui.review();
+    await expect(ui.design.locator("[data-site-design-logo-review]")).toContainText("already in this center");
+    assert.match(await ui.confirm(), /Applied theme\.json/);
+    assert.equal(JSON.parse(await d06Theme(first)).logo, hash);
+  });
+});
+
+test("D07: closing before the logo is written adds no file", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, page, open }) => {
+    const ui = await open(first);
+    const other = await page();
+    await d07Pick(ui, await d07Png(12, 12));
+    await ui.review();
+    await d06Barrier(first);
+    await ui.action("confirm-site-design-apply").click();
+    await d06Paused(first);
+    await ui.design.locator("[data-site-design-back]").click();
+    await d06Release(first);
+    await d06LockIdle(other);
+    assert.deepEqual(await d07Images(other), [DESIGN_SAMPLE_HASH]);
+    assert.equal(await d06Theme(other), D06_BASE);
+  });
+});
+
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+  test(`D07: a read-only folder downloads a design archive that publishes in ${engineName}`, async (t) => {
+    const engine = (await import("@playwright/test"))[engineName];
+    await withD06Browser(t, engine, async ({ first, page }) => {
+      const pick = async (target) => {
+        await revealWriterArticles(target);
+        await target.locator('[data-action="articles"]:visible').click();
+        await target.locator("input[webkitdirectory]").first().setInputFiles(resolve("demo/sample-center"));
+        await expect(target.locator("[data-writer-title]")).toBeVisible();
+        if (!await target.locator("[data-articles-dialog]").evaluate((dialog) => dialog.open)) {
+          await revealWriterArticles(target);
+          await target.locator('[data-action="articles"]:visible').click();
+        }
+        await target.getByRole("button", { name: "Site Design", exact: true }).click();
+        const design = target.locator("[data-site-design]");
+        await expect(design).toBeVisible();
+        return d06Ui(design);
+      };
+      const ui = await pick(first);
+      await d07Pick(ui, await d07Png(10, 10), "unselected.png");
+      const hash = await d07Pick(ui, await d07Png(24, 12));
+      await expect(ui.action("download-site-design")).toHaveText("Download design files");
+      const archive = await d07Archive(first, () => ui.action("download-site-design").click());
+      assert.deepEqual(Object.keys(archive), [`images/${hash}`, "theme.json", "SHA256SUMS", "TRANSFER.txt"]);
+      assert.equal(d07Hash(archive[`images/${hash}`]), hash);
+      assert.equal(JSON.parse(archive["theme.json"]).logo, hash);
+      assert.equal(archive.SHA256SUMS.toString(), `${hash}  images/${hash}\n${d07Hash(archive["theme.json"])}  theme.json\n`);
+      assert.match(archive["TRANSFER.txt"].toString(), /Copy images\/[\s\S]*Then copy theme\.json/);
+      assert.equal(Object.values(archive).some((bytes) => bytes.includes("private-holiday") || bytes.includes("unselected")), false);
+      await withPublishDirs(async (center, out) => {
+        await copyDesignSample(center);
+        await writeFile(join(center, "images", hash), archive[`images/${hash}`]);
+        await writeFile(join(center, "theme.json"), archive["theme.json"]);
+        const report = publishDesignCenter(center, out, ["--base", "/help/"]);
+        assert.equal(report.theme.logo, true);
+        assert.equal(d07Hash(await readFile(join(out, "images", `${hash}.png`))), hash);
+      });
+      await ui.save();
+      await first.close();
+      const again = await pick(await page());
+      assert.equal(await d07Selected(again), "");
+      await again.design.getByRole("button", { name: "Use this draft here" }).click();
+      assert.equal(await d07Selected(again), hash);
+      await expect(again.design.locator("[data-site-design-logo-details]")).toContainText("24 × 12");
+    }, { picked: true });
+  });
+}
+
+test("D07: without Web Locks a new logo can be drafted and exported but not applied", async (t) => {
+  await withD06Browser(t, chromium, async ({ context, first, page, open }) => {
+    const tab = await d06NoLocks(context, first, page);
+    const ui = await open(tab);
+    const hash = await d07Pick(ui, await d07Png(12, 12));
+    assert.match(await ui.save(), /Saved a private design draft/);
+    await ui.review();
+    await expect(ui.action("confirm-site-design-apply")).toBeHidden();
+    await ui.design.locator("[data-site-design-return-fields]").click();
+    const archive = await d07Archive(tab, () => ui.action("download-site-design").click());
+    assert.ok(archive[`images/${hash}`]);
+    assert.deepEqual(await d07Images(tab), [DESIGN_SAMPLE_HASH]);
+  });
+});
+
+test("D07: the published logo is verified on every page and survives approval, republish and rollback", async () => {
+  const bytes = await d07Png(120, 30);
+  const hash = d07Hash(bytes);
+  const unused = await d07Png(10, 10);
+  for (const base of ["/", "/help/"]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      for (const id of SITE_DESIGN_SAMPLE_IDS.slice(0, 5)) await approveCenterArticle({ center, id });
+      const plain = await publishCenter({ center, out, base, requireApproval: true, verifyStaged: verifyStagedSite });
+      assert.equal(plain.verification.status, "passed", JSON.stringify(plain.verification));
+      const approvals = await designFileDigests(join(center, ".folio-approved"));
+      await writeFile(join(center, "images", hash), bytes);
+      await writeFile(join(center, "images", d07Hash(unused)), unused);
+      await writeFile(join(center, "theme.json"), d06Json({ logo: hash }));
+      const report = await publishCenter({ center, out, base, requireApproval: true, verifyStaged: verifyStagedSite });
+      assert.equal(report.verification.status, "passed", JSON.stringify(report.verification));
+      assert.equal(report.verification.logos, report.verification.pages);
+      const files = await publicFiles(out);
+      assert.ok(files.includes(`images/${hash}.png`));
+      assert.equal(files.some((file) => file.includes(d07Hash(unused))), false);
+      for (const file of ["index.html", "404.html", "categories/writing/index.html", "save-a-draft/index.html"]) {
+        assert.match(await readFile(join(out, file), "utf8"), new RegExp(`class="site-logo" src="${base}images/${hash}\\.png" alt=""`), file);
+      }
+      assert.deepEqual(await designFileDigests(join(center, ".folio-approved")), approvals);
+      const again = await publishCenter({ center, out, base, requireApproval: true });
+      assert.deepEqual(again.changes.files, { added: [], updated: [], removed: [] });
+      const broken = await verifyStagedSite({
+        directory: out, base, files, pages: [{ href: base, title: JSON.parse(await readFile(join(center, "catalog.json"), "utf8")).title }],
+        header: { siteTitle: JSON.parse(await readFile(join(center, "catalog.json"), "utf8")).title, home: base, logo: `${base}images/other.png` },
+      });
+      assert.ok(broken.failures.some((failure) => failure.check === "logo"));
+      await (await import("./scripts/publish-center.mjs")).rollbackCenter({ out });
+      assert.doesNotMatch(await readFile(join(out, "index.html"), "utf8"), /class="site-logo"/);
+    });
+  }
+});
+
+test("D07: the watcher and the GitHub Action publish a new logo and leave out a bad one", async () => {
+  const bytes = await d07Png(16, 16);
+  const hash = d07Hash(bytes);
+  await withPublishDirs(async (center, out) => {
+    await copyDesignSample(center);
+    const inbox = join(dirname(out), "inbox");
+    await mkdir(inbox);
+    const runs = [];
+    const controller = new AbortController();
+    const watching = watchLocalWorkflow({
+      config: { center, inbox }, state: join(dirname(out), "state.json"), signal: controller.signal, intervalMs: 30, settleMs: 100,
+      run: async () => { runs.push(await publishCenter({ center, out })); return { status: "complete" }; },
+    });
+    try {
+      await expect.poll(() => runs.length, { timeout: 10000 }).toBe(1);
+      await writeFile(join(center, "images", hash), bytes);
+      await expect.poll(() => runs.length, { timeout: 10000 }).toBe(2);
+      assert.equal(runs[1].theme.logo, false);
+      await writeFile(join(center, "theme.json"), d06Json({ logo: hash }));
+      await expect.poll(() => runs.length, { timeout: 10000 }).toBe(3);
+      assert.equal(runs[2].theme.logo, true);
+    } finally {
+      controller.abort();
+      await watching;
+    }
+  });
+  await withHelpCenterRepository(async ({ mine, init, push, act, site, git }) => {
+    init();
+    await mkdir(join(mine, "center/images"), { recursive: true });
+    await writeFile(join(mine, "center/images", hash), bytes);
+    await writeFile(join(mine, "center/theme.json"), d06Json({ logo: hash }));
+    push("Logo");
+    assert.equal((await act()).status, 0);
+    assert.match(site("index.html"), new RegExp(`images/${hash}\\.png`));
+    git("pull", "--quiet", "--rebase", "origin", "main");
+    const bad = Buffer.from("plain text");
+    await writeFile(join(mine, "center/images", d07Hash(bad)), bad);
+    await writeFile(join(mine, "center/theme.json"), d06Json({ logo: d07Hash(bad) }));
+    push("Bad logo");
+    const result = await act();
+    assert.equal(result.status, 0, result.stdout);
+    assert.match(result.stdout, /logoWarning/);
+    assert.doesNotMatch(site("index.html"), /class="site-logo"/);
+  });
+});
+
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+  test(`D07: logo controls and the header fit small screens in ${engineName}`, async (t) => {
+    await withD06Engine(t, engineName, async ({ first, open }) => {
+      const ui = await open(first);
+      const choose = ui.design.locator("[data-site-design-logo-choose]");
+      await choose.focus();
+      const [chooser] = await Promise.all([first.waitForEvent("filechooser"), first.keyboard.press("Enter")]);
+      await chooser.setFiles({ name: "wide.png", mimeType: "image/png", buffer: await d07Png(1600, 100) });
+      await expect(ui.design.locator("[data-site-design-logo-details]")).toContainText("1600 × 100");
+      const frame = ui.design.frameLocator("[data-site-design-frame]");
+      for (const width of [390, 768, 1280]) {
+        await ui.design.locator(`[data-site-design-width='${width}']`).click();
+        await expect.poll(() => frame.locator(".site-logo").evaluate((node) => node.naturalWidth)).toBe(1600);
+        const box = await frame.locator("header").evaluate((header) => {
+          const logo = header.querySelector(".site-logo").getBoundingClientRect();
+          const title = header.querySelector(".site-name span").getBoundingClientRect();
+          const view = header.ownerDocument.defaultView;
+          return { logo: logo.width, right: title.right, width: view.innerWidth, overflow: header.ownerDocument.documentElement.scrollWidth - view.innerWidth };
+        });
+        assert.equal(box.width, width);
+        assert.ok(box.logo > 0 && box.logo <= 192, JSON.stringify(box));
+        assert.ok(box.right <= width, JSON.stringify(box));
+        assert.ok(box.overflow <= 0, JSON.stringify(box));
+      }
+      for (const [width, height] of [[320, 568], [568, 320], [390, 844]]) {
+        await first.setViewportSize({ width, height });
+        const settings = ui.design.locator("button[data-site-design-pane='settings']");
+        await settings.click();
+        for (const control of [choose, ui.design.locator("[data-site-design-logo-remove]")]) {
+          await control.scrollIntoViewIfNeeded();
+          await control.click({ trial: true });
+          assert.ok((await control.boundingBox()).height >= 44);
+        }
+        assert.equal(await ui.design.locator(".site-design__inspector").evaluate((node) => node.scrollWidth - node.clientWidth), 0);
+        await ui.review();
+        await expect(ui.design.locator("[data-site-design-logo-review]")).toBeVisible();
+        assert.equal(await ui.design.locator(".site-design__inspector").evaluate((node) => node.scrollWidth - node.clientWidth), 0);
+        await ui.action("cancel-site-design-review").tap();
+      }
+      await first.evaluate(() => { document.documentElement.style.zoom = "1.5"; });
+      await choose.scrollIntoViewIfNeeded();
+      await choose.click({ trial: true });
+      await first.evaluate(() => { document.documentElement.style.zoom = ""; });
+      await ui.design.locator("[data-site-design-logo-remove]").tap();
+      assert.equal(await d07Selected(ui), "");
+      await expect(choose).toBeFocused();
+    });
+  });
+}
+
+test("D07: the preview header matches the published header", async (t) => {
+  await withD06Browser(t, chromium, async ({ context, first, open }) => {
+    const ui = await open(first);
+    const hash = await d07Pick(ui, await d07Png(30, 120));
+    const frame = ui.design.frameLocator("[data-site-design-frame]");
+    const measure = (node) => {
+      const logo = node.querySelector(".site-logo").getBoundingClientRect();
+      const title = node.querySelector(".site-name span").getBoundingClientRect();
+      return [logo.x, logo.y, logo.width, logo.height, title.x, title.y].map(Math.round);
+    };
+    const previewed = {};
+    for (const width of [390, 768, 1280]) {
+      await ui.design.locator(`[data-site-design-width='${width}']`).click();
+      await expect.poll(() => frame.locator(".site-logo").evaluate((node) => node.naturalHeight)).toBe(120);
+      previewed[width] = await frame.locator("header").evaluate(measure);
+    }
+    await ui.review();
+    assert.match(await ui.confirm(), /Applied theme\.json/);
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      await writeFile(join(center, "images", hash), await d07Read(first, `images/${hash}`));
+      await writeFile(join(center, "theme.json"), await d06Theme(first));
+      publishDesignCenter(center, out);
+      const server = createStagedSiteServer({ directory: out, base: "/", files: await publicFiles(out) });
+      await new Promise((done) => server.listen(0, "127.0.0.1", done));
+      try {
+        const reader = await context.browser().newPage();
+        for (const width of [390, 768, 1280]) {
+          await reader.setViewportSize({ width, height: 800 });
+          await reader.goto(`http://127.0.0.1:${server.address().port}/`);
+          assert.deepEqual(await reader.locator("header").evaluate(measure), previewed[width], String(width));
+        }
+        await reader.close();
+      } finally {
+        await closeListeningServer(server);
+      }
+    });
   });
 });

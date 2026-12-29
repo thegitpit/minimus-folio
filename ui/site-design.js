@@ -1,6 +1,8 @@
 import { compileCenterTheme } from "../center-folder.js";
 import { downloadBlob } from "./export-drawer.js";
 import { buildDesignPreviewPage, designPreviewSummary, effectiveDesignTheme } from "./design-preview.js";
+import { describeLogo, inspectLogoImage } from "../scripts/logo-image.js";
+import { designArchive, normalizeLogoFile, verifyLogoDecodes } from "./design-logo.js";
 import { baselinesMatch, bytesDigest, decodeBytes, designChanges, designFields, loadBaseline, sameDesign } from "./design-session.js";
 
 const WIDTHS = [1280, 768, 390];
@@ -61,6 +63,16 @@ export const createSiteDesign = ({
   let reviewed = null;
   let sessionToken = 0;
   let busy = false;
+  let assets = new Map();
+  let choosing = 0;
+  let preparing = false;
+  const logoFile = root.querySelector("[data-site-design-logo-file]");
+  const logoChoose = root.querySelector("[data-site-design-logo-choose]");
+  const logoRemove = root.querySelector("[data-site-design-logo-remove]");
+  const logoThumb = root.querySelector("[data-site-design-logo-thumb]");
+  const logoDetails = root.querySelector("[data-site-design-logo-details]");
+  const logoReview = root.querySelector("[data-site-design-logo-review]");
+  const downloadButton = root.querySelector("[data-action='download-site-design']");
   let committing = false;
   let locked = [];
   const progress = root.querySelector("[data-site-design-progress]");
@@ -128,7 +140,29 @@ export const createSiteDesign = ({
     if (backButton) backButton.disabled = true;
     return "";
   };
-  const imageHashes = () => (session?.images || []).map((image) => image.hash);
+  const centerImage = (hash) => (session?.images || []).find((image) => image.hash === hash) || null;
+  const pendingAsset = (hash) => (hash && !centerImage(hash) ? assets.get(hash) || null : null);
+  const logoImage = (hash) => centerImage(hash) || pendingAsset(hash);
+  const imageHashes = (hash = currentFields().logo) => {
+    const hashes = (session?.images || []).map((image) => image.hash);
+    return pendingAsset(hash) ? [...hashes, hash] : hashes;
+  };
+  const rememberAsset = (asset) => {
+    if (!asset) return null;
+    const known = assets.get(asset.hash);
+    if (known) return known;
+    const entry = Object.freeze({ ...asset, url: bytesToDataUrl(asset.bytes, "image/png"), alt: "New logo from this device" });
+    assets.set(asset.hash, entry);
+    return entry;
+  };
+  const logoProblem = (hash) => {
+    if (!hash) return "";
+    const image = logoImage(hash);
+    if (!image) return "The selected logo is missing. The header shows the site name alone.";
+    const keep = hash === session?.theme?.logo;
+    const info = inspectLogoImage(image.bytes, { strict: !keep });
+    return info.ok ? "" : `This image cannot be used as a logo. ${info.reason}`;
+  };
 
   const currentFields = () => ({
     background: fieldValue(root, "background"),
@@ -176,7 +210,7 @@ export const createSiteDesign = ({
     setHidden("[data-site-design-reconcile]", !(canWrite() && (conflicted || retained)));
     if (confirmButton) {
       confirmButton.hidden = !canWrite();
-      confirmButton.disabled = !canWrite() || busy || Boolean(reviewed?.losses.length && !repairAccept?.checked);
+      confirmButton.disabled = !canWrite() || busy || Boolean(reviewed?.logoProblem) || Boolean(reviewed?.losses.length && !repairAccept?.checked);
     }
     if (busy) lockControls();
   };
@@ -210,8 +244,8 @@ export const createSiteDesign = ({
 
   const logoLabel = (hash) => {
     if (!hash || hash === "(default)") return "No logo";
-    const image = (session?.images || []).find((item) => item.hash === hash);
-    const label = image?.alt || "Center image";
+    const image = logoImage(hash);
+    const label = image ? (image.alt || "Center image") : "Missing logo";
     return label.length > 48 ? `${label.slice(0, 47)}…` : label;
   };
 
@@ -281,10 +315,32 @@ export const createSiteDesign = ({
       img.alt = image.alt || "Center image";
       const text = document.createElement("span");
       text.textContent = image.alt || image.hash.slice(0, 12);
+      const usable = inspectLogoImage(image.bytes, { strict: image.hash !== session?.theme?.logo });
+      if (!usable.ok && image.hash !== selected) {
+        input.disabled = true;
+        text.textContent = `${text.textContent} (cannot be a new logo)`;
+      }
       label.append(input, img, text);
       items.push(label);
     }
-    if (selected && !images.some((image) => image.hash === selected)) {
+    const pending = pendingAsset(selected);
+    if (pending) {
+      const label = document.createElement("label");
+      label.className = "site-design__logo";
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "site-design-logo";
+      input.dataset.siteDesignLogo = "";
+      input.value = selected;
+      input.checked = true;
+      const img = document.createElement("img");
+      img.src = pending.url;
+      img.alt = "New logo from this device";
+      const text = document.createElement("span");
+      text.textContent = "New logo from this device";
+      label.append(input, img, text);
+      items.splice(1, 0, label);
+    } else if (selected && !images.some((image) => image.hash === selected)) {
       const label = document.createElement("label");
       label.className = "site-design__logo";
       const input = document.createElement("input");
@@ -302,18 +358,21 @@ export const createSiteDesign = ({
     const note = root.querySelector("[data-site-design-logo-note]");
     if (note) {
       note.textContent = images.length
-        ? "Choose a verified image already in this center. Site Design does not upload a new file."
-        : "This center has no verified image to use as a logo.";
+        ? "Or choose an image already in this center."
+        : "This center has no image to use as a logo yet.";
     }
   };
 
-  const withImageUrls = (next) => ({
+  const withImageUrls = (next) => {
+    for (const asset of next?.logoAssets || []) rememberAsset(asset);
+    return {
     ...next,
     images: (next?.images || []).map((image) => ({
       ...image,
       url: image.url || bytesToDataUrl(image.bytes, image.contentType),
     })),
-  });
+    };
+  };
 
   const previewFrame = () => {
     let frame = root.querySelector("[data-site-design-frame]");
@@ -328,12 +387,37 @@ export const createSiteDesign = ({
     return frame;
   };
 
+  const paintLogo = (hash) => {
+    const image = logoImage(hash);
+    const info = image ? inspectLogoImage(image.bytes) : null;
+    if (logoThumb) {
+      logoThumb.hidden = !info?.ok;
+      if (info?.ok) logoThumb.src = image.url;
+      else logoThumb.removeAttribute("src");
+    }
+    if (logoDetails) {
+      const problem = logoProblem(hash);
+      let text = "No logo. The header shows the site name.";
+      if (hash && info?.ok) text = `${describeLogo(info)}.${pendingAsset(hash) ? " Kept in this browser until you apply." : ""}`;
+      if (problem) text = info?.ok ? `${describeLogo(info)}. ${problem}` : problem;
+      if (preparing) text = "Preparing the logo.";
+      logoDetails.textContent = text;
+    }
+    if (logoChoose) logoChoose.textContent = hash ? "Replace logo from device" : "Choose logo from device";
+    if (logoRemove) logoRemove.hidden = !hash;
+    if (downloadButton) {
+      downloadButton.textContent = pendingAsset(hash) && session?.themeCanApply !== false ? "Download design files" : "Download theme.json";
+    }
+  };
+
   const renderPreview = () => {
     const frame = previewFrame();
     if (!session || !frame) return;
     const fields = currentFields();
     const images = session.images || [];
-    const hashes = images.map((image) => image.hash);
+    const chosen = logoImage(fields.logo);
+    const usable = chosen && inspectLogoImage(chosen.bytes).ok ? chosen : null;
+    const hashes = imageHashes(fields.logo).filter((hash) => hash !== fields.logo || usable);
     const byHash = new Map(images.map((image) => [image.hash, image.url]));
     const html = buildDesignPreviewPage({
       view,
@@ -343,7 +427,7 @@ export const createSiteDesign = ({
       theme: fields,
       imageHashes: hashes,
       imageSrc: (hash) => byHash.get(hash) || "",
-      logoSrc: byHash.get(fields.logo) || "",
+      logoSrc: usable?.url || "",
       categoryName: session.categoryName,
       articleId: session.articleId,
       screenshotSlots: session.screenshotSlots,
@@ -354,7 +438,7 @@ export const createSiteDesign = ({
     });
     frame.style.width = `${width}px`;
     frame.srcdoc = html;
-    const logo = images.find((image) => image.hash === fields.logo);
+    const logo = usable;
     if (summary) {
       summary.textContent = designPreviewSummary({
         view,
@@ -365,6 +449,7 @@ export const createSiteDesign = ({
       syncSummaryToggle();
     }
     paintSwatches();
+    paintLogo(fields.logo);
     root.querySelectorAll("[data-site-design-view]").forEach((button) => {
       const active = button.dataset.siteDesignView === view;
       button.classList.toggle("is-active", active);
@@ -466,6 +551,9 @@ export const createSiteDesign = ({
     endBusy();
     const next = await getSession?.(options);
     if (token !== sessionToken) return;
+    assets = new Map();
+    choosing += 1;
+    preparing = false;
     session = next;
     root.hidden = false;
     document.body.dataset.siteDesignOpen = "true";
@@ -512,6 +600,14 @@ export const createSiteDesign = ({
     paintState();
     renderPreview();
     if (session.notice) showStatus(status, session.notice);
+    if (session.pending?.focusLogo && !conflicted) {
+      if (narrowLayout.matches) {
+        pane = "settings";
+        applyPane();
+      }
+      logoChoose?.focus();
+      logoChoose?.scrollIntoView({ block: "nearest" });
+    }
   };
 
   const close = () => {
@@ -528,6 +624,9 @@ export const createSiteDesign = ({
     session = null;
     draft = null;
     retained = null;
+    assets = new Map();
+    choosing += 1;
+    preparing = false;
     onClose?.();
   };
 
@@ -537,6 +636,18 @@ export const createSiteDesign = ({
       return;
     }
     close();
+  };
+
+  const downloadArchive = async (theme, asset, message) => {
+    const token = sessionToken;
+    try {
+      const archive = await designArchive({ theme, logo: asset });
+      if (token !== sessionToken) return;
+      downloadBlob(new Blob([archive], { type: "application/zip" }), "folio-design.zip");
+      showStatus(status, `${message} The center folder is unchanged. Copy the logo into images first, then theme.json beside catalog.json.`);
+    } catch {
+      if (token === sessionToken) showStatus(status, "The design files could not be prepared. The design is still open in this window.");
+    }
   };
 
   const downloadDesign = () => {
@@ -552,7 +663,16 @@ export const createSiteDesign = ({
       showStatus(status, "Enter six-digit hex colors before downloading theme.json.");
       return;
     }
+    if (preparing) {
+      showStatus(status, "Wait for the logo to finish preparing.");
+      return;
+    }
     const compiled = compileCenterTheme({ ...fields, imageHashes: imageHashes() });
+    const asset = pendingAsset(fields.logo);
+    if (asset) {
+      void downloadArchive(compiled.bytes, asset, "Downloaded folio-design.zip with theme.json and the logo.");
+      return;
+    }
     downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme.json");
     const notes = compiled.notes?.length ? ` ${compiled.notes.join(" ")}` : "";
     showStatus(status, `Downloaded theme.json. The center folder is unchanged. Place the file beside catalog.json, then publish to update the public site.${notes}`);
@@ -564,14 +684,56 @@ export const createSiteDesign = ({
       showStatus(status, "Enter six-digit hex colors before exporting the draft.");
       return;
     }
-    const hashes = imageHashes();
+    const hashes = imageHashes(design.logo);
     const compiled = compileCenterTheme({ ...design, imageHashes: design.logo && !hashes.includes(design.logo) ? [...hashes, design.logo] : hashes });
+    const asset = pendingAsset(design.logo);
+    if (asset) {
+      void downloadArchive(compiled.bytes, asset, "Exported the private draft with its logo in folio-design.zip.");
+      return;
+    }
     downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme-draft.json");
     showStatus(status, `Exported the private draft with background ${design.background}. The center folder is unchanged.`);
   };
 
+  const chooseLogo = async (file) => {
+    choosing += 1;
+    const choice = choosing;
+    const token = sessionToken;
+    preparing = true;
+    if (reviewed) hideReview();
+    showStatus(status, "");
+    paintLogo(currentFields().logo);
+    const result = await normalizeLogoFile(file).catch(() => ({ ok: false, reason: "This browser could not prepare the logo." }));
+    if (token !== sessionToken || choice !== choosing) return;
+    preparing = false;
+    if (!result.ok) {
+      paintLogo(currentFields().logo);
+      showStatus(status, `${result.reason} The logo was not changed.`);
+      return;
+    }
+    rememberAsset(result.asset);
+    if (reviewed) hideReview();
+    renderLogos(result.asset.hash);
+    applied = false;
+    paintState();
+    renderPreview();
+  };
+
+  const cancelChoice = () => {
+    choosing += 1;
+    preparing = false;
+  };
+
   const edited = (event) => {
     if (!session?.ready || busy) return;
+    if (event.target === logoFile) {
+      if (event.type !== "change") return;
+      const [file] = logoFile.files || [];
+      logoFile.value = "";
+      if (file) void chooseLogo(file);
+      return;
+    }
+    if (event.target.matches("[data-site-design-logo]")) cancelChoice();
     if (event.target === repairAccept) {
       paintState();
       return;
@@ -615,8 +777,14 @@ export const createSiteDesign = ({
     const token = sessionToken;
     const fields = designFields(currentFields());
     const target = draft;
+    if (preparing) {
+      showStatus(status, "Wait for the logo to finish preparing, then save.");
+      return false;
+    }
+    const asset = pendingAsset(fields.logo);
     const result = await Promise.resolve(onSaveDraft?.({
       session, fields, draftId: target.id, parent: target.revision, baseline: target.baseline,
+      logoAsset: asset ? { hash: asset.hash, bytes: asset.bytes } : null,
     })).catch(() => null);
     if (token !== sessionToken) return null;
     if (!result?.ok) {
@@ -644,11 +812,22 @@ export const createSiteDesign = ({
       showConflict();
       return;
     }
+    if (preparing) {
+      showStatus(status, "Wait for the logo to finish preparing, then review.");
+      return;
+    }
     hideReview();
     const token = sessionToken;
     const fields = designFields(currentFields());
-    const compiled = compileCenterTheme({ ...fields, imageHashes: imageHashes() });
+    const compiled = compileCenterTheme({ ...fields, imageHashes: imageHashes(fields.logo) });
     const digest = await bytesDigest(compiled.bytes);
+    const asset = pendingAsset(fields.logo);
+    let problem = logoProblem(fields.logo);
+    const image = logoImage(fields.logo);
+    if (!problem && image && fields.logo !== session.theme?.logo) {
+      const decoded = await verifyLogoDecodes(image.bytes);
+      if (!decoded.ok) problem = `This image cannot be used as a logo. ${decoded.reason}`;
+    }
     if (token !== sessionToken || !sameDesign(fields, currentFields())) return;
     const changes = designChanges(session.theme || {}, fields);
     const losses = changes.length ? [...(session.losses || [])] : [];
@@ -662,7 +841,26 @@ export const createSiteDesign = ({
       draftId: draft.id,
       revision: draft.revision,
       losses: Object.freeze(losses),
+      logoAsset: asset ? Object.freeze({ hash: asset.hash, bytes: new Uint8Array(asset.bytes) }) : null,
+      logoProblem: problem,
     });
+    if (logoReview) {
+      const changed = fields.logo !== (session.theme?.logo || "");
+      logoReview.hidden = !(asset || problem || (changed && fields.logo));
+      const thumb = logoReview.querySelector("[data-site-design-logo-review-thumb]");
+      const text = logoReview.querySelector("[data-site-design-logo-review-text]");
+      if (thumb) {
+        thumb.hidden = !image;
+        if (image) thumb.src = image.url;
+      }
+      if (text) {
+        const info = image ? inspectLogoImage(image.bytes) : null;
+        const details = info?.ok ? ` (${describeLogo(info)})` : "";
+        if (problem) text.textContent = problem;
+        else if (asset) text.textContent = `Adds a new logo file${details} to the images folder as images/${asset.hash.slice(0, 12)}…, then updates theme.json. A watcher may run when the logo file appears, even if theme.json is not updated. Pause watchers and other writers first.`;
+        else text.textContent = `Uses an image already in this center${details}. No new image file is added.`;
+      }
+    }
     const destination = root.querySelector("[data-site-design-destination]");
     if (destination) {
       destination.textContent = canWrite()
@@ -732,6 +930,10 @@ export const createSiteDesign = ({
       showStatus(status, "The design changed after review. Review it again before applying.");
       return;
     }
+    if (reviewed.logoProblem) {
+      showStatus(status, reviewed.logoProblem);
+      return;
+    }
     if (reviewed.losses.length && !repairAccept?.checked) {
       showStatus(status, "Accept the listed changes to theme.json before applying.");
       return;
@@ -784,6 +986,16 @@ export const createSiteDesign = ({
         showStatus(status, result.error);
         return;
       }
+      if (result?.assetWritten) {
+        const kept = designFields(currentFields());
+        const live = await refreshSession?.(session).catch(() => null);
+        if (token !== sessionToken) return;
+        if (live?.ready) {
+          session = withImageUrls(live);
+          showFields(kept);
+          renderPreview();
+        }
+      }
       paintState();
       showStatus(status, result?.error || "The design could not be applied. The center folder is unchanged.");
     } finally {
@@ -801,6 +1013,7 @@ export const createSiteDesign = ({
     const operationId = session.recovery.operationId;
     const before = designFields(currentFields());
     const kept = retained || (isDirty() || draft?.saved ? { fields: before, draft } : null);
+    cancelChoice();
     showStatus(status, "");
     startBusy("Restoring the previous theme.json.");
     try {
@@ -832,6 +1045,7 @@ export const createSiteDesign = ({
   const reload = async () => {
     if (busy) return;
     sessionToken += 1;
+    cancelChoice();
     const token = sessionToken;
     const kept = retained || { fields: designFields(currentFields()), draft };
     startBusy("Reading theme.json from the folder.");
@@ -855,6 +1069,7 @@ export const createSiteDesign = ({
   const reconcile = async () => {
     if (busy || !canWrite()) return;
     sessionToken += 1;
+    cancelChoice();
     const token = sessionToken;
     const proposal = retained || { fields: designFields(currentFields()), draft };
     startBusy("Reading theme.json from the folder.");
@@ -886,6 +1101,24 @@ export const createSiteDesign = ({
     }
     if (action && busy) {
       event.preventDefault();
+      return;
+    }
+    if (action === "choose-site-design-logo") {
+      event.preventDefault();
+      if (session?.ready) logoFile?.click();
+      return;
+    }
+    if (action === "remove-site-design-logo") {
+      event.preventDefault();
+      if (!session?.ready) return;
+      cancelChoice();
+      if (reviewed) hideReview();
+      renderLogos("");
+      applied = false;
+      showStatus(status, "");
+      paintState();
+      renderPreview();
+      logoChoose?.focus();
       return;
     }
     if (action === "download-site-design") {
@@ -986,6 +1219,7 @@ export const createSiteDesign = ({
         return;
       }
       hideReview();
+      cancelChoice();
       loadDraft(row);
       showStatus(status, session.verified ? "Opened the saved private draft." : "Using this saved draft with the picked folder.");
       return;
@@ -1056,7 +1290,7 @@ export const createSiteDesign = ({
     open,
     close,
     isOpen: () => !root.hidden,
-    currentTheme: () => effectiveDesignTheme(currentFields(), (session?.images || []).map((image) => image.hash)),
+    currentTheme: () => effectiveDesignTheme(currentFields(), imageHashes()),
     widths: WIDTHS,
   };
 };

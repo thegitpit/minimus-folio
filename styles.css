@@ -6687,6 +6687,53 @@ textarea:focus-visible,
   color: var(--folio-ink);
 }
 
+.site-design__logo-current,
+.site-design__logo-review {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.site-design__logo-current img,
+.site-design__logo-review img {
+  flex: 0 0 auto;
+  width: 3.5rem;
+  height: 3.5rem;
+  object-fit: contain;
+  border: 1px solid var(--folio-rule);
+  background: var(--folio-paper);
+}
+
+.site-design__logo-current p,
+.site-design__logo-review p,
+[data-site-design-logo-public] {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.site-design__logo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.site-design__logo-actions button {
+  min-height: 44px;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--folio-rule);
+  background: var(--folio-surface);
+  color: var(--folio-ink);
+}
+
+.center-theme__logo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .site-design__progress {
   margin: 0;
   font-weight: 600;

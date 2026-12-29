@@ -796,7 +796,7 @@
             </select>
           </label>
           <label class="site-design__check"><input type="checkbox" data-site-design-show-name checked /> <span>Show the site name beside the logo</span></label>
-          <p data-site-design-name-note>The site name stays visible when there is no usable logo. Hiding it uses theme format 2.</p>
+          <p data-site-design-name-note>The site name stays visible when there is no usable logo. Hiding it, choosing a dark logo, or choosing a favicon uses theme format 2.</p>
           <fieldset class="site-design__logos" data-site-design-logo-section>
             <legend>Logo</legend>
             <div class="site-design__logo-current" data-site-design-logo-current>
@@ -812,6 +812,38 @@
             <p data-site-design-logo-public>Applying a logo adds it to the center folder, and publishing can make it public.</p>
             <p data-site-design-logo-note></p>
             <div data-site-design-logos></div>
+          </fieldset>
+          <fieldset class="site-design__logos" data-site-design-dark-logo-section>
+            <legend>Dark logo</legend>
+            <div class="site-design__logo-current" data-site-design-dark-logo-current>
+              <img data-site-design-dark-logo-thumb alt="" hidden />
+              <p data-site-design-dark-logo-details role="status"></p>
+            </div>
+            <div class="site-design__logo-actions">
+              <button type="button" data-action="choose-site-design-dark-logo" data-site-design-dark-logo-choose>Choose dark logo from device</button>
+              <button type="button" data-action="remove-site-design-dark-logo" data-site-design-dark-logo-remove hidden>Remove dark logo</button>
+              <button type="button" data-action="cancel-site-design-dark-logo" data-site-design-dark-logo-cancel hidden>Cancel dark logo choice</button>
+              <input type="file" accept="image/png,image/jpeg,image/webp" data-site-design-dark-logo-file hidden tabindex="-1" />
+            </div>
+            <p data-site-design-dark-logo-public>The public page stays light and keeps the primary logo. The dark sample uses this image when it can.</p>
+            <p data-site-design-dark-logo-note></p>
+            <div data-site-design-dark-logos></div>
+          </fieldset>
+          <fieldset class="site-design__logos" data-site-design-icon-section>
+            <legend>Favicon</legend>
+            <div class="site-design__logo-current" data-site-design-icon-current>
+              <img data-site-design-icon-thumb alt="" hidden />
+              <p data-site-design-icon-details role="status"></p>
+            </div>
+            <div class="site-design__logo-actions">
+              <button type="button" data-action="choose-site-design-icon" data-site-design-icon-choose>Choose favicon from device</button>
+              <button type="button" data-action="remove-site-design-icon" data-site-design-icon-remove hidden>Remove favicon</button>
+              <button type="button" data-action="cancel-site-design-icon" data-site-design-icon-cancel hidden>Cancel favicon choice</button>
+              <input type="file" accept="image/png" data-site-design-icon-file hidden tabindex="-1" />
+            </div>
+            <p data-site-design-icon-public>The favicon must be a square PNG. Applying it adds it to the center folder, and publishing can make it public.</p>
+            <p data-site-design-icon-note></p>
+            <div data-site-design-icons></div>
           </fieldset>
           <p data-site-design-theme-note hidden role="status"></p>
           <section class="site-design__drafts" data-site-design-drafts hidden aria-label="Private drafts">
@@ -839,6 +871,14 @@
               <img data-site-design-logo-review-thumb alt="" />
               <p data-site-design-logo-review-text></p>
             </div>
+            <div class="site-design__logo-review" data-site-design-dark-logo-review hidden>
+              <img data-site-design-dark-logo-review-thumb alt="" />
+              <p data-site-design-dark-logo-review-text></p>
+            </div>
+            <div class="site-design__logo-review" data-site-design-icon-review hidden>
+              <img data-site-design-icon-review-thumb alt="" />
+              <p data-site-design-icon-review-text></p>
+            </div>
             <div class="site-design__repair" data-site-design-repair hidden>
               <p>This save changes settings that are in theme.json now:</p>
               <ul data-site-design-repair-list></ul>
@@ -846,7 +886,7 @@
             </div>
             <section class="site-design__upgrade" data-site-design-upgrade hidden>
               <h3>Upgrade this center to theme format 2</h3>
-              <p>Hiding the site name writes theme.json format 2. Older editors can drop that setting. This Folio build can edit and publish format 2 with Site Design, the standalone publisher, the portable package, the local watcher, and the pinned GitHub Action.</p>
+              <p>Hiding the site name, choosing a dark logo, or choosing a favicon writes theme.json format 2. Older editors can drop those settings. Older format 2 readers that recognize only the site-name setting can drop a dark logo or favicon. This Folio build can edit and publish format 2 with Site Design, the standalone publisher, the portable package, the local watcher, and the pinned GitHub Action.</p>
               <p>A verified backup is saved before the write. If a theme.json was present, recovery can restore those exact bytes. If the folder had no theme.json, recovery explains how to return to that state in a copy and does not delete the new file. Cancel keeps the current design.</p>
               <p>This Folio build can publish format 2 with its own writer, publisher, portable package, watcher, and Action script. An installed Action or another writer is not checked from this browser. Update or pause those copies before applying.</p>
               <label class="site-design__check"><input type="checkbox" data-site-design-upgrade-tools /> <span>The publishing tools I use from this Folio build support format 2</span></label>
@@ -894,6 +934,10 @@
               <button type="button" data-site-design-width="1280" aria-pressed="true">Desktop</button>
               <button type="button" data-site-design-width="768" aria-pressed="false">Tablet</button>
               <button type="button" data-site-design-width="390" aria-pressed="false">Phone</button>
+            </div>
+            <div role="group" aria-label="Preview surface">
+              <button type="button" data-site-design-surface="light" aria-pressed="true">Light page</button>
+              <button type="button" data-site-design-surface="dark" aria-pressed="false">Dark sample</button>
             </div>
           </div>
           <div class="site-design__frame-scroll" data-site-design-frame-scroll tabindex="0" aria-label="Published page preview"></div>

@@ -1,5 +1,5 @@
 // Browser side of a Site Design logo: decoding, normalizing, private storage, and the transfer archive.
-import { checkLogoPixels, cleanPng, inspectLogoImage, isCleanPng, LOGO_LIMITS } from "../scripts/logo-image.js";
+import { checkLogoPixels, cleanPng, inspectIconImage, inspectLogoImage, isCleanPng, LOGO_LIMITS } from "../scripts/logo-image.js";
 import { bytesDigest } from "./design-session.js";
 import { storeOnlyZip } from "./export-drawer.js";
 
@@ -56,7 +56,7 @@ export const verifyLogoDecodes = async (bytes, { strict = true } = {}) => {
   }
 };
 
-export const normalizeLogoFile = async (file) => {
+export const normalizeLogoFile = async (file, { icon = false } = {}) => {
   if (!file) return { ok: false, reason: "Choose an image file." };
   if (!file.size) return { ok: false, reason: "The image file is empty." };
   if (file.size > LOGO_LIMITS.bytes) return { ok: false, reason: "The image is larger than 1 MiB." };
@@ -66,8 +66,12 @@ export const normalizeLogoFile = async (file) => {
   } catch {
     return { ok: false, reason: "Folio could not read that file. Check that it is still available and choose it again." };
   }
-  const info = await checkLogoPixels(source, inspectLogoImage(source, { strict: true }));
+  const inspected = icon ? inspectIconImage(source, { strict: true }) : inspectLogoImage(source, { strict: true });
+  const info = await checkLogoPixels(source, inspected);
   if (!info.ok) return info;
+  if (icon && (info.format !== "png" || info.width !== info.height)) {
+    return { ok: false, reason: info.format !== "png" ? "The favicon must be a square PNG image." : "The favicon must be square. Choose a PNG with the same width and height." };
+  }
   let image;
   try {
     image = await decodeLogo(source, info.type);
@@ -88,12 +92,15 @@ export const normalizeLogoFile = async (file) => {
   } finally {
     image.close?.();
   }
-  if (!encoded) return { ok: false, reason: "This browser could not prepare the logo." };
+  if (!encoded) return { ok: false, reason: icon ? "This browser could not prepare the favicon." : "This browser could not prepare the logo." };
   const result = await verifyLogoDecodes(encoded);
-  if (!result.ok) return { ok: false, reason: `The prepared logo cannot be used. ${result.reason}` };
-  if (result.width !== width || result.height !== height) return { ok: false, reason: "This browser could not prepare the logo." };
+  if (!result.ok) return { ok: false, reason: `The prepared ${icon ? "favicon" : "logo"} cannot be used. ${result.reason}` };
+  if (result.width !== width || result.height !== height) return { ok: false, reason: icon ? "This browser could not prepare the favicon." : "This browser could not prepare the logo." };
+  if (icon && result.width !== result.height) return { ok: false, reason: "The favicon must be square. Choose a PNG with the same width and height." };
   return { ok: true, asset: { hash: await bytesDigest(encoded), bytes: encoded, contentType: "image/png", pending: true } };
 };
+
+export const normalizeIconFile = (file) => normalizeLogoFile(file, { icon: true });
 
 export const checkPendingLogo = async (hash, bytes) => {
   if (!HASH.test(hash || "") || !bytes) return null;
@@ -157,17 +164,31 @@ export const saveLogoAsset = async (home, asset) => {
   }
 };
 
-export const designArchive = async ({ theme, logo, purpose = "install" } = {}) => {
-  const checked = await checkPendingLogo(logo?.hash, logo?.bytes);
-  if (!checked) throw new Error("The logo could not be verified.");
+const namedAssets = async (theme, assets) => {
   const parsed = JSON.parse(new TextDecoder().decode(theme));
-  if (parsed.logo !== checked.hash) throw new Error("theme.json does not name this logo.");
+  const wanted = [...new Set([parsed.logo, parsed.brand?.darkLogo, parsed.brand?.icon].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean))];
+  const checked = [];
+  for (const hash of wanted) {
+    const asset = (assets || []).find((item) => item?.hash === hash);
+    const ready = await checkPendingLogo(asset?.hash, asset?.bytes);
+    if (!ready) throw new Error("A selected image could not be verified.");
+    checked.push(ready);
+  }
+  return { parsed, checked };
+};
+
+export const designArchive = async ({ theme, logo, assets, purpose = "install" } = {}) => {
+  const list = assets || (logo ? [logo] : []);
+  const { parsed, checked } = await namedAssets(theme, list);
+  if (!checked.length && (parsed.logo || parsed.brand?.darkLogo || parsed.brand?.icon)) {
+    throw new Error("A selected image could not be verified.");
+  }
   const encoder = new TextEncoder();
   const themeDigest = await bytesDigest(theme);
   if (purpose === "private") {
-    const imagePath = `draft/logo-${checked.hash}.png`;
     const themeName = "draft/theme-draft.json";
-    const sums = `${checked.hash}  ${imagePath}\n${themeDigest}  ${themeName}\n`;
+    const imageEntries = checked.map((asset) => ({ name: `draft/logo-${asset.hash}.png`, bytes: asset.bytes, hash: asset.hash }));
+    const sums = `${imageEntries.map((entry) => `${entry.hash}  ${entry.name}`).join("\n")}${imageEntries.length ? "\n" : ""}${themeDigest}  ${themeName}\n`;
     const steps = [
       "This is a private recovery copy. It is not an installation archive.",
       "Keep these files in this browser or in a private folder.",
@@ -177,31 +198,34 @@ export const designArchive = async ({ theme, logo, purpose = "install" } = {}) =
       "",
     ].join("\n");
     const entries = [
-      { name: imagePath, bytes: checked.bytes },
+      ...imageEntries.map(({ name, bytes }) => ({ name, bytes })),
       { name: themeName, bytes: theme },
       { name: "SHA256SUMS", bytes: encoder.encode(sums) },
       { name: "RECOVERY.txt", bytes: encoder.encode(steps) },
     ];
+    const allowed = new Set([...imageEntries.map((entry) => entry.name), themeName, "SHA256SUMS", "RECOVERY.txt"]);
+    if (entries.some((entry) => !allowed.has(entry.name))) throw new Error("Unexpected file in the design archive.");
     return storeOnlyZip(entries);
   }
-  const imagePath = `images/${checked.hash}`;
-  const sums = `${checked.hash}  ${imagePath}\n${themeDigest}  theme.json\n`;
+  const imageEntries = checked.map((asset) => ({ name: `images/${asset.hash}`, bytes: asset.bytes, hash: asset.hash }));
+  const sums = `${imageEntries.map((entry) => `${entry.hash}  ${entry.name}`).join("\n")}${imageEntries.length ? "\n" : ""}${themeDigest}  theme.json\n`;
+  const copies = imageEntries.map((entry, index) => `${index + 2}. Copy ${entry.name} into the images folder of the center. Keep the file name exactly as it is.`);
   const steps = [
     "Move this design into a help center folder.",
     "1. Pause any watcher or other program that writes to the center folder.",
-    `2. Copy ${imagePath} into the images folder of the center. Keep the file name exactly as it is.`,
-    "3. Then copy theme.json beside catalog.json, replacing the old theme.json.",
-    "4. Publish the help center to show the new design.",
+    ...(copies.length ? copies : ["2. This design has no new image file."]),
+    `${copies.length + 2}. Then copy theme.json beside catalog.json, replacing the old theme.json.`,
+    `${copies.length + 3}. Publish the help center to show the new design.`,
     "SHA256SUMS lists the digest of each file.",
     "",
   ].join("\n");
   const entries = [
-    { name: imagePath, bytes: checked.bytes },
+    ...imageEntries.map(({ name, bytes }) => ({ name, bytes })),
     { name: "theme.json", bytes: theme },
     { name: "SHA256SUMS", bytes: encoder.encode(sums) },
     { name: "TRANSFER.txt", bytes: encoder.encode(steps) },
   ];
-  const allowed = new Set([imagePath, "theme.json", "SHA256SUMS", "TRANSFER.txt"]);
+  const allowed = new Set([...imageEntries.map((entry) => entry.name), "theme.json", "SHA256SUMS", "TRANSFER.txt"]);
   if (entries.some((entry) => !allowed.has(entry.name))) throw new Error("Unexpected file in the design archive.");
   return storeOnlyZip(entries);
 };

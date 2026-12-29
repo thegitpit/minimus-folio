@@ -3738,6 +3738,8 @@ import {
       folder.themeLogo = theme.values.logo || "";
       folder.themeVersion = theme.values.version === 2 ? 2 : 1;
       folder.themeShowName = theme.values.showName !== false;
+      folder.themeDarkLogo = theme.values.darkLogo || "";
+      folder.themeIcon = theme.values.icon || "";
       folder.formBaseline = baseline;
     }
     applyWriterPreviewLayout();
@@ -3750,9 +3752,12 @@ import {
     layout: centerThemeField("layout")?.value,
     logo: centerThemeField("logo")?.value,
     showName: centerFolderContext?.themeShowName !== false,
+    darkLogo: centerFolderContext?.themeDarkLogo || "",
+    icon: centerFolderContext?.themeIcon || "",
     version: centerFolderContext?.themeVersion === 2 ? 2 : 1,
   });
-  const sameCenterThemeFields = (left, right) => ["background", "text", "link", "font", "layout", "logo"].every((name) => String(left?.[name] ?? "") === String(right?.[name] ?? ""));
+  const sameCenterThemeFields = (left, right) => ["background", "text", "link", "font", "layout", "logo", "darkLogo", "icon"].every((name) => String(left?.[name] ?? "") === String(right?.[name] ?? ""))
+    && (left?.showName !== false) === (right?.showName !== false);
   const setCenterThemeStatus = (message) => {
     const status = centerThemeSection?.querySelector("[data-center-theme-status]");
     if (!status) return;
@@ -3791,21 +3796,30 @@ import {
           const imageHashes = await listCenterImageHashes(themeFilesystem);
           if (!sessionOpen()) return;
           const logo = String(fields.logo || "").trim().toLowerCase();
-          if (logo) {
-            const found = await readCenterLogo(themeFilesystem, logo);
-            if (!sessionOpen()) return;
+          const checkRole = async (hash, kept, label, icon = false) => {
+            if (!hash) return true;
+            const found = await readCenterLogo(themeFilesystem, hash);
+            if (!sessionOpen()) return false;
             if (!found.image || found.image.problem) {
-              setCenterThemeStatus(`This image cannot be used as a logo. ${found.image?.problem || "The logo file in the center folder could not be checked."} Choose another logo or remove it. Nothing was downloaded.`);
-              return;
+              setCenterThemeStatus(`This image cannot be used as a ${label}. ${found.image?.problem || `The ${label} file in the center folder could not be checked.`} Choose another image or remove it. Nothing was downloaded.`);
+              return false;
             }
-            const keep = logo === String(folder.themeLogo || "").trim().toLowerCase();
+            const keep = hash === String(kept || "").trim().toLowerCase();
             const decoded = await verifyLogoDecodes(found.image.bytes, { strict: !keep });
-            if (!sessionOpen()) return;
+            if (!sessionOpen()) return false;
             if (!decoded.ok) {
-              setCenterThemeStatus(`This image cannot be used as a logo. ${decoded.reason} Choose another logo or remove it. Nothing was downloaded.`);
-              return;
+              setCenterThemeStatus(`This image cannot be used as a ${label}. ${decoded.reason} Choose another image or remove it. Nothing was downloaded.`);
+              return false;
             }
-          }
+            if (icon && (decoded.format !== "png" || decoded.width !== decoded.height)) {
+              setCenterThemeStatus("The favicon must be a square PNG image. Choose another image or remove it. Nothing was downloaded.");
+              return false;
+            }
+            return true;
+          };
+          if (!await checkRole(logo, folder.themeLogo, "logo")) return;
+          if (!await checkRole(String(fields.darkLogo || "").trim().toLowerCase(), folder.themeDarkLogo, "dark logo")) return;
+          if (!await checkRole(String(fields.icon || "").trim().toLowerCase(), folder.themeIcon, "icon", true)) return;
           if (!sameCenterThemeFields(fields, centerThemeFields())) {
             setCenterThemeStatus("The Published page settings changed while the logo was checked. Download again to use the current settings. Nothing was downloaded.");
             return;
@@ -3814,6 +3828,8 @@ import {
             ...fields,
             version: folder.themeVersion === 2 ? 2 : 1,
             showName: folder.themeShowName !== false,
+            darkLogo: folder.themeDarkLogo || "",
+            icon: folder.themeIcon || "",
             imageHashes,
           });
           if (!sessionOpen() || !sameCenterThemeFields(fields, centerThemeFields())) {
@@ -3861,7 +3877,9 @@ import {
     const gallery = images.filter((image) => live.has(image.hash));
     const relevant = [...new Set([
       (theme.effective || theme.values).logo, pending?.fields?.logo,
-      ...drafts.map((row) => row.design?.logo), ...watch,
+      (theme.effective || theme.values).darkLogo, pending?.fields?.darkLogo,
+      (theme.effective || theme.values).icon, pending?.fields?.icon,
+      ...drafts.flatMap((row) => [row.design?.logo, row.design?.darkLogo, row.design?.icon]), ...watch,
     ].map((hash) => String(hash || "").trim().toLowerCase()).filter((hash) => /^[a-f0-9]{64}$/u.test(hash)))];
     const logoStates = {};
     for (const hash of relevant) {
@@ -3872,7 +3890,7 @@ import {
       if (index >= 0) gallery.splice(index, 1);
       if (found.image) gallery.splice(index >= 0 ? index : gallery.length, 0, { ...found.image, alt });
     }
-    const wanted = [...new Set(drafts.map((row) => row.logoAsset).filter((hash) => hash && logoStates[hash] !== "present"))];
+    const wanted = [...new Set(drafts.flatMap((row) => [row.logoAsset, row.darkLogoAsset, row.iconAsset]).filter((hash) => hash && logoStates[hash] !== "present"))];
     const logoAssets = (await Promise.all(wanted.map((hash) => loadLogoAsset(draftHome, hash)))).filter(Boolean);
     const sessionId = crypto.randomUUID();
     if (activate) activeDesign = { sessionId, folder, identity };
@@ -4003,12 +4021,12 @@ import {
         themeStatus: theme.status,
       };
     },
-    onSaveDraft: async ({ session, fields, draftId, parent, baseline, logoAsset }) => {
+    onSaveDraft: async ({ session, fields, draftId, parent, baseline, logoAsset, darkLogoAsset, iconAsset }) => {
       const live = liveDesign(session);
       if (!live) return { ok: false, error: "This design session is no longer active. Export the draft to keep a copy." };
-      if (logoAsset) {
+      for (const asset of [logoAsset, darkLogoAsset, iconAsset].filter(Boolean)) {
         try {
-          await saveLogoAsset(session.draftHome, logoAsset);
+          await saveLogoAsset(session.draftHome, asset);
         } catch (error) {
           const reason = error?.name === "QuotaExceededError" ? "This browser is out of storage for the logo." : "The logo could not be saved in this browser.";
           return { ok: false, error: `${reason} The earlier draft is unchanged. Export this design to keep a copy.` };
@@ -4023,6 +4041,8 @@ import {
           baseline,
           design: fields,
           logoAsset: logoAsset?.hash,
+          darkLogoAsset: darkLogoAsset?.hash,
+          iconAsset: iconAsset?.hash,
         }));
         return { ok: true, record, drafts: designStore.listDrafts(session.draftHome) };
       } catch {
@@ -4046,6 +4066,11 @@ import {
         upgradeAccepted: proposal.upgradeAccepted === true,
         logoAsset: proposal.logoAsset || null,
         logoApproved: proposal.logoAsset?.hash || "",
+        darkLogoAsset: proposal.darkLogoAsset || null,
+        darkLogoApproved: proposal.darkLogoAsset?.hash || "",
+        iconAsset: proposal.iconAsset || null,
+        iconApproved: proposal.iconAsset?.hash || "",
+        approvedAssets: [proposal.logoAsset?.hash, proposal.darkLogoAsset?.hash, proposal.iconAsset?.hash].filter(Boolean),
       });
       if (result.ok || result.outcome === "verified-proposed") {
         if (proposal.revision) {

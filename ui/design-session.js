@@ -5,7 +5,7 @@ const DRAFT_PREFIX = "folio.design.draft.v1.";
 const RETIRED_PREFIX = "folio.design.retired.v1.";
 const BACKUP_PREFIX = "folio.design.backup.v1.";
 export const PICKED_DRAFTS = "picked";
-export const DESIGN_FIELDS = Object.freeze(["background", "text", "link", "font", "layout", "logo", "showName", "version"]);
+export const DESIGN_FIELDS = Object.freeze(["background", "text", "link", "font", "layout", "logo", "showName", "darkLogo", "icon", "version"]);
 
 const asView = (bytes) => (bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
 const newId = () => crypto.randomUUID();
@@ -91,6 +91,8 @@ export const designFields = (theme = {}) => ({
   layout: ["stack", "sidebar", "preview"].includes(theme.layout) ? theme.layout : "stack",
   logo: String(theme.logo || "").trim().toLowerCase(),
   showName: theme.showName !== false,
+  darkLogo: String(theme.darkLogo || "").trim().toLowerCase(),
+  icon: String(theme.icon || "").trim().toLowerCase(),
   version: theme.version === 2 ? 2 : 1,
 });
 
@@ -103,7 +105,7 @@ export const sameDesign = (left, right) => {
 export const sameVisibleDesign = (left, right) => {
   const a = designFields(left || {});
   const b = designFields(right || {});
-  return ["background", "text", "link", "font", "layout", "logo", "showName"].every((name) => a[name] === b[name]);
+  return ["background", "text", "link", "font", "layout", "logo", "showName", "darkLogo", "icon"].every((name) => a[name] === b[name]);
 };
 
 export const designChanges = (before = {}, after = {}) => {
@@ -118,18 +120,23 @@ export const designChanges = (before = {}, after = {}) => {
     }));
 };
 
-export const draftRecord = async ({ centerId, draftId, parent, folderName, baseline, design, savedAt, revision, logoAsset } = {}) => ({
-  version: 1,
-  centerId,
-  draftId: draftId || newId(),
-  revision: revision || newId(),
-  parent: parent || null,
-  folderName: folderName || "",
-  baseline: storeBaseline(baseline),
-  design: designFields(design),
-  ...(logoAsset && logoAsset === designFields(design).logo ? { logoAsset } : {}),
-  savedAt: savedAt || new Date().toISOString(),
-});
+export const draftRecord = async ({ centerId, draftId, parent, folderName, baseline, design, savedAt, revision, logoAsset, darkLogoAsset, iconAsset } = {}) => {
+  const fields = designFields(design);
+  return {
+    version: 1,
+    centerId,
+    draftId: draftId || newId(),
+    revision: revision || newId(),
+    parent: parent || null,
+    folderName: folderName || "",
+    baseline: storeBaseline(baseline),
+    design: fields,
+    ...(logoAsset && logoAsset === fields.logo ? { logoAsset } : {}),
+    ...(darkLogoAsset && darkLogoAsset === fields.darkLogo ? { darkLogoAsset } : {}),
+    ...(iconAsset && iconAsset === fields.icon ? { iconAsset } : {}),
+    savedAt: savedAt || new Date().toISOString(),
+  };
+};
 
 export const backupRecord = async ({ centerId, baseline, operationId, kind, proposedBytes, proposedDigest, sourceOperationId, order } = {}) => ({
   version: 1,

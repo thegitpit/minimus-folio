@@ -8,7 +8,7 @@ import {
   themeRepairLosses,
   themeWriteBlocked,
 } from "./scripts/site-theme.js";
-import { checkLogoPixels, inspectLogoImage, isCleanPng } from "./scripts/logo-image.js";
+import { checkLogoPixels, inspectIconImage, inspectLogoImage, isCleanPng } from "./scripts/logo-image.js";
 import { isCenterArticleId, upsertCenterArticle } from "./center-library.js";
 import { isCustomDraftId } from "./draft-library.js";
 import { profileAllowsPublish, profileFields } from "./article-profile.js";
@@ -257,8 +257,8 @@ export const listCenterImageHashes = async (filesystem) => {
   return [...new Set((names || []).map((name) => String(name).toLowerCase()).filter((name) => THEME_IMAGE_HASH.test(name)))].sort();
 };
 
-export const compileCenterTheme = ({ background, text, link, font, layout, logo, showName, version, imageHashes } = {}) => (
-  encodeTheme({ background, text, link, font, layout, logo, showName, version, imageHashes })
+export const compileCenterTheme = ({ background, text, link, font, layout, logo, showName, darkLogo, icon, version, imageHashes } = {}) => (
+  encodeTheme({ background, text, link, font, layout, logo, showName, darkLogo, icon, version, imageHashes })
 );
 
 export const centerThemeWritable = (filesystem) => (
@@ -300,7 +300,7 @@ const sameThemeBytes = (left, right) => {
 const THEME_WRITE_LIMIT = 64 * 1024;
 const THEME_COLOR = /^#[0-9A-Fa-f]{6}$/u;
 const THEME_LAYOUTS = new Set(["stack", "sidebar", "preview"]);
-const THEME_FIELDS = ["background", "text", "link", "font", "layout", "logo", "showName", "version"];
+const THEME_FIELDS = ["background", "text", "link", "font", "layout", "logo", "showName", "darkLogo", "icon", "version"];
 
 const themeBaseline = async (current) => ({
   state: current.state,
@@ -342,11 +342,16 @@ const requestedDesignError = (input, imageHashes) => {
   if (!THEME_LAYOUTS.has(input.layout)) {
     return "Layout must be stack, sidebar, or preview. The center was left unchanged.";
   }
-  const logo = String(input.logo ?? "").trim().toLowerCase();
-  if (!logo) return "";
-  if (!THEME_IMAGE_HASH.test(logo)) return "The logo is not an image hash already in this center.";
-  if (!imageHashes.includes(logo)) return "The selected logo is missing from this center.";
-  return "";
+  const checkHash = (value, missing, invalid) => {
+    const hash = String(value ?? "").trim().toLowerCase();
+    if (!hash) return "";
+    if (!THEME_IMAGE_HASH.test(hash)) return invalid;
+    if (!imageHashes.includes(hash)) return missing;
+    return "";
+  };
+  return checkHash(input.logo, "The selected logo is missing from this center.", "The logo is not an image hash already in this center.")
+    || checkHash(input.darkLogo, "The selected dark logo is missing from this center.", "The dark logo is not an image hash already in this center.")
+    || checkHash(input.icon, "The selected icon is missing from this center.", "The icon is not an image hash already in this center.");
 };
 
 const classifyThemeBytes = (current, original, proposed) => {
@@ -401,21 +406,45 @@ const storageProblem = (error, fallback) => {
   return fallback;
 };
 
-// A logo chosen from the device, already normalized, that is not yet part of the center.
-const pendingLogoAsset = async (input) => {
-  const asset = input.logoAsset;
+const pendingBrandAsset = async (asset, expected, label, { icon = false } = {}) => {
   if (!asset) return { asset: null };
   const hash = String(asset.hash || "");
   const bytes = asset.bytes == null ? new Uint8Array() : asBytes(asset.bytes);
-  if (!THEME_IMAGE_HASH.test(hash) || String(input.logo ?? "").trim().toLowerCase() !== hash) {
-    return { error: "The chosen logo does not match the reviewed design. Review it again before applying." };
+  if (!THEME_IMAGE_HASH.test(hash) || String(expected ?? "").trim().toLowerCase() !== hash) {
+    return { error: `The chosen ${label} does not match the reviewed design. Review it again before applying.` };
   }
-  const info = inspectLogoImage(bytes, { strict: true });
-  if (!info.ok || !isCleanPng(bytes)) return { error: info.reason || "The chosen logo is not a cleaned PNG image." };
+  const info = icon ? inspectIconImage(bytes, { strict: true }) : inspectLogoImage(bytes, { strict: true });
+  if (!info.ok || !isCleanPng(bytes)) return { error: info.reason || `The chosen ${label} is not a cleaned PNG image.` };
   const pixels = await checkLogoPixels(bytes, info);
   if (!pixels.ok) return { error: pixels.reason };
-  if (await sha256(bytes) !== hash) return { error: "The chosen logo does not match its image bytes." };
-  return { asset: { hash, bytes } };
+  if (await sha256(bytes) !== hash) return { error: `The chosen ${label} does not match its image bytes.` };
+  return { asset: { hash, bytes, label } };
+};
+
+// Images chosen from the device, already normalized, that are not yet part of the center.
+const pendingLogoAsset = async (input) => {
+  const pending = [];
+  for (const [asset, expected, label, icon] of [
+    [input.logoAsset, input.logo, "logo", false],
+    [input.darkLogoAsset, input.darkLogo, "dark logo", false],
+    [input.iconAsset, input.icon, "icon", true],
+  ]) {
+    const checked = await pendingBrandAsset(asset, expected, label, { icon });
+    if (checked.error) return checked;
+    if (checked.asset) pending.push(checked.asset);
+  }
+  const unique = [];
+  for (const asset of pending) {
+    const known = unique.find((item) => item.hash === asset.hash);
+    if (known) {
+      if (!sameThemeBytes(known.bytes, asset.bytes)) {
+        return { error: "The chosen images do not match their image bytes." };
+      }
+      continue;
+    }
+    unique.push(asset);
+  }
+  return { assets: unique, asset: unique[0] || null };
 };
 
 const logoTarget = async (filesystem, asset) => {
@@ -433,10 +462,10 @@ const logoTarget = async (filesystem, asset) => {
   return { present: true };
 };
 
-const verifyLogoBytes = async (filesystem, logo, { keep = false } = {}) => {
+const verifyLogoBytes = async (filesystem, logo, { keep = false, icon = false, label = "logo" } = {}) => {
   const hash = String(logo || "").trim().toLowerCase();
   if (!hash) return { ok: true };
-  if (!THEME_IMAGE_HASH.test(hash)) return { ok: false, error: "The logo is not an image hash already in this center." };
+  if (!THEME_IMAGE_HASH.test(hash)) return { ok: false, error: `The ${label} is not an image hash already in this center.` };
   let bytes = null;
   try {
     bytes = await filesystem.readFile(imagePath(hash));
@@ -444,13 +473,14 @@ const verifyLogoBytes = async (filesystem, logo, { keep = false } = {}) => {
     bytes = null;
   }
   if (!bytes || !asBytes(bytes).byteLength) {
-    return { ok: false, error: "The selected logo is missing from this center." };
+    return { ok: false, error: `The selected ${label} is missing from this center.` };
   }
   if (await sha256(asBytes(bytes)) !== hash) {
-    return { ok: false, error: "The selected logo does not match its image bytes." };
+    return { ok: false, error: `The selected ${label} does not match its image bytes.` };
   }
-  const info = await checkLogoPixels(asBytes(bytes), inspectLogoImage(asBytes(bytes), { strict: !keep }));
-  if (!info.ok) return { ok: false, error: `This image cannot be used as a logo. ${info.reason}` };
+  const inspect = icon ? inspectIconImage(asBytes(bytes), { strict: !keep }) : inspectLogoImage(asBytes(bytes), { strict: !keep });
+  const info = await checkLogoPixels(asBytes(bytes), inspect);
+  if (!info.ok) return { ok: false, error: `This image cannot be used as a ${label}. ${info.reason}` };
   return { ok: true };
 };
 
@@ -511,10 +541,26 @@ const writeLogoAsset = async (filesystem, asset) => {
   return { written, problem };
 };
 
-// Adds only a missing logo file that the unchanged theme.json already names. The caller holds the center write lock.
-const repairLogoUnderLock = async ({ input, compiled, current, asset, recheck, staleError }) => {
+const leftoverNote = (written) => (
+  written.length ? ` The image ${written.map((hash) => `images/${hash}`).join(", ")} stays in the folder for inspection or a later Apply.` : ""
+);
+
+const writeMissingAssets = async (filesystem, assets) => {
+  const written = [];
+  for (const asset of assets) {
+    const target = await logoTarget(filesystem, asset);
+    if (target.error) return { written, problem: target.error };
+    if (target.present) continue;
+    const result = await writeLogoAsset(filesystem, asset);
+    if (result.written) written.push(asset.hash);
+    if (result.problem) return { written, problem: result.problem };
+  }
+  return { written, problem: "" };
+};
+
+// Adds only missing image files that the unchanged theme.json already names. The caller holds the center write lock.
+const repairLogoUnderLock = async ({ input, compiled, current, assets, recheck, staleError }) => {
   const { filesystem } = input;
-  const path = imagePath(asset.hash);
   let again = "";
   try {
     again = await recheck();
@@ -524,14 +570,22 @@ const repairLogoUnderLock = async ({ input, compiled, current, asset, recheck, s
   if (again) return refuseThemeWrite(compiled, again);
   const guardError = await themeWriteGuard(input);
   if (guardError) return refuseThemeWrite(compiled, guardError);
-  const target = await logoTarget(filesystem, asset);
-  if (target.error) return refuseThemeWrite(compiled, target.error);
+  for (const asset of assets) {
+    const target = await logoTarget(filesystem, asset);
+    if (target.error) return refuseThemeWrite(compiled, target.error);
+  }
   const digest = await sha256(current.bytes);
   const live = await themeBytesState(filesystem);
   if (!baselineMatches({ state: current.state, bytes: current.bytes }, live)) {
     return refuseThemeWrite(compiled, staleError, { stale: true, currentBytes: live.bytes });
   }
-  if (target.present) return { ok: true, wrote: false, unchanged: true, ...compiled, digest };
+  const missing = [];
+  for (const asset of assets) {
+    const target = await logoTarget(filesystem, asset);
+    if (target.error) return refuseThemeWrite(compiled, target.error);
+    if (!target.present) missing.push(asset);
+  }
+  if (!missing.length) return { ok: true, wrote: false, unchanged: true, ...compiled, digest };
   let sessionError = "";
   try {
     sessionError = typeof input.beginCommit === "function" ? input.beginCommit() || "" : "";
@@ -539,21 +593,21 @@ const repairLogoUnderLock = async ({ input, compiled, current, asset, recheck, s
     sessionError = "This design session could not be verified. The center was left unchanged.";
   }
   if (sessionError) return refuseThemeWrite(compiled, sessionError);
-  const { written, problem } = await writeLogoAsset(filesystem, asset);
-  const left = written ? { assetWritten: asset.hash, wrote: true } : {};
-  const note = written ? ` The logo file ${path} stays in the folder for inspection or a later Apply.` : "";
+  const { written, problem } = await writeMissingAssets(filesystem, missing);
+  const left = written.length ? { assetWritten: written[0], assetsWritten: written, wrote: true } : {};
+  const note = leftoverNote(written);
   if (problem) return refuseThemeWrite(compiled, `${problem} theme.json was not changed.${note}`, left);
   const after = await themeBytesState(filesystem);
   if (!baselineMatches({ state: current.state, bytes: current.bytes }, after)) {
-    return refuseThemeWrite(compiled, `theme.json changed while the logo file was being added. Folio did not change theme.json.${note}`, {
+    return refuseThemeWrite(compiled, `theme.json changed while an image file was being added. Folio did not change theme.json.${note}`, {
       stale: true, currentBytes: after.bytes, ...left,
     });
   }
-  return { ok: true, wrote: true, repaired: true, ...compiled, digest, assetWritten: asset.hash };
+  return { ok: true, wrote: true, repaired: true, ...compiled, digest, assetWritten: written[0], assetsWritten: written };
 };
 
 // The one replacement path for Apply and recovery. The caller holds the center write lock.
-const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind, sourceOperationId, recheck, backupError, staleError, asset = null }) => {
+const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind, sourceOperationId, recheck, backupError, staleError, assets = [] }) => {
   const { filesystem } = input;
   const operation = {
     operationId: crypto.randomUUID(),
@@ -600,7 +654,7 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
     await abandon();
     return refuseThemeWrite(compiled, guardError);
   }
-  let assetWritten = false;
+  const writtenAssets = [];
   const beginCommit = () => {
     if (typeof input.beginCommit !== "function") return "";
     try {
@@ -609,15 +663,26 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
       return "This design session could not be verified. The center was left unchanged.";
     }
   };
-  const leftAsset = () => (assetWritten ? { assetWritten: asset.hash, wrote: true } : {});
-  const assetNote = () => (assetWritten ? ` The new logo file images/${asset.hash} stays in the folder for inspection or a later Apply.` : "");
-  if (asset) {
-    const target = await logoTarget(filesystem, asset);
-    if (target.error) {
-      await abandon();
-      return refuseThemeWrite(compiled, target.error);
+  const leftAsset = () => (writtenAssets.length ? { assetWritten: writtenAssets[0], assetsWritten: writtenAssets, wrote: true } : {});
+  const assetNote = () => leftoverNote(writtenAssets);
+  if (assets.length) {
+    for (const asset of assets) {
+      const target = await logoTarget(filesystem, asset);
+      if (target.error) {
+        await abandon();
+        return refuseThemeWrite(compiled, target.error);
+      }
     }
-    if (!target.present) {
+    const missing = [];
+    for (const asset of assets) {
+      const target = await logoTarget(filesystem, asset);
+      if (target.error) {
+        await abandon();
+        return refuseThemeWrite(compiled, target.error);
+      }
+      if (!target.present) missing.push(asset);
+    }
+    if (missing.length) {
       const live = await themeBytesState(filesystem);
       if (!baselineMatches({ state: current.state, bytes: current.bytes }, live)) {
         await abandon();
@@ -628,12 +693,26 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
         await abandon();
         return refuseThemeWrite(compiled, sessionError);
       }
-      const result = await writeLogoAsset(filesystem, asset);
-      assetWritten = result.written;
-      const { problem } = result;
-      if (problem) {
-        await abandon();
-        return refuseThemeWrite(compiled, `${problem} theme.json was not changed.${assetNote()}`, leftAsset());
+      for (const asset of missing) {
+        const again = await logoTarget(filesystem, asset);
+        if (again.error) {
+          await abandon();
+          return refuseThemeWrite(compiled, `${again.error}${assetNote()}`, leftAsset());
+        }
+        if (again.present) continue;
+        const result = await writeLogoAsset(filesystem, asset);
+        if (result.written) writtenAssets.push(asset.hash);
+        if (result.problem) {
+          await abandon();
+          return refuseThemeWrite(compiled, `${result.problem} theme.json was not changed.${assetNote()}`, leftAsset());
+        }
+        const afterImage = await themeBytesState(filesystem);
+        if (!baselineMatches({ state: current.state, bytes: current.bytes }, afterImage)) {
+          await abandon();
+          return refuseThemeWrite(compiled, `theme.json changed while an image file was being added. Folio did not change theme.json.${assetNote()}`, {
+            stale: true, currentBytes: afterImage.bytes, ...leftAsset(),
+          });
+        }
       }
     }
   }
@@ -707,32 +786,42 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
   });
 };
 
-const sameThemeFields = (left, right) => ["background", "text", "link", "font", "layout", "logo"].every((name) => String(left?.[name] ?? "") === String(right?.[name] ?? ""))
+const sameThemeFields = (left, right) => ["background", "text", "link", "font", "layout", "logo", "darkLogo", "icon"].every((name) => String(left?.[name] ?? "") === String(right?.[name] ?? ""))
   && (left?.showName !== false) === (right?.showName !== false)
   && (left?.version === 2 ? 2 : 1) === (right?.version === 2 ? 2 : 1);
 
 export const applyCenterDesign = async (input = {}) => {
   const filesystem = input.filesystem;
   const pending = await pendingLogoAsset(input);
-  const asset = pending.asset || null;
-  const withAsset = (hashes) => (asset && !hashes.includes(asset.hash) ? [...hashes, asset.hash] : hashes);
+  const assets = pending.assets || [];
+  const asset = assets[0] || null;
+  const withAsset = (hashes) => {
+    const next = [...hashes];
+    for (const item of assets) if (!next.includes(item.hash)) next.push(item.hash);
+    return next;
+  };
   const imageHashes = withAsset(await listCenterImageHashes(filesystem));
   const liveDesign = async () => {
     const state = await themeBytesState(filesystem);
+    const kept = (resolved) => ({
+      version: 2,
+      showName: input.showName === false || input.showName === true ? input.showName : resolved?.effective?.showName !== false,
+      darkLogo: input.darkLogo !== undefined ? input.darkLogo : (resolved?.effective?.darkLogo || ""),
+      icon: input.icon !== undefined ? input.icon : (resolved?.effective?.icon || ""),
+    });
     if (!state.bytes) {
-      if (input.upgradeAccepted === true && input.version === 2) return { version: 2, showName: input.showName !== false };
-      return { version: 1, showName: true };
+      if (input.upgradeAccepted === true && input.version === 2) return kept(null);
+      return { version: 1, showName: true, darkLogo: "", icon: "" };
     }
     const decoded = decodeTheme(state.bytes);
     if (decoded.status !== "v2") {
-      if (input.upgradeAccepted === true && input.version === 2) return { version: 2, showName: input.showName !== false };
-      return { version: 1, showName: true };
+      if (input.upgradeAccepted === true && input.version === 2) return kept(null);
+      return { version: 1, showName: true, darkLogo: "", icon: "" };
     }
-    const resolved = resolveTheme(decoded);
-    return { version: 2, showName: input.showName === false || input.showName === true ? input.showName : resolved.effective.showName };
+    return kept(resolveTheme(decoded));
   };
   const live = await liveDesign();
-  const compiled = compileCenterTheme({ ...input, version: live.version, showName: live.showName, imageHashes });
+  const compiled = compileCenterTheme({ ...input, version: live.version, showName: live.showName, darkLogo: live.darkLogo, icon: live.icon, imageHashes });
   if (!centerThemeWritable(filesystem)) {
     return refuseThemeWrite(compiled, "This center folder is read-only. Download theme.json and place it beside catalog.json.");
   }
@@ -747,10 +836,14 @@ export const applyCenterDesign = async (input = {}) => {
     return refuseThemeWrite(compiled, "This review is incomplete. Review the design again. The center was left unchanged.");
   }
   if (pending.error) return refuseThemeWrite(compiled, pending.error);
-  if (asset && input.logoApproved !== asset.hash) {
-    return refuseThemeWrite(compiled, "Review the new logo file before applying it. The center was left unchanged.");
+  const approved = new Set([input.logoApproved, input.darkLogoApproved, input.iconApproved, ...(input.approvedAssets || [])].filter(Boolean));
+  if (assets.some((item) => !approved.has(item.hash))) {
+    const onlyLogo = assets.length === 1 && assets[0].hash === String(input.logo || "").trim().toLowerCase();
+    return refuseThemeWrite(compiled, onlyLogo
+      ? "Review the new logo file before applying it. The center was left unchanged."
+      : "Review the new image files before applying them. The center was left unchanged.");
   }
-  const requestedError = requestedDesignError(input, imageHashes);
+  const requestedError = requestedDesignError({ ...input, darkLogo: live.darkLogo, icon: live.icon }, imageHashes);
   if (requestedError) return refuseThemeWrite(compiled, requestedError);
   if (input.requireBackup !== true || typeof input.saveBackup !== "function") {
     return refuseThemeWrite(compiled, "The previous theme could not be backed up, so the center was left unchanged.");
@@ -779,20 +872,30 @@ export const applyCenterDesign = async (input = {}) => {
         originalBytes: decoded.bytes,
       });
     }
-    const keptLogo = decoded ? resolveTheme(decoded).effective.logo : "";
+    const kept = decoded ? resolveTheme(decoded).effective : CENTER_THEME_DEFAULTS;
+    const pendingHashes = new Set(assets.map((item) => item.hash));
     const checkProposal = async () => {
       const hashes = withAsset(await listCenterImageHashes(filesystem));
-      const error = requestedDesignError(input, hashes);
+      const error = requestedDesignError({ ...input, darkLogo: live.darkLogo, icon: live.icon }, hashes);
       if (error) return error;
-      if (asset) {
-        const target = await logoTarget(filesystem, asset);
+      for (const item of assets) {
+        const target = await logoTarget(filesystem, item);
         if (target.error) return target.error;
-      } else {
-        const logoCheck = await verifyLogoBytes(filesystem, input.logo, { keep: Boolean(keptLogo) && keptLogo === compiled.theme.logo });
+      }
+      if (!pendingHashes.has(String(input.logo || "").trim().toLowerCase())) {
+        const logoCheck = await verifyLogoBytes(filesystem, input.logo, { keep: Boolean(kept.logo) && kept.logo === compiled.theme.logo });
         if (!logoCheck.ok) return logoCheck.error;
       }
+      if (!pendingHashes.has(String(live.darkLogo || "").trim().toLowerCase())) {
+        const darkCheck = await verifyLogoBytes(filesystem, live.darkLogo, { keep: Boolean(kept.darkLogo) && kept.darkLogo === compiled.theme.darkLogo, label: "dark logo" });
+        if (!darkCheck.ok) return darkCheck.error;
+      }
+      if (!pendingHashes.has(String(live.icon || "").trim().toLowerCase())) {
+        const iconCheck = await verifyLogoBytes(filesystem, live.icon, { keep: Boolean(kept.icon) && kept.icon === compiled.theme.icon, icon: true, label: "icon" });
+        if (!iconCheck.ok) return iconCheck.error;
+      }
       const freshLive = await liveDesign();
-      const fresh = compileCenterTheme({ ...input, version: freshLive.version, showName: freshLive.showName, imageHashes: hashes });
+      const fresh = compileCenterTheme({ ...input, version: freshLive.version, showName: freshLive.showName, darkLogo: freshLive.darkLogo, icon: freshLive.icon, imageHashes: hashes });
       if (!sameThemeBytes(fresh.bytes, compiled.bytes)) return "The design changed after review. Review it again before applying.";
       if (reviewedBytes && !sameThemeBytes(reviewedBytes, compiled.bytes)) return "The design changed after review. Review it again before applying.";
       if (input.reviewedDigest && await sha256(compiled.bytes) !== input.reviewedDigest) return "The design changed after review. Review it again before applying.";
@@ -804,10 +907,14 @@ export const applyCenterDesign = async (input = {}) => {
     const losses = decoded ? themeRepairLosses(decoded) : [];
     if ((current.bytes && sameThemeBytes(current.bytes, compiled.bytes))
       || (sameThemeFields(original, compiled.theme) && input.repairAccepted !== true)) {
-      if (asset && current.bytes) {
-        const target = await logoTarget(filesystem, asset);
-        if (target.error) return refuseThemeWrite(compiled, target.error);
-        if (!target.present) return repairLogoUnderLock({ input, compiled, current, asset, recheck: checkProposal, staleError });
+      if (assets.length && current.bytes) {
+        let missing = false;
+        for (const item of assets) {
+          const target = await logoTarget(filesystem, item);
+          if (target.error) return refuseThemeWrite(compiled, target.error);
+          if (!target.present) missing = true;
+        }
+        if (missing) return repairLogoUnderLock({ input, compiled, current, assets, recheck: checkProposal, staleError });
       }
       return { ok: true, wrote: false, unchanged: true, ...compiled, digest: current.bytes ? await sha256(current.bytes) : null };
     }
@@ -817,7 +924,7 @@ export const applyCenterDesign = async (input = {}) => {
       });
     }
     return replaceThemeUnderLock({
-      input, compiled, current, proposed: compiled.bytes, kind: "apply", recheck: checkProposal, asset,
+      input, compiled, current, proposed: compiled.bytes, kind: "apply", recheck: checkProposal, assets,
       backupError: "The previous theme could not be backed up, so the center was left unchanged.",
       staleError,
     });

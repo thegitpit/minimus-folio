@@ -6739,6 +6739,11 @@ textarea:focus-visible,
   gap: 0.5rem;
 }
 
+.site-design__actions button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .site-design__progress {
   margin: 0;
   font-weight: 600;

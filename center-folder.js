@@ -7,7 +7,7 @@ import {
   themeRepairLosses,
   themeWriteBlocked,
 } from "./scripts/site-theme.js";
-import { inspectLogoImage, isCleanPng } from "./scripts/logo-image.js";
+import { checkLogoPixels, inspectLogoImage, isCleanPng } from "./scripts/logo-image.js";
 import { isCenterArticleId, upsertCenterArticle } from "./center-library.js";
 import { isCustomDraftId } from "./draft-library.js";
 import { profileAllowsPublish, profileFields } from "./article-profile.js";
@@ -411,6 +411,8 @@ const pendingLogoAsset = async (input) => {
   }
   const info = inspectLogoImage(bytes, { strict: true });
   if (!info.ok || !isCleanPng(bytes)) return { error: info.reason || "The chosen logo is not a cleaned PNG image." };
+  const pixels = await checkLogoPixels(bytes, info);
+  if (!pixels.ok) return { error: pixels.reason };
   if (await sha256(bytes) !== hash) return { error: "The chosen logo does not match its image bytes." };
   return { asset: { hash, bytes } };
 };
@@ -446,7 +448,7 @@ const verifyLogoBytes = async (filesystem, logo, { keep = false } = {}) => {
   if (await sha256(asBytes(bytes)) !== hash) {
     return { ok: false, error: "The selected logo does not match its image bytes." };
   }
-  const info = inspectLogoImage(asBytes(bytes), { strict: !keep });
+  const info = await checkLogoPixels(asBytes(bytes), inspectLogoImage(asBytes(bytes), { strict: !keep }));
   if (!info.ok) return { ok: false, error: `This image cannot be used as a logo. ${info.reason}` };
   return { ok: true };
 };

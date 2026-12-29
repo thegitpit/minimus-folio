@@ -1,5 +1,5 @@
 // Browser side of a Site Design logo: decoding, normalizing, private storage, and the transfer archive.
-import { cleanPng, inspectLogoImage, isCleanPng, LOGO_LIMITS } from "../scripts/logo-image.js";
+import { checkLogoPixels, cleanPng, inspectLogoImage, isCleanPng, LOGO_LIMITS } from "../scripts/logo-image.js";
 import { bytesDigest } from "./design-session.js";
 import { storeOnlyZip } from "./export-drawer.js";
 
@@ -42,7 +42,7 @@ const encodePng = async (image, width, height) => {
 };
 
 export const verifyLogoDecodes = async (bytes, { strict = true } = {}) => {
-  const info = inspectLogoImage(bytes, { strict });
+  const info = await checkLogoPixels(bytes, inspectLogoImage(bytes, { strict }));
   if (!info.ok) return info;
   try {
     const image = await decodeLogo(bytes, info.type);
@@ -66,7 +66,7 @@ export const normalizeLogoFile = async (file) => {
   } catch {
     return { ok: false, reason: "Folio could not read that file. Check that it is still available and choose it again." };
   }
-  const info = inspectLogoImage(source, { strict: true });
+  const info = await checkLogoPixels(source, inspectLogoImage(source, { strict: true }));
   if (!info.ok) return info;
   let image;
   try {
@@ -98,7 +98,7 @@ export const normalizeLogoFile = async (file) => {
 export const checkPendingLogo = async (hash, bytes) => {
   if (!HASH.test(hash || "") || !bytes) return null;
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  if (!inspectLogoImage(view, { strict: true }).ok || !isCleanPng(view)) return null;
+  if (!isCleanPng(view) || !(await checkLogoPixels(view, inspectLogoImage(view, { strict: true }))).ok) return null;
   if (await bytesDigest(view) !== hash) return null;
   return { hash, bytes: view, contentType: "image/png", pending: true };
 };

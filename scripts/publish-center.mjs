@@ -8,7 +8,7 @@ import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { canonicalJSONString, contentFingerprint } from "./canonical-json.js";
 import { THEME_DEFAULTS, decodeTheme, resolveTheme } from "./site-theme.js";
-import { inspectLogoImage, pngDecodedLength } from "./logo-image.js";
+import { inspectLogoImage, PNG_DECODE_LIMIT, pngData, pngDecodedLength, pngScanlinesValid } from "./logo-image.js";
 import {
   NO_MATCH_MESSAGE,
   PAGE_CSP,
@@ -374,13 +374,10 @@ const logoProblem = (bytes) => {
   if (!info.ok) return info.reason;
   if (info.format !== "png") return "";
   const expected = pngDecodedLength(info);
-  const limit = expected ?? (info.width * 8 + 8) * info.height;
-  if (limit > 256 * 1024 * 1024) return "The PNG image is too large to check.";
+  if (expected > PNG_DECODE_LIMIT) return "The PNG image is too large to check.";
   try {
-    const packed = Buffer.concat(info.png.data.map(([start, length]) => bytes.subarray(start, start + length)));
-    const pixels = inflateSync(packed, { maxOutputLength: limit + 1 });
-    if (expected !== null && pixels.length !== expected) return "The PNG file is damaged or incomplete.";
-    if (!pixels.length) return "The PNG file is damaged or incomplete.";
+    const pixels = inflateSync(pngData(bytes, info), { maxOutputLength: expected + 1 });
+    if (!pngScanlinesValid(pixels, info)) return "The PNG file is damaged or incomplete.";
   } catch {
     return "The PNG file is damaged or incomplete.";
   }
@@ -1502,7 +1499,7 @@ export const publishCenter = async ({
       const logo = imageFiles.get(theme.logo) || await loadImageFile(centerRoot, theme.logo);
       const problem = !logo || logo.error ? (logo?.error || "missing sidecar") : logoProblem(logo.bytes);
       if (problem) {
-        logoWarning = `The logo was left out and the site name is shown alone: ${problem}.`;
+        logoWarning = `The logo was left out and the site name is shown alone: ${problem.replace(/\.+$/u, "")}.`;
       } else {
         imageFiles.set(theme.logo, logo);
         logoFile = logo.file;

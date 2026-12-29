@@ -16850,3 +16850,108 @@ test("D07: the preview header matches the published header", async (t) => {
     });
   });
 });
+
+const d07RawPng = async ({ width = 8, height = 8, depth = 8, color = 6, interlace = 0, data, palette } = {}) => {
+  const { deflateSync } = await import("node:zlib");
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([depth, color, 0, 0, interlace], 8);
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"), d07Chunk("IHDR", header),
+    ...(palette ? [d07Chunk("PLTE", palette)] : []),
+    d07Chunk("IDAT", deflateSync(data)), d07Chunk("IEND"),
+  ]);
+};
+const d07PngCases = async () => {
+  const filtered = (filter) => Buffer.from([filter, 12, 24, 36, 255]);
+  return {
+    valid: {
+      rgba: await d07RawPng({ width: 1, height: 1, data: filtered(4) }),
+      gray: await d07RawPng({ width: 8, height: 2, depth: 1, color: 0, data: Buffer.alloc(4) }),
+      grayAlpha: await d07RawPng({ width: 2, height: 2, depth: 16, color: 4, data: Buffer.alloc(18) }),
+      rgb: await d07RawPng({ width: 2, height: 2, color: 2, data: Buffer.alloc(14) }),
+      indexed: await d07RawPng({ width: 4, height: 2, depth: 2, color: 3, palette: Buffer.alloc(12, 90), data: Buffer.alloc(4) }),
+      adam7: await d07RawPng({ interlace: 1, data: Buffer.alloc(8 * 8 * 4 + 15) }),
+      adam7Tiny: await d07RawPng({ width: 1, height: 1, interlace: 1, data: filtered(0) }),
+    },
+    invalid: {
+      depth: await d07RawPng({ depth: 4, data: Buffer.alloc((8 * 2 + 1) * 8) }),
+      filter: await d07RawPng({ width: 1, height: 1, data: filtered(5) }),
+      adam7Filter: await d07RawPng({ width: 1, height: 1, interlace: 1, data: filtered(5) }),
+      adam7Short: await d07RawPng({ interlace: 1, data: Buffer.alloc(5) }),
+      long: await d07RawPng({ width: 1, height: 1, data: Buffer.alloc(6) }),
+      indexed16: await d07RawPng({ width: 1, height: 1, depth: 16, color: 3, palette: Buffer.alloc(3), data: Buffer.alloc(3) }),
+    },
+  };
+};
+
+test("D07 corrections: malformed PNG data is left out of the published header", async () => {
+  const { checkLogoPixels, inspectLogoImage } = await import("./scripts/logo-image.js");
+  const { valid, invalid } = await d07PngCases();
+  assert.equal(inspectLogoImage(invalid.depth).ok, false);
+  for (const [name, bytes] of Object.entries(valid)) assert.equal((await checkLogoPixels(bytes)).ok, true, name);
+  for (const [name, bytes] of Object.entries(invalid)) assert.equal((await checkLogoPixels(bytes)).ok, false, name);
+  for (const publisher of [resolve("scripts/publish-center.mjs"), join(root, "publish-center.mjs")]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      for (const [name, bytes] of [...Object.entries(valid), ...Object.entries(invalid)]) {
+        const hash = d07Hash(bytes);
+        await writeFile(join(center, "images", hash), bytes);
+        await writeFile(join(center, "theme.json"), JSON.stringify({ version: 1, logo: hash }));
+        const checked = publishDesignCenter(center, out, ["--check", "--base", "/help/"], publisher);
+        const report = publishDesignCenter(center, out, ["--base", "/help/"], publisher);
+        const good = name in valid;
+        assert.equal(checked.theme.logo, good, name);
+        assert.equal(report.theme.logo, good, name);
+        const home = await readFile(join(out, "index.html"), "utf8");
+        assert.match(home, /class="site-name"/);
+        assert.equal(home.includes('class="site-logo"'), good, name);
+        assert.equal((await publicFiles(out)).includes(`images/${hash}.png`), good, name);
+        if (!good) {
+          assert.match(report.theme.logoWarning, /logo was left out/);
+          assert.doesNotMatch(report.theme.logoWarning, /\.\./);
+        }
+      }
+    });
+  }
+  await withPublishDirs(async (center, out) => {
+    await copyDesignSample(center);
+    const hash = d07Hash(invalid.filter);
+    await writeFile(join(center, "images", hash), invalid.filter);
+    await writeFile(join(center, "theme.json"), JSON.stringify({ version: 1, logo: hash }));
+    const staged = await publishCenter({ center, out, base: "/help/", verifyStaged: verifyStagedSite });
+    assert.equal(staged.verification.status, "passed", JSON.stringify(staged.verification));
+    assert.equal(staged.verification.logos, undefined);
+    assert.equal(staged.theme.logo, false);
+  });
+  await withPublishDirs(async (center, out) => {
+    const hash = d07Hash(invalid.filter);
+    await writeFile(join(center, "images", hash), invalid.filter);
+    await writePublishableResetArticle(center, { includeImage: true, imageHash: hash });
+    await writeFile(join(center, "catalog.json"), centerCatalogJSON([centerRow("reset-password", "/help/reset-password", "Account")]));
+    await writeFile(join(center, "theme.json"), JSON.stringify({ version: 1, logo: hash }));
+    const report = runPublishCenter(center, out);
+    assert.equal(report.theme.logo, false);
+    assert.ok((await publicFiles(out)).includes(`images/${hash}.png`));
+    assert.doesNotMatch(await readFile(join(out, "index.html"), "utf8"), /class="site-logo"/);
+  });
+});
+
+test("D07 corrections: Apply refuses a PNG with malformed pixel data", async () => {
+  const { createDesignStore } = await import("./ui/design-session.js");
+  const { invalid } = await d07PngCases();
+  await withCenterFixture(async (folder) => {
+    await writeFile(join(folder, "theme.json"), D06_BASE);
+    const filesystem = createNodeCenterFilesystem(folder);
+    const store = createDesignStore(d06MemoryStorage());
+    const pending = await d07Apply(filesystem, store, invalid.filter);
+    assert.equal(pending.ok, false);
+    const hash = d07Hash(invalid.filter);
+    await writeFile(join(folder, "images", hash), invalid.filter);
+    const existing = await guardedThemeSave({ filesystem, ...D06_THEME, logo: hash });
+    assert.equal(existing.ok, false);
+    assert.match(existing.error, /damaged or incomplete/);
+    assert.equal(await readFile(join(folder, "theme.json"), "utf8"), D06_BASE);
+  });
+});

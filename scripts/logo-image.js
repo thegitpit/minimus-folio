@@ -68,6 +68,9 @@ const pngChunks = (b) => {
   return null;
 };
 
+const PNG_DEPTHS = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
+const PNG_CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+
 const readPng = (b, strict) => {
   const parsed = pngChunks(b);
   if (!parsed) return fail("The PNG file is damaged or incomplete.");
@@ -79,13 +82,17 @@ const readPng = (b, strict) => {
   const height = u32be(b, header.data + 4);
   const depth = b[header.data + 8];
   const color = b[header.data + 9];
-  const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[color];
-  if (!channels || ![1, 2, 4, 8, 16].includes(depth) || b[header.data + 10] !== 0 || b[header.data + 11] !== 0 || b[header.data + 12] > 1) {
+  const channels = PNG_CHANNELS[color];
+  if (!channels || !PNG_DEPTHS[color].includes(depth) || b[header.data + 10] !== 0 || b[header.data + 11] !== 0 || b[header.data + 12] > 1) {
     return fail("The PNG file is damaged or incomplete.");
   }
   const data = chunks.filter((chunk) => chunk.type === "IDAT");
   if (!data.length || !data.some((chunk) => chunk.length > 0)) return fail("The PNG file is damaged or incomplete.");
-  if (color === 3 && !chunks.some((chunk) => chunk.type === "PLTE")) return fail("The PNG file is damaged or incomplete.");
+  const palette = chunks.find((chunk) => chunk.type === "PLTE");
+  if (color === 3 && (!palette || !palette.length || palette.length % 3 || palette.length / 3 > 2 ** depth)) {
+    return fail("The PNG file is damaged or incomplete.");
+  }
+  if (palette && (color === 0 || color === 4)) return fail("The PNG file is damaged or incomplete.");
   const animated = chunks.some((chunk) => ["acTL", "fcTL", "fdAT"].includes(chunk.type));
   return {
     ok: true, format: "png", width, height, animated,
@@ -242,9 +249,81 @@ export const isCleanPng = (bytes) => {
   return Boolean(cleaned) && cleaned.length === b.length;
 };
 
-export const pngDecodedLength = ({ width, height, png }) => {
-  if (!png || png.interlaced) return null;
-  return (Math.ceil((width * png.channels * png.depth) / 8) + 1) * height;
+const ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
+
+// The rows of each PNG pass: one pass when not interlaced, up to seven for Adam7.
+const pngPasses = ({ width, height, png }) => {
+  const bits = png.channels * png.depth;
+  const passes = png.interlaced ? ADAM7 : [[0, 0, 1, 1]];
+  return passes.map(([x, y, dx, dy]) => {
+    const columns = width > x ? Math.ceil((width - x) / dx) : 0;
+    const rows = height > y ? Math.ceil((height - y) / dy) : 0;
+    return columns && rows ? { rows, stride: Math.ceil((columns * bits) / 8) + 1 } : null;
+  }).filter(Boolean);
+};
+
+export const pngDecodedLength = (info) => {
+  if (!info?.png) return null;
+  return pngPasses(info).reduce((sum, { rows, stride }) => sum + rows * stride, 0);
+};
+
+export const PNG_DECODE_LIMIT = 256 * 1024 * 1024;
+
+export const pngData = (bytes, info) => {
+  const b = view(bytes);
+  const total = info.png.data.reduce((sum, [, length]) => sum + length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const [start, length] of info.png.data) {
+    out.set(b.subarray(start, start + length), at);
+    at += length;
+  }
+  return out;
+};
+
+export const pngScanlinesValid = (pixels, info) => {
+  if (!pixels || pixels.length !== pngDecodedLength(info)) return false;
+  let at = 0;
+  for (const { rows, stride } of pngPasses(info)) {
+    for (let row = 0; row < rows; row += 1) {
+      if (pixels[at] > 4) return false;
+      at += stride;
+    }
+  }
+  return true;
+};
+
+const inflateBounded = async (packed, limit) => {
+  const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate"));
+  const reader = stream.getReader();
+  const out = new Uint8Array(limit);
+  let at = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (at + value.length > limit) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      out.set(value, at);
+      at += value.length;
+    }
+  } catch {
+    return null;
+  }
+  return at === limit ? out : null;
+};
+
+// Checks PNG pixel rows after inflating them. Other formats have no shared check here.
+export const checkLogoPixels = async (bytes, info = inspectLogoImage(bytes)) => {
+  if (!info.ok) return info;
+  if (info.format !== "png") return info;
+  const length = pngDecodedLength(info);
+  if (length > PNG_DECODE_LIMIT) return fail("The PNG image is too large to check.");
+  if (typeof DecompressionStream !== "function") return fail("This browser cannot check PNG image data.");
+  const pixels = await inflateBounded(pngData(bytes, info), length);
+  return pngScanlinesValid(pixels, info) ? info : fail("The PNG file is damaged or incomplete.");
 };
 
 export const describeLogo = ({ format, width, height, size }) => {

@@ -840,9 +840,14 @@ export const createSiteDesign = ({
       return;
     }
     const compiled = compileCenterTheme({ ...fields, imageHashes: imageHashes() });
+    const selected = [...new Set([fields.logo, fields.darkLogo, fields.icon].filter(Boolean))].map((hash) => logoImage(hash)).filter((image) => image?.bytes);
     const pending = [...new Set([fields.logo, fields.darkLogo, fields.icon].map((hash) => pendingAsset(hash)).filter(Boolean))];
     if (pending.length) {
-      void downloadArchive(compiled.bytes, pending[0], "Downloaded folio-design.zip with theme.json and the selected images.", "install", pending);
+      if (selected.length !== [...new Set([fields.logo, fields.darkLogo, fields.icon].filter(Boolean))].length) {
+        showStatus(status, "A selected image is missing. Choose it again or remove it. Nothing was downloaded.");
+        return;
+      }
+      void downloadArchive(compiled.bytes, selected[0], "Downloaded folio-design.zip with theme.json and the selected images.", "install", selected);
       return;
     }
     downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme.json");
@@ -1004,9 +1009,14 @@ export const createSiteDesign = ({
     const extra = [design.logo, design.darkLogo, design.icon].filter((hash) => hash && !hashes.includes(hash));
     const compiled = compileCenterTheme({ ...privateDesign, imageHashes: extra.length ? [...hashes, ...extra] : hashes });
     const pending = [...new Set([design.logo, design.darkLogo, design.icon].map((hash) => privateAsset(hash, owner)).filter(Boolean))];
+    const selected = [...new Set([design.logo, design.darkLogo, design.icon].filter(Boolean))].map((hash) => (owner === draft ? logoImage(hash) : (centerImage(hash) || privateAsset(hash, owner)))).filter((image) => image?.bytes);
     const hidden = privateDesign.showName === false ? " The hidden site name is kept in this private copy." : "";
     if (pending.length) {
-      void downloadArchive(compiled.bytes, pending[0], `Exported the private draft with its images in folio-design-draft.zip.${hidden} This private copy is not an installation archive.`, "private", pending);
+      if (selected.length !== [...new Set([design.logo, design.darkLogo, design.icon].filter(Boolean))].length) {
+        showStatus(status, "A selected image is missing. Choose it again or remove it. Nothing was exported.");
+        return;
+      }
+      void downloadArchive(compiled.bytes, selected[0], `Exported the private draft with its images in folio-design-draft.zip.${hidden} This private copy is not an installation archive.`, "private", selected);
       return;
     }
     downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme-draft.json");

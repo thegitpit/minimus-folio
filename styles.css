@@ -6687,6 +6687,16 @@ textarea:focus-visible,
   color: var(--folio-ink);
 }
 
+.site-design__progress {
+  margin: 0;
+  font-weight: 600;
+  color: var(--folio-ink);
+}
+
+.site-design__inspector[aria-busy="true"] :disabled {
+  cursor: progress;
+}
+
 .site-design__repair {
   display: grid;
   gap: 0.4rem;

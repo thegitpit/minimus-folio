@@ -61,6 +61,10 @@ export const createSiteDesign = ({
   let reviewed = null;
   let sessionToken = 0;
   let busy = false;
+  let committing = false;
+  let locked = [];
+  const progress = root.querySelector("[data-site-design-progress]");
+  const backButton = root.querySelector("[data-site-design-back]");
   let step = "";
   let view = "home";
   let width = 1280;
@@ -87,7 +91,43 @@ export const createSiteDesign = ({
     });
   };
 
-  const canWrite = () => Boolean(session?.ready && session.writable && session.verified && session.themeCanApply !== false);
+  const canWrite = () => Boolean(session?.ready && session.writable && session.verified && session.themeCanApply !== false && !session.writeBlocked);
+  const cannotWrite = () => session?.writeBlocked || "This folder cannot be changed from Site Design. Download the design instead.";
+
+  const lockControls = () => {
+    for (const control of inspector?.querySelectorAll("input, select, textarea, button") || []) {
+      if (control.disabled) continue;
+      control.disabled = true;
+      locked.push(control);
+    }
+  };
+
+  const startBusy = (label) => {
+    busy = true;
+    committing = false;
+    inspector?.setAttribute("aria-busy", "true");
+    showStatus(progress, label);
+    lockControls();
+    progress?.focus({ preventScroll: true });
+  };
+
+  const endBusy = () => {
+    busy = false;
+    committing = false;
+    inspector?.removeAttribute("aria-busy");
+    showStatus(progress, "");
+    for (const control of locked) control.disabled = false;
+    locked = [];
+    if (backButton) backButton.disabled = false;
+    paintState();
+  };
+
+  const commitGate = (token) => () => {
+    if (token !== sessionToken || !session?.ready) return "Site Design closed before the write started. The center was left unchanged.";
+    committing = true;
+    if (backButton) backButton.disabled = true;
+    return "";
+  };
   const imageHashes = () => (session?.images || []).map((image) => image.hash);
 
   const currentFields = () => ({
@@ -138,6 +178,7 @@ export const createSiteDesign = ({
       confirmButton.hidden = !canWrite();
       confirmButton.disabled = !canWrite() || busy || Boolean(reviewed?.losses.length && !repairAccept?.checked);
     }
+    if (busy) lockControls();
   };
 
   const syncStep = () => {
@@ -422,7 +463,7 @@ export const createSiteDesign = ({
   const open = async (options = {}) => {
     sessionToken += 1;
     const token = sessionToken;
-    busy = false;
+    endBusy();
     const next = await getSession?.(options);
     if (token !== sessionToken) return;
     session = next;
@@ -470,11 +511,12 @@ export const createSiteDesign = ({
     paintDrafts();
     paintState();
     renderPreview();
+    if (session.notice) showStatus(status, session.notice);
   };
 
   const close = () => {
     sessionToken += 1;
-    busy = false;
+    endBusy();
     hideReview();
     root.querySelector("[data-site-design-frame]")?.remove();
     root.hidden = true;
@@ -487,6 +529,14 @@ export const createSiteDesign = ({
     draft = null;
     retained = null;
     onClose?.();
+  };
+
+  const requestClose = () => {
+    if (busy && committing) {
+      progress?.focus({ preventScroll: true });
+      return;
+    }
+    close();
   };
 
   const downloadDesign = () => {
@@ -521,7 +571,7 @@ export const createSiteDesign = ({
   };
 
   const edited = (event) => {
-    if (!session?.ready) return;
+    if (!session?.ready || busy) return;
     if (event.target === repairAccept) {
       paintState();
       return;
@@ -551,7 +601,17 @@ export const createSiteDesign = ({
     return true;
   };
 
+  let saving = 0;
   const saveDraft = async () => {
+    saving += 1;
+    try {
+      return await storeDraft();
+    } finally {
+      saving -= 1;
+    }
+  };
+
+  const storeDraft = async () => {
     const token = sessionToken;
     const fields = designFields(currentFields());
     const target = draft;
@@ -607,7 +667,7 @@ export const createSiteDesign = ({
     if (destination) {
       destination.textContent = canWrite()
         ? `Destination: theme.json in the ${session.folderName || "center"} folder.`
-        : "This folder cannot be changed from Site Design. Download the design instead.";
+        : cannotWrite();
     }
     const list = root.querySelector("[data-site-design-changes]");
     if (list) {
@@ -632,18 +692,29 @@ export const createSiteDesign = ({
     paintState();
   };
 
-  const settleOnDisk = async (token, { wasApplied }) => {
+  const settleOnDisk = async (token, { wasApplied, expected }) => {
     if (!await refresh(token)) return false;
+    const later = expected && !sameDesign(currentFields(), expected) ? designFields(currentFields()) : null;
     hideReview();
     draft = newDraft();
     retained = null;
     conflicted = false;
     applied = wasApplied;
-    showFields(session.theme);
+    showFields(later || session.theme);
+    if (later) applied = false;
     paintDrafts();
     paintState();
     renderPreview();
     return true;
+  };
+
+  const finishBusy = (token) => {
+    if (token !== sessionToken) return;
+    endBusy();
+    if (document.activeElement === progress || document.activeElement === document.body) {
+      const next = step === "conflict" ? conflict?.querySelector("h2") : root.querySelector("[data-action='review-site-design']");
+      next?.focus({ preventScroll: true });
+    }
   };
 
   const confirmApply = async () => {
@@ -653,7 +724,7 @@ export const createSiteDesign = ({
       return;
     }
     if (!canWrite()) {
-      showStatus(status, "This folder cannot be changed from Site Design. Download the design instead.");
+      showStatus(status, cannotWrite());
       return;
     }
     if (!sameDesign(currentFields(), reviewed.fields) || reviewed.sessionId !== session.sessionId) {
@@ -665,77 +736,97 @@ export const createSiteDesign = ({
       showStatus(status, "Accept the listed changes to theme.json before applying.");
       return;
     }
+    if (saving) {
+      showStatus(status, "Wait for the private draft to finish saving, then apply.");
+      return;
+    }
     const token = sessionToken;
-    const proposal = { ...reviewed, repairAccepted: reviewed.losses.length > 0 && repairAccept?.checked === true };
-    busy = true;
+    const proposal = Object.freeze({
+      ...reviewed,
+      reviewedBytes: new Uint8Array(reviewed.reviewedBytes),
+      repairAccepted: reviewed.losses.length > 0 && repairAccept?.checked === true,
+    });
     showStatus(status, "");
-    paintState();
-    const result = await Promise.resolve(onApply?.({ session, proposal })).catch(() => ({
-      ok: false, uncertain: true, outcome: "unknown",
-      error: "Folio could not tell whether theme.json changed. Inspect the folder before changing it.",
-    }));
-    if (token !== sessionToken) return;
-    busy = false;
-    hideReview();
-    if (result?.stale) {
-      const live = await refreshSession?.(session, { peek: true }).catch(() => null);
+    startBusy("Applying the reviewed design to theme.json.");
+    try {
+      const result = await Promise.resolve(onApply?.({ session, proposal, beginCommit: commitGate(token) })).catch(() => ({
+        ok: false, uncertain: true, outcome: "unknown",
+        error: "Folio could not tell whether theme.json changed. Inspect the folder before changing it.",
+      }));
       if (token !== sessionToken) return;
-      showConflict(live?.ready ? live : session);
-      showStatus(status, result.error || "theme.json changed after this design was reviewed. The current file was left unchanged.");
-      return;
-    }
-    if (result?.ok || result?.outcome === "verified-proposed") {
-      if (!await settleOnDisk(token, { wasApplied: result.wrote !== false })) return;
-      const receipt = result.receipt === false ? " The recovery receipt could not be stored in this browser. The backup is still available." : "";
-      const retired = result.retireFailed ? " The saved draft could not be cleared from this browser." : "";
-      if (result.ok && result.wrote === false) showStatus(status, `The center theme already matches this design. No file was written.${retired}`);
-      else if (result.ok) showStatus(status, `Applied theme.json to this center. Publish to update the public site.${receipt}${retired}`);
-      else showStatus(status, `${result.error}${receipt}${retired}`);
-      return;
-    }
-    if (result?.uncertain) {
-      const live = await refreshSession?.(session).catch(() => null);
-      if (token !== sessionToken) return;
-      if (live?.ready) session = withImageUrls(live);
-      if (result.operationId && live?.operationFor) session.backupExport = live.operationFor(result.operationId) || session.backupExport;
-      session.recovery = null;
-      conflicted = true;
-      paintDrafts();
+      if (result?.ok || result?.wrote || result?.uncertain) committing = true;
+      hideReview();
+      if (result?.stale) {
+        const live = await refreshSession?.(session, { peek: true }).catch(() => null);
+        if (token !== sessionToken) return;
+        showConflict(live?.ready ? live : session);
+        showStatus(status, result.error || "theme.json changed after this design was reviewed. The current file was left unchanged.");
+        return;
+      }
+      if (result?.ok || result?.outcome === "verified-proposed") {
+        if (!await settleOnDisk(token, { wasApplied: result.wrote !== false, expected: proposal.fields })) return;
+        const receipt = result.receipt === false ? " The recovery receipt could not be stored in this browser. The backup is still available." : "";
+        const retired = result.retireFailed ? " The saved draft could not be cleared from this browser." : "";
+        if (result.ok && result.wrote === false) showStatus(status, `The center theme already matches this design. No file was written.${retired}`);
+        else if (result.ok) showStatus(status, `Applied theme.json to this center. Publish to update the public site.${receipt}${retired}`);
+        else showStatus(status, `${result.error}${receipt}${retired}`);
+        return;
+      }
+      if (result?.uncertain) {
+        const live = await refreshSession?.(session).catch(() => null);
+        if (token !== sessionToken) return;
+        if (live?.ready) session = withImageUrls(live);
+        if (result.operationId && live?.operationFor) session.backupExport = live.operationFor(result.operationId) || session.backupExport;
+        session.recovery = null;
+        conflicted = true;
+        paintDrafts();
+        paintState();
+        showStatus(status, result.error);
+        return;
+      }
       paintState();
-      showStatus(status, result.error);
-      return;
+      showStatus(status, result?.error || "The design could not be applied. The center folder is unchanged.");
+    } finally {
+      finishBusy(token);
     }
-    paintState();
-    showStatus(status, result?.error || "The design could not be applied. The center folder is unchanged.");
   };
 
   const recover = async () => {
     if (busy || !session?.recovery || !canWrite()) return;
-    const token = sessionToken;
-    const operationId = session.recovery.operationId;
-    busy = true;
-    showStatus(status, "");
-    const result = await Promise.resolve(onRecover?.({ session, operationId })).catch(() => ({
-      ok: false, uncertain: true, error: "Folio could not tell whether theme.json changed. Inspect the folder before changing it.",
-    }));
-    if (token !== sessionToken) return;
-    busy = false;
-    if (result?.ok || result?.outcome === "verified-proposed") {
-      const kept = retained || (isDirty() || draft?.saved ? { fields: designFields(currentFields()), draft } : null);
-      if (!await settleOnDisk(token, { wasApplied: false })) return;
-      if (kept) {
-        retained = kept;
-        paintDrafts();
-        paintState();
-      }
-      showStatus(status, result.ok ? "Restored the previous theme.json. Publish to update the public site." : result.error);
+    if (saving) {
+      showStatus(status, "Wait for the private draft to finish saving, then recover.");
       return;
     }
-    if (result?.stale || result?.uncertain) {
-      session.recovery = null;
-      paintState();
+    const token = sessionToken;
+    const operationId = session.recovery.operationId;
+    const before = designFields(currentFields());
+    const kept = retained || (isDirty() || draft?.saved ? { fields: before, draft } : null);
+    showStatus(status, "");
+    startBusy("Restoring the previous theme.json.");
+    try {
+      const result = await Promise.resolve(onRecover?.({ session, operationId, beginCommit: commitGate(token) })).catch(() => ({
+        ok: false, uncertain: true, error: "Folio could not tell whether theme.json changed. Inspect the folder before changing it.",
+      }));
+      if (token !== sessionToken) return;
+      if (result?.ok || result?.wrote || result?.uncertain) committing = true;
+      if (result?.ok || result?.outcome === "verified-proposed") {
+        if (!await settleOnDisk(token, { wasApplied: false, expected: before })) return;
+        if (kept) {
+          retained = kept;
+          paintDrafts();
+          paintState();
+        }
+        showStatus(status, result.ok ? "Restored the previous theme.json. Publish to update the public site." : result.error);
+        return;
+      }
+      if (result?.stale || result?.uncertain) {
+        session.recovery = null;
+        paintState();
+      }
+      showStatus(status, result?.error || "The previous theme could not be restored.");
+    } finally {
+      finishBusy(token);
     }
-    showStatus(status, result?.error || "The previous theme could not be restored.");
   };
 
   const reload = async () => {
@@ -743,17 +834,22 @@ export const createSiteDesign = ({
     sessionToken += 1;
     const token = sessionToken;
     const kept = retained || { fields: designFields(currentFields()), draft };
-    if (!await refresh(token)) return;
-    retained = kept;
-    hideReview();
-    draft = newDraft();
-    conflicted = false;
-    applied = false;
-    showFields(session.theme);
-    paintDrafts();
-    paintState();
-    renderPreview();
-    showStatus(status, "Showing the theme now in the folder. Your draft is still available to export.");
+    startBusy("Reading theme.json from the folder.");
+    try {
+      if (!await refresh(token)) return;
+      retained = kept;
+      hideReview();
+      draft = newDraft();
+      conflicted = false;
+      applied = false;
+      showFields(session.theme);
+      paintDrafts();
+      paintState();
+      renderPreview();
+      showStatus(status, "Showing the theme now in the folder. Your draft is still available to export.");
+    } finally {
+      finishBusy(token);
+    }
   };
 
   const reconcile = async () => {
@@ -761,16 +857,23 @@ export const createSiteDesign = ({
     sessionToken += 1;
     const token = sessionToken;
     const proposal = retained || { fields: designFields(currentFields()), draft };
-    if (!await refresh(token)) return;
-    hideReview();
-    retained = null;
-    conflicted = false;
-    draft = { ...proposal.draft, baseline: session.baseline };
-    showFields(proposal.fields);
-    paintDrafts();
-    paintState();
-    renderPreview();
-    await openReview();
+    startBusy("Reading theme.json from the folder.");
+    let ready = false;
+    try {
+      ready = await refresh(token);
+      if (!ready) return;
+      hideReview();
+      retained = null;
+      conflicted = false;
+      draft = { ...proposal.draft, baseline: session.baseline };
+      showFields(proposal.fields);
+      paintDrafts();
+      paintState();
+      renderPreview();
+    } finally {
+      finishBusy(token);
+    }
+    if (ready && token === sessionToken) await openReview();
   };
 
   root.addEventListener("click", (event) => {
@@ -778,7 +881,11 @@ export const createSiteDesign = ({
     const action = control?.dataset.action;
     if (action === "close-site-design") {
       event.preventDefault();
-      close();
+      requestClose();
+      return;
+    }
+    if (action && busy) {
+      event.preventDefault();
       return;
     }
     if (action === "download-site-design") {
@@ -925,7 +1032,7 @@ export const createSiteDesign = ({
     if (root.hidden) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      close();
+      requestClose();
       return;
     }
     if (event.key !== "Tab") return;

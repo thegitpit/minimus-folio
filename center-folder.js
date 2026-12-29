@@ -265,6 +265,13 @@ export const centerThemeWritable = (filesystem) => (
   && typeof filesystem.writeFile === "function"
 );
 
+// Browser folders are shared by every tab, so a theme write needs a lock that spans tabs.
+export const centerThemeCoordinated = (filesystem) => (
+  filesystem?.kind !== "file-system-access" || typeof filesystem.withWriteLock === "function"
+);
+
+export const THEME_COORDINATION_ERROR = "This browser cannot coordinate theme writes across tabs. Save a private draft or download theme.json instead.";
+
 const themeBytesState = async (filesystem) => {
   if (!filesystem?.readFile) return { state: "absent", bytes: null, error: null };
   try {
@@ -470,26 +477,62 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
       // An unmarked attempt whose bytes never reached disk is ignored when the next recovery point is chosen.
     }
   };
+  // Costly checks run first. Only the live-file comparison and a synchronous session check remain before the writer opens.
+  let again = "";
+  try {
+    again = recheck ? await recheck() : "";
+  } catch {
+    again = "The design could not be checked before writing. The center was left unchanged.";
+  }
+  if (again) {
+    await abandon();
+    return refuseThemeWrite(compiled, again);
+  }
   const guardError = await themeWriteGuard(input);
   if (guardError) {
     await abandon();
     return refuseThemeWrite(compiled, guardError);
   }
-  const beforeWrite = await themeBytesState(filesystem);
-  if (!baselineMatches({ state: current.state, bytes: current.bytes }, beforeWrite)) {
-    await abandon();
-    return refuseThemeWrite(compiled, staleError, { stale: true, currentBytes: beforeWrite.bytes });
-  }
-  const again = recheck ? await recheck() : "";
-  if (again) {
-    await abandon();
-    return refuseThemeWrite(compiled, again);
-  }
+  const beginCommit = () => {
+    if (typeof input.beginCommit !== "function") return "";
+    try {
+      return input.beginCommit() || "";
+    } catch {
+      return "This design session could not be verified. The center was left unchanged.";
+    }
+  };
   let failed = false;
-  try {
-    await replaceCenterFile(filesystem, THEME_PATH, THEME_TEMP_PATH, proposed);
-  } catch {
-    failed = true;
+  let refused = null;
+  if (typeof filesystem.replaceFileIf === "function") {
+    try {
+      refused = await filesystem.replaceFileIf(THEME_PATH, proposed, {
+        expected: current.state === "absent" ? null : current.bytes,
+        beginCommit,
+      });
+    } catch {
+      failed = true;
+    }
+  } else {
+    const beforeWrite = await themeBytesState(filesystem);
+    if (!baselineMatches({ state: current.state, bytes: current.bytes }, beforeWrite)) {
+      refused = { stale: true, currentBytes: beforeWrite.bytes };
+    } else {
+      const sessionError = beginCommit();
+      if (sessionError) refused = { error: sessionError };
+      else {
+        try {
+          await replaceCenterFile(filesystem, THEME_PATH, THEME_TEMP_PATH, proposed);
+        } catch {
+          failed = true;
+        }
+      }
+    }
+  }
+  if (refused) {
+    await abandon();
+    return refused.stale
+      ? refuseThemeWrite(compiled, staleError, { stale: true, currentBytes: refused.currentBytes })
+      : refuseThemeWrite(compiled, refused.error);
   }
   const readback = await themeBytesState(filesystem);
   const outcome = readback.bytes && sameThemeBytes(readback.bytes, proposed)
@@ -540,6 +583,7 @@ export const applyCenterDesign = async (input = {}) => {
   if (input.destinationVerified !== true) {
     return refuseThemeWrite(compiled, "This folder is not a verified writable center. Download the design instead of applying it.");
   }
+  if (!centerThemeCoordinated(filesystem)) return refuseThemeWrite(compiled, THEME_COORDINATION_ERROR);
   if (!input.expected) {
     return refuseThemeWrite(compiled, "Review the design before applying it. The center was left unchanged.");
   }
@@ -617,6 +661,7 @@ export const recoverCenterDesign = async (input = {}) => {
   if (input.destinationVerified !== true) {
     return refuseThemeWrite(compiled, "This folder is not a verified writable center. Download the backup instead.");
   }
+  if (!centerThemeCoordinated(filesystem)) return refuseThemeWrite(compiled, THEME_COORDINATION_ERROR);
   if (input.requireBackup !== true || typeof input.saveBackup !== "function") {
     return refuseThemeWrite(compiled, "The current theme could not be backed up, so recovery stopped.");
   }
@@ -669,6 +714,13 @@ export const recoverCenterDesign = async (input = {}) => {
       return refuseThemeWrite(compiled, staleError, { stale: true, currentBytes: current.bytes });
     }
     const stillCurrent = async () => {
+      if (input.readOperation) {
+        const latestRecord = await input.readOperation(input.operationId);
+        if (!latestRecord || latestRecord.aborted || latestRecord.digest !== backup.digest || latestRecord.centerId !== backup.centerId
+          || !storedBytesMatch(latestRecord.bytes, bytes) || !storedBytesMatch(latestRecord.proposedBytes ?? latestRecord.appliedBytes, appliedBytes)) {
+          return "The stored backup changed before recovery. The current file was left unchanged.";
+        }
+      }
       if (!input.currentOperation) return "";
       const latest = await input.currentOperation(await themeBaseline(current));
       return latest?.operationId === backup.operationId
@@ -1612,6 +1664,9 @@ export const createFileSystemAccessPort = (rootHandle) => {
     const name = parts.pop();
     const directory = await directoryHandle(rootHandle, parts, { create: true });
     const handle = await directory.getFileHandle(name, { create: true });
+    await commit(handle, bytes);
+  };
+  const commit = async (handle, bytes) => {
     // Closing the stream commits the replacement. User-picked handles may lack move().
     const writable = await handle.createWritable({ mode: "exclusive" });
     try {
@@ -1622,8 +1677,37 @@ export const createFileSystemAccessPort = (rootHandle) => {
       throw error;
     }
   };
+  // Compares the live bytes on the same handle it writes, then opens the writer with no other await between.
+  const replaceFileIf = async (path, bytes, { expected, beginCommit }) => {
+    const parts = relativePath(path).split("/").filter(Boolean);
+    const name = parts.pop();
+    const directory = await directoryHandle(rootHandle, parts, { create: false });
+    let handle = null;
+    let live = null;
+    try {
+      handle = await directory.getFileHandle(name);
+      live = new Uint8Array(await (await handle.getFile()).arrayBuffer());
+    } catch (error) {
+      if (!missingFile(error)) return { stale: true, currentBytes: null };
+      handle = null;
+      live = null;
+    }
+    if (!sameThemeBytes(expected ?? null, live)) return { stale: true, currentBytes: live };
+    if (!handle) {
+      const sessionError = beginCommit();
+      if (sessionError) return { error: sessionError };
+      handle = await directory.getFileHandle(name, { create: true });
+      await commit(handle, bytes);
+      return null;
+    }
+    const sessionError = beginCommit();
+    if (sessionError) return { error: sessionError };
+    await commit(handle, bytes);
+    return null;
+  };
   return {
     kind: "file-system-access",
+    replaceFileIf,
     async canWrite() {
       if (typeof rootHandle.queryPermission !== "function") return true;
       return await rootHandle.queryPermission({ mode: "readwrite" }) === "granted";

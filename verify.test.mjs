@@ -15444,3 +15444,551 @@ test("D06 follow-up: two tabs opening a new center without Web Locks share one i
     }
   });
 });
+
+// Pauses the latest validation step between storing an operation and opening the writable.
+// A calibration pass records which steps the current code runs, so the pause follows them if they move.
+const d06Barrier = (page, { early = false, at = "validation" } = {}) => page.evaluate(({ early, at }) => {
+  const operations = () => Object.keys(localStorage).filter((key) => key.startsWith("folio.design.backup.") && key.split("/").length === 2).length;
+  const start = operations();
+  let release;
+  const held = new Promise((done) => { release = done; });
+  const barrier = window.d06Barrier = { paused: false, opens: 0, events: [], steps: [], release: () => release() };
+  const stored = () => operations() > start;
+  const hold = async (label) => {
+    barrier.events.push(`pause ${label}`);
+    barrier.paused = true;
+    await held;
+    barrier.events.push(`resume ${label}`);
+  };
+  const target = window.d06Target || null;
+  const step = async (label) => {
+    if (barrier.opens) return;
+    if (early && label === "images" && !barrier.paused && at === "validation") return hold(label);
+    if (!stored()) return;
+    barrier.steps.push(label);
+    if (at !== "validation" || early || barrier.paused) return;
+    const index = barrier.steps.length - 1;
+    if (!target || (index === target.index && label === target.label)) await hold(label);
+  };
+  if (!window.d06Hooked) {
+    window.d06Hooked = true;
+    const directory = FileSystemDirectoryHandle.prototype;
+    const getDirectory = directory.getDirectoryHandle;
+    directory.getDirectoryHandle = async function gatedDirectory(name, ...args) {
+      if (name === "images") await window.d06Hook.step("images");
+      return getDirectory.call(this, name, ...args);
+    };
+    const handle = FileSystemHandle.prototype;
+    const permission = handle.queryPermission;
+    if (permission) {
+      handle.queryPermission = async function gatedPermission(...args) {
+        await window.d06Hook.step("permission");
+        return permission.apply(this, args);
+      };
+    }
+    const file = FileSystemFileHandle.prototype;
+    const getFile = file.getFile;
+    file.getFile = async function gatedRead(...args) {
+      if (this.name === "theme.json") await window.d06Hook.read();
+      return getFile.apply(this, args);
+    };
+    const create = file.createWritable;
+    file.createWritable = async function gatedWrite(...args) {
+      if (this.name === "theme.json") await window.d06Hook.write();
+      return create.apply(this, args);
+    };
+  }
+  window.d06Hook = {
+    step,
+    read: async () => {
+      if (early && at === "validation" && !barrier.paused) await hold("theme");
+      if (!early && at === "validation" && !target && !barrier.paused && !barrier.opens && stored()) await hold("theme");
+      if (at === "refresh" && !barrier.paused && barrier.opens > 0 && Object.keys(localStorage).some((key) => key.endsWith("/receipt"))) await hold("refresh");
+      barrier.events.push("read");
+    },
+    write: async () => {
+      barrier.opens += 1;
+      barrier.events.push("open");
+      if (at === "commit" && !barrier.paused) await hold("commit");
+    },
+  };
+}, { early, at });
+
+// Runs one ordinary write and remembers the latest validation step it made after storing the operation.
+const d06Calibrate = async (page, write) => {
+  await d06Barrier(page, { at: "observe" });
+  await write();
+  return page.evaluate(() => {
+    const steps = window.d06Barrier.steps;
+    const index = steps.length - 1;
+    window.d06Target = index >= 0 ? { index, label: steps[index] } : null;
+    return window.d06Target;
+  });
+};
+
+const d06Paused = (page) => page.waitForFunction(() => window.d06Barrier?.paused === true);
+const d06Release = (page) => page.evaluate(() => window.d06Barrier.release());
+const d06Seen = (page) => page.evaluate(() => ({ opens: window.d06Barrier.opens, events: window.d06Barrier.events }));
+const d06LockIdle = (page) => page.waitForFunction(async () => {
+  const state = await navigator.locks.query();
+  return !state.held.some((lock) => lock.name === "minimus-folio:center-write") && !state.pending.some((lock) => lock.name === "minimus-folio:center-write");
+});
+const d06Operations = async (page) => {
+  const rows = await d06Records(page, "folio.design.backup.v1.");
+  return rows.filter((row) => row.key.split("/").length === 2).map((row) => ({
+    ...row.value,
+    receipt: rows.find((other) => other.key === `${row.key}/receipt`)?.value || null,
+    aborted: rows.some((other) => other.key === `${row.key}/aborted`),
+  })).sort((a, b) => a.order - b.order);
+};
+
+const withD06Engine = async (t, engineName, run, options = {}) => {
+  const engine = (await import("@playwright/test"))[engineName];
+  if (engineName !== "webkit") return withD06Browser(t, engine, run, options);
+  const server = createDemoServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => closeListeningServer(server));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const profile = await mkdtemp(join(tmpdir(), "folio-webkit-"));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const context = await engine.launchPersistentContext(profile, {
+    headless: true, viewport: { width: 1280, height: 800 }, acceptDownloads: true, hasTouch: true,
+    env: { ...process.env, WEBKIT_SKIA_ENABLE_CPU_RENDERING: "1" },
+  }).catch((error) => {
+    if (process.env.CI || !error.message.includes("Executable doesn't exist")) throw error;
+    return null;
+  });
+  if (!context) return t.skip("run: pnpm exec playwright install webkit");
+  t.after(() => context.close().catch(() => {}));
+  const problems = [];
+  context.on("page", (page) => page.on("pageerror", (error) => problems.push(error.message)));
+  context.on("request", (request) => {
+    if (/^https?:/u.test(request.url()) && !request.url().startsWith(origin)) problems.push(request.url());
+  });
+  await context.addInitScript(() => {
+    window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+  });
+  if (options.noLocks) await context.addInitScript(() => Object.defineProperty(Navigator.prototype, "locks", { configurable: true, get: () => undefined }));
+  const page = async () => {
+    const next = await context.newPage();
+    next.setDefaultTimeout(10000);
+    await next.goto(origin);
+    return next;
+  };
+  const first = await page();
+  const available = await first.evaluate(async () => {
+    try {
+      await (await navigator.storage.getDirectory()).getDirectoryHandle("probe", { create: true });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (!available) return t.skip("WebKit private storage is unavailable in this environment");
+  await seedSiteDesignCenter(first);
+  await d06Theme(first, options.theme ?? D06_BASE);
+  await run({ context, first, page, origin, open: async (target) => d06Ui(await openSiteDesignFromWriter(target)) });
+  assert.deepEqual(problems, []);
+};
+
+const d06NoLocks = async (context, first, page) => {
+  await context.addInitScript(() => Object.defineProperty(Navigator.prototype, "locks", { configurable: true, get: () => undefined }));
+  await first.close();
+  return page();
+};
+
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+  test(`D06 write safety: an outside change during late validation survives in ${engineName}`, async (t) => {
+    await withD06Engine(t, engineName, async ({ first, page, open }) => {
+      const ui = await open(first);
+      const other = await page();
+      const target = await d06Calibrate(first, () => ui.apply("#112233"));
+      assert.ok(target, "a validation step follows the stored operation");
+      const [prior] = await d06Operations(first);
+      const applied = await d06Theme(other);
+      const outside = [
+        '{"version":2,"brand":{"title":"Newer"}}',
+        d06Json({ background: "#ffeedd" }),
+        `${applied} `,
+        null,
+      ];
+      for (const value of outside) {
+        await d06Theme(other, applied);
+        await ui.background.fill("#abcdef");
+        await ui.review();
+        await d06Barrier(first);
+        await ui.action("confirm-site-design-apply").click();
+        await d06Paused(first);
+        if (value === null) await other.evaluate(async () => (await window.showDirectoryPicker()).removeEntry("theme.json"));
+        else await d06Theme(other, value);
+        await d06Release(first);
+        await expect(ui.status).toContainText("changed after");
+        await expect(ui.design.locator("[data-site-design-conflict]")).toBeVisible();
+        assert.equal((await d06Seen(first)).opens, 0);
+        const live = await other.evaluate(async () => {
+          try {
+            return await (await (await (await window.showDirectoryPicker()).getFileHandle("theme.json")).getFile()).text();
+          } catch {
+            return null;
+          }
+        });
+        assert.equal(live, value);
+        const operations = await d06Operations(first);
+        assert.equal(operations.at(-1).aborted, true);
+        assert.equal(operations.at(-1).receipt, null);
+        assert.deepEqual(operations[0], prior);
+        await d06Theme(other, applied);
+        await ui.action("reload-site-design").click();
+        await expect(ui.background).toHaveValue("#112233");
+      }
+      assert.match(await ui.recover(), /Restored the previous theme\.json/);
+      assert.equal(await d06Theme(other), D06_BASE);
+    });
+  });
+
+  test(`D06 write safety: controls stay locked and edits are not lost during Apply in ${engineName}`, async (t) => {
+    await withD06Engine(t, engineName, async ({ first, page, open }) => {
+      const ui = await open(first);
+      const other = await page();
+      await ui.background.fill("#abcdef");
+      await ui.review();
+      await d06Barrier(first);
+      await ui.action("confirm-site-design-apply").click();
+      await d06Paused(first);
+      await expect(ui.background).toBeDisabled();
+      await expect(ui.action("confirm-site-design-apply")).toBeDisabled();
+      await expect(ui.action("cancel-site-design-review")).toBeDisabled();
+      await expect(ui.design.locator("[data-site-design-progress]")).toContainText("Applying");
+      await ui.action("confirm-site-design-apply").evaluate((node) => node.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      await ui.action("save-site-design-draft").evaluate((node) => node.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      await d06Release(first);
+      await expect(ui.status).toContainText("Applied theme.json");
+      await expect(ui.background).toBeEnabled();
+      await expect(ui.background).toHaveValue("#abcdef");
+      await expect(ui.design.locator("[data-site-design-progress]")).toBeHidden();
+      assert.equal((await d06Seen(first)).opens, 1);
+      assert.equal(JSON.parse(await d06Theme(other)).background, "#abcdef");
+      assert.deepEqual(await d06Records(first, "folio.design.draft.v1."), []);
+    });
+  });
+
+  test(`D06 write safety: without Web Locks two tabs cannot both write in ${engineName}`, async (t) => {
+    await withD06Engine(t, engineName, async ({ context, first, page, open }) => {
+      const left = engineName === "webkit" ? first : await d06NoLocks(context, first, page);
+      const right = await page();
+      assert.equal(await left.evaluate(() => Boolean(navigator.locks)), false);
+      const a = await open(left);
+      const b = await open(right);
+      await a.background.fill("#abcdef");
+      await b.background.fill("#ffeedd");
+      for (const ui of [a, b]) {
+        await ui.review();
+        await expect(ui.action("confirm-site-design-apply")).toBeHidden();
+        await expect(ui.design.locator("[data-site-design-destination]")).toContainText("cannot coordinate");
+        await ui.action("confirm-site-design-apply").evaluate((node) => node.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+        await expect(ui.status).toContainText("cannot coordinate");
+        await ui.design.locator("[data-site-design-return-fields]").click();
+        assert.match(await ui.save(), /Saved a private design draft/);
+      }
+      assert.equal(JSON.parse(await d06Download(left, () => a.action("download-site-design").click())).background, "#abcdef");
+      assert.equal(JSON.parse(await d06Download(right, () => b.design.locator("[data-site-design-export]").click())).background, "#ffeedd");
+      assert.equal(await d06Theme(left), D06_BASE);
+      assert.deepEqual(await d06Operations(left), []);
+    }, { noLocks: true });
+  });
+}
+
+test("D06 write safety: an outside change before validation or during recovery is refused", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, page, open }) => {
+    const ui = await open(first);
+    const other = await page();
+    const future = '{"version":2,"brand":{"title":"Newer"}}';
+    await ui.background.fill("#abcdef");
+    await ui.review();
+    await d06Barrier(first, { early: true });
+    await ui.action("confirm-site-design-apply").click();
+    await d06Paused(first);
+    await d06Theme(other, future);
+    await d06Release(first);
+    await expect(ui.status).toContainText("changed after");
+    assert.equal((await d06Seen(first)).opens, 0);
+    assert.equal(await d06Theme(other), future);
+
+    await d06Theme(other, D06_BASE);
+    await ui.action("reload-site-design").click();
+    await expect(ui.background).toHaveValue("#f2ead3");
+    await ui.apply("#112233");
+    await ui.apply("#223344");
+    const target = await d06Calibrate(first, () => ui.recover());
+    assert.ok(target);
+    const applied = await d06Theme(other);
+    const before = await d06Operations(first);
+    await d06Barrier(first);
+    await ui.action("recover-site-design").click();
+    await d06Paused(first);
+    await expect(ui.background).toBeDisabled();
+    await expect(ui.design.locator("[data-site-design-progress]")).toContainText("Restoring");
+    await d06Theme(other, future);
+    await d06Release(first);
+    await expect(ui.status).toContainText("left unchanged");
+    assert.equal((await d06Seen(first)).opens, 0);
+    assert.equal(await d06Theme(other), future);
+    const after = await d06Operations(first);
+    assert.deepEqual(after.slice(0, before.length), before);
+    assert.equal(after.at(-1).kind, "recover");
+    assert.equal(after.at(-1).aborted, true);
+    await expect(ui.background).toBeEnabled();
+    await d06Theme(other, applied);
+  });
+});
+
+test("D06 write safety: closing or switching centers before the writer opens cancels the write", async (t) => {
+  for (const mode of ["close", "escape", "switch"]) {
+    await withD06Browser(t, chromium, async ({ first, page, open }) => {
+      const ui = await open(first);
+      const other = await page();
+      await ui.background.fill("#abcdef");
+      await ui.review();
+      await d06Barrier(first);
+      await ui.action("confirm-site-design-apply").click();
+      await d06Paused(first);
+      if (mode === "close") await ui.design.locator("[data-site-design-back]").click();
+      if (mode === "escape") await first.keyboard.press("Escape");
+      if (mode === "switch") {
+        await first.evaluate(async () => {
+          const root = await navigator.storage.getDirectory();
+          const source = await root.getDirectoryHandle("Sample center");
+          const copy = await (await root.getDirectoryHandle("other", { create: true })).getDirectoryHandle("Sample center", { create: true });
+          const clone = async (from, to) => {
+            for await (const [name, handle] of from.entries()) {
+              if (handle.kind === "directory") {
+                await clone(handle, await to.getDirectoryHandle(name, { create: true }));
+                continue;
+              }
+              const writable = await (await to.getFileHandle(name, { create: true })).createWritable();
+              await writable.write(await handle.getFile());
+              await writable.close();
+            }
+          };
+          window.d06Barrier.opens = 0;
+          await clone(source, copy);
+          window.d06Barrier.opens = 0;
+          window.showDirectoryPicker = async () => copy;
+          document.querySelector("[data-action='open-center-folder']").click();
+        });
+      }
+      await expect(ui.design).toBeHidden();
+      await d06Release(first);
+      await d06LockIdle(other);
+      assert.equal((await d06Seen(first)).opens, 0, mode);
+      assert.equal(await d06Theme(other), D06_BASE, mode);
+      const [operation] = await d06Operations(first);
+      assert.equal(operation.aborted, true, mode);
+      const again = await open(first);
+      await expect(again.background).toBeEnabled();
+      await expect(again.background).toHaveValue("#f2ead3");
+    });
+  }
+});
+
+test("D06 write safety: a write that has started keeps Site Design open until its result is shown", async (t) => {
+  for (const at of ["commit", "refresh"]) {
+    await withD06Browser(t, chromium, async ({ first, open }) => {
+      const ui = await open(first);
+      await ui.background.fill("#abcdef");
+      await ui.review();
+      await d06Barrier(first, { at });
+      await ui.action("confirm-site-design-apply").click();
+      await d06Paused(first);
+      await expect(ui.design.locator("[data-site-design-back]")).toBeDisabled();
+      await first.keyboard.press("Escape");
+      await expect(ui.design).toBeVisible();
+      await expect(ui.background).toBeDisabled();
+      await expect(ui.design.locator("[data-site-design-progress]")).toBeVisible();
+      await d06Release(first);
+      await expect(ui.status).toContainText("Applied theme.json");
+      await expect(ui.design.locator("[data-site-design-back]")).toBeEnabled();
+      await expect(ui.action("review-site-design").first()).toBeFocused();
+    });
+  }
+});
+
+test("D06 write safety: a center switch during a started write still reports the result", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, page, open }) => {
+    const ui = await open(first);
+    const other = await page();
+    await ui.background.fill("#abcdef");
+    await ui.review();
+    await d06Barrier(first, { at: "commit" });
+    await ui.action("confirm-site-design-apply").click();
+    await d06Paused(first);
+    await first.evaluate(() => {
+      const toast = document.querySelector("[data-toast]");
+      new MutationObserver(() => {
+        if (toast.textContent.includes("previous center")) window.d06Reported = true;
+      }).observe(toast, { childList: true, characterData: true, subtree: true });
+      document.querySelector("[data-action='open-center-folder']").click();
+    });
+    await expect(ui.design).toBeHidden();
+    await d06Release(first);
+    await first.waitForFunction(() => window.d06Reported === true);
+    assert.equal(JSON.parse(await d06Theme(other)).background, "#abcdef");
+    assert.equal((await d06Operations(first))[0].receipt.outcome, "verified");
+    const again = await open(first);
+    await expect(again.status).toContainText("Applied theme.json to the previous center.");
+  });
+});
+
+test("D06 write safety: an edit that arrives during Apply stays an unsaved draft and needs its own review", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, page, open }) => {
+    const ui = await open(first);
+    const other = await page();
+    await ui.background.fill("#abcdef");
+    await ui.review();
+    await d06Barrier(first, { at: "refresh" });
+    await ui.action("confirm-site-design-apply").click();
+    await d06Paused(first);
+    await ui.background.evaluate((node) => {
+      node.value = "#ffeedd";
+      node.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await d06Release(first);
+    await expect(ui.status).toContainText("Applied theme.json");
+    assert.equal(JSON.parse(await d06Theme(other)).background, "#abcdef");
+    await expect(ui.background).toHaveValue("#ffeedd");
+    assert.equal(await ui.state(), "Unsaved draft");
+    assert.match(await ui.review(), /#abcdef → #ffeedd/);
+  });
+});
+
+test("D06 write safety: a failed Apply restores the controls and the unsaved values", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    await ui.background.fill("#abcdef");
+    await ui.review();
+    await d06DenyNextStream(first);
+    await d06Barrier(first);
+    await ui.action("confirm-site-design-apply").click();
+    await d06Paused(first);
+    await expect(ui.background).toBeDisabled();
+    await d06Release(first);
+    await expect(ui.status).toContainText("unchanged");
+    await expect(ui.background).toBeEnabled();
+    await expect(ui.background).toHaveValue("#abcdef");
+    await expect(ui.action("save-site-design-draft")).toBeEnabled();
+    await expect(ui.action("review-site-design").first()).toBeFocused();
+    assert.equal(await ui.state(), "Unsaved draft");
+    await ui.review();
+    assert.match(await ui.confirm(), /Applied theme\.json/);
+  });
+});
+
+test("D06 write safety: with Web Locks a second tab waits and then sees a conflict", async (t) => {
+  for (const mode of ["apply", "recover"]) {
+    await withD06Browser(t, chromium, async ({ first, page, open }) => {
+      const a = await open(first);
+      if (mode === "recover") await a.apply("#112233");
+      const second = await page();
+      const b = await open(second);
+      await a.background.fill("#abcdef");
+      await a.review();
+      await d06Barrier(first);
+      await a.action("confirm-site-design-apply").click();
+      await d06Paused(first);
+      if (mode === "apply") {
+        await b.background.fill("#ffeedd");
+        await b.review();
+        await b.action("confirm-site-design-apply").click();
+      } else {
+        await b.action("recover-site-design").click();
+      }
+      await second.waitForFunction(async () => (await navigator.locks.query()).pending.some((lock) => lock.name === "minimus-folio:center-write"));
+      await expect(b.design.locator("[data-site-design-progress]")).toBeVisible();
+      await d06Release(first);
+      await expect(a.status).toContainText("Applied theme.json");
+      await expect(b.status).toContainText("left unchanged");
+      assert.equal(JSON.parse(await d06Theme(first)).background, "#abcdef");
+      if (mode === "apply") await expect(b.background).toHaveValue("#ffeedd");
+      else await expect(b.design.locator("[data-site-design-backup-export]")).toBeVisible();
+    });
+  }
+});
+
+test("D06 write safety: without Web Locks recovery is withheld and the backup can be exported", async (t) => {
+  await withD06Browser(t, chromium, async ({ context, first, page, open }) => {
+    const ui = await open(first);
+    await ui.apply("#abcdef");
+    const applied = await d06Theme(first);
+    const next = await d06NoLocks(context, first, page);
+    const again = await open(next);
+    await expect(again.action("recover-site-design")).toBeHidden();
+    await again.action("recover-site-design").evaluate((node) => node.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    assert.equal(await d06Download(next, () => again.action("export-site-design-backup").click()), D06_BASE);
+    assert.equal(await d06Theme(next), applied);
+    assert.equal((await d06Operations(next)).length, 1);
+  });
+});
+
+test("D06 write safety: the browser port refuses theme writes without a cross-tab lock", async () => {
+  const { createDesignStore } = await import("./ui/design-session.js");
+  const store = createDesignStore(d06MemoryStorage());
+  const { state, filesystem } = d06FakePort(D06_BASE);
+  const writer = await d06Writer(filesystem, store);
+  const done = await centerFolderApi.applyCenterDesign({ ...await d06Proposal(filesystem, { background: "#abcdef" }), ...writer });
+  assert.equal(done.ok, true);
+  const unlocked = { ...filesystem, withWriteLock: undefined };
+  const opens = state.opens;
+  const apply = await centerFolderApi.applyCenterDesign({ ...await d06Proposal(unlocked, { background: "#ffeedd" }), ...writer, filesystem: unlocked });
+  const recover = await centerFolderApi.recoverCenterDesign({ ...writer, filesystem: unlocked, operationId: done.operationId });
+  for (const result of [apply, recover]) {
+    assert.equal(result.ok, false);
+    assert.match(result.error, /cannot coordinate/);
+  }
+  assert.equal(state.opens, opens);
+});
+
+test("D06 write safety: a session that ends at the commit gate writes nothing", async () => {
+  const { createDesignStore } = await import("./ui/design-session.js");
+  for (const initial of [D06_BASE, null]) {
+    const store = createDesignStore(d06MemoryStorage());
+    const { state, filesystem } = d06FakePort(initial);
+    const writer = await d06Writer(filesystem, store);
+    const result = await centerFolderApi.applyCenterDesign({
+      ...await d06Proposal(filesystem, { background: "#abcdef" }), ...writer, beginCommit: () => "closed",
+    });
+    assert.equal(result.error, "closed");
+    assert.equal(state.opens, 0);
+    assert.equal(state.disk?.toString() ?? null, initial);
+    assert.equal(store.listOperations("c1")[0].aborted, true);
+  }
+  await withCenterFixture(async (folder) => {
+    await writeFile(join(folder, "theme.json"), D06_BASE);
+    const filesystem = createNodeCenterFilesystem(folder);
+    const writer = await d06Writer(filesystem, createDesignStore(d06MemoryStorage()));
+    const result = await centerFolderApi.applyCenterDesign({
+      ...await d06Proposal(filesystem, { background: "#abcdef" }), ...writer, beginCommit: () => "closed",
+    });
+    assert.equal(result.error, "closed");
+    assert.equal(await readFile(join(folder, "theme.json"), "utf8"), D06_BASE);
+  });
+});
+
+test("D06 write safety: concurrent WebKit drafts resume from the UI in a persistent context", async (t) => {
+  await withD06Engine(t, "webkit", async ({ first, page, open }) => {
+    const second = await page();
+    const a = await open(first);
+    const b = await open(second);
+    await a.background.fill("#abcdef");
+    await b.background.fill("#ffeedd");
+    for (const message of await Promise.all([a.save(), b.save()])) assert.match(message, /Saved a private design draft/);
+    await first.close();
+    await second.close();
+    const fresh = await page();
+    const ui = await open(fresh);
+    const shown = await ui.background.inputValue();
+    const other = shown === "#abcdef" ? "#ffeedd" : "#abcdef";
+    await ui.design.getByRole("button", { name: "Open this draft" }).click();
+    await expect(ui.background).toHaveValue(other);
+    assert.equal(await d06Theme(fresh), D06_BASE);
+  });
+});

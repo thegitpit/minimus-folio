@@ -90,6 +90,8 @@ import {
 import {
   centerDocumentImageHashes,
   centerThemeWritable,
+  centerThemeCoordinated,
+  THEME_COORDINATION_ERROR,
   compileCenterTheme,
   createFileSystemAccessPort,
   addScratchDraftToCenter,
@@ -3831,6 +3833,7 @@ import {
       description: folder.catalog?.description || "",
       folderName: folder.folderName || "center",
       writable: centerThemeWritable(folder.themeFilesystem),
+      writeBlocked: centerThemeCoordinated(folder.themeFilesystem) ? "" : THEME_COORDINATION_ERROR,
       verified,
       centerId: verified ? identity.centerId : null,
       draftHome,
@@ -3844,7 +3847,7 @@ import {
   const liveDesign = (session) => (
     session && activeDesign?.sessionId === session.sessionId && activeDesign.folder === centerFolderContext ? activeDesign : null
   );
-  const designWriter = (session) => {
+  const designWriter = (session, beginCommit) => {
     const live = liveDesign(session);
     const centerId = live.identity.centerId;
     const { folder } = live;
@@ -3854,6 +3857,10 @@ import {
       destinationVerified: live.identity.verified === true,
       requireBackup: true,
       requireProposal: true,
+      beginCommit: () => {
+        if (liveDesign(session) !== live) return "This design session is no longer active. The center was left unchanged.";
+        return beginCommit?.() || "";
+      },
       guard: async () => {
         if (liveDesign(session) !== live) return "This design session is no longer active. The center was left unchanged.";
         if (!await centerIdentityHolds({ handle: folder.directoryHandle, centerId })) {
@@ -3879,6 +3886,12 @@ import {
       abortBackup: (operation) => designStore.abortBackup(centerId, operation.operationId),
     };
   };
+  let detachedDesignOutcome = "";
+  const reportDetachedDesign = (session, result, done) => {
+    if (liveDesign(session) || !(result?.wrote || result?.uncertain)) return;
+    detachedDesignOutcome = result.ok ? done : `The previous center: ${result.error}`;
+    showToast(detachedDesignOutcome);
+  };
   const siteDesign = createSiteDesign({
     root: siteDesignRoot,
     getSession: async ({ pending } = {}) => {
@@ -3891,7 +3904,10 @@ import {
       });
       if (folder !== centerFolderContext) return { ready: false };
       const session = await readDesignSession(folder, identity, pending || null);
-      return folder === centerFolderContext ? session : { ready: false };
+      if (folder !== centerFolderContext) return { ready: false };
+      session.notice = detachedDesignOutcome;
+      detachedDesignOutcome = "";
+      return session;
     },
     refreshSession: async (session, { peek = false } = {}) => {
       const live = liveDesign(session);
@@ -3916,7 +3932,7 @@ import {
         return { ok: false, error: "The private draft could not be saved. The design is still open in this window. Export it to keep a copy." };
       }
     },
-    onApply: async ({ session, proposal }) => {
+    onApply: async ({ session, proposal, beginCommit }) => {
       const live = liveDesign(session);
       if (!live) return { ok: false, error: "This design session is no longer active. The center was left unchanged." };
       if (!proposal || proposal.sessionId !== session.sessionId || proposal.centerId !== session.centerId
@@ -3925,7 +3941,7 @@ import {
       }
       const result = await applyCenterDesign({
         ...proposal.fields,
-        ...designWriter(session),
+        ...designWriter(session, beginCommit),
         expected: proposal.expected,
         reviewedBytes: proposal.reviewedBytes,
         reviewedDigest: proposal.reviewedDigest,
@@ -3941,14 +3957,15 @@ import {
         }
         if (live.folder === centerFolderContext) await refreshCenterThemeForm(live.folder.themeFilesystem);
       }
+      reportDetachedDesign(session, result, "Applied theme.json to the previous center.");
       return result;
     },
-    onRecover: async ({ session, operationId }) => {
+    onRecover: async ({ session, operationId, beginCommit }) => {
       const live = liveDesign(session);
       if (!live) return { ok: false, error: "This design session is no longer active. The current file was left unchanged." };
       const centerId = live.identity.centerId;
       const result = await recoverCenterDesign({
-        ...designWriter(session),
+        ...designWriter(session, beginCommit),
         operationId,
         readOperation: (id) => designStore.readOperation(centerId, id),
         validateOperation: (record) => validateBackupRecord(record, centerId),
@@ -3957,6 +3974,7 @@ import {
       if ((result.ok || result.outcome === "verified-proposed") && live.folder === centerFolderContext) {
         await refreshCenterThemeForm(live.folder.themeFilesystem);
       }
+      reportDetachedDesign(session, result, "Restored the previous theme.json in the previous center.");
       return result;
     },
     onClose: () => {

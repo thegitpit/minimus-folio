@@ -14887,7 +14887,7 @@ for (const engineName of ["chromium", "firefox"]) {
           assert.equal(Buffer.from(row.baseline.bytes, "base64").toString(), D06_BASE);
           assert.equal(row.baseline.digest, createHash("sha256").update(D06_BASE).digest("hex"));
           const { version: _version, ...fields } = D06_THEME;
-          assert.deepEqual({ ...row.design, background: D06_THEME.background, showName: true, version: 1 }, { ...fields, showName: true, version: 1 });
+          assert.deepEqual({ ...row.design, background: D06_THEME.background, showName: true, darkLogo: "", icon: "", version: 1 }, { ...fields, showName: true, darkLogo: "", icon: "", version: 1 });
         }
         const ui = await open(fresh);
         const shown = await ui.background.inputValue();
@@ -19085,9 +19085,9 @@ for (const engineName of ["chromium", "firefox", "webkit"]) {
       assert.equal(written.brand.darkLogo, d07Hash(await d07Read(first, `images/${written.brand.darkLogo}`)));
       assert.equal(written.brand.icon, d07Hash(await d07Read(first, `images/${written.brand.icon}`)));
       await ui.design.locator("[data-site-design-surface='dark']").click();
+      await expect(ui.design.locator("[data-site-design-surface='dark']")).toHaveAttribute("aria-pressed", "true");
       const frame = ui.design.frameLocator("[data-site-design-frame]");
       await expect(frame.locator("img.site-logo")).toHaveAttribute("src", /data:image\/png/);
-      await expect(ui.design.locator("[data-site-design-summary]")).toContainText("Dark sample");
       await first.setViewportSize({ width: 320, height: 568 });
       const pane = ui.design.locator("button[data-site-design-pane='settings']");
       if (await pane.isVisible()) await pane.click();

@@ -241,7 +241,6 @@ export const designPreviewSummary = ({ view, theme, logoLabel, width }) => {
     `Background ${resolved.background}, text ${resolved.text}, links ${resolved.link}.`,
     `${resolved.font === "sans" ? "Sans" : "Serif"} type, ${resolved.layout} layout.`,
     logoLabel ? `Logo ${logoLabel}.` : "No logo.",
-    theme?.surface === "dark" ? "Dark sample." : "Light page.",
     "This preview does not change the center folder.",
   ].join(" ");
 };

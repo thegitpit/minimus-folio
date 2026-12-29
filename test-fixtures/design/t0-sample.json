@@ -11,7 +11,7 @@
     { "id": "folio-review-a-draft", "path": "/review-a-draft", "reason": "not publishable" },
     { "id": "folio-share-a-draft", "path": "/share-a-draft", "reason": "not publishable" }
   ],
-  "theme": { "source": "default", "font": "serif", "layout": "stack", "logo": false },
+  "theme": { "source": "default", "font": "serif", "layout": "stack", "logo": false, "darkLogo": false, "icon": false },
   "background": "#f2ead3",
   "text": "#323631",
   "link": "#2f6567",

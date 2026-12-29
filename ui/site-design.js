@@ -817,19 +817,20 @@ export const createSiteDesign = ({
       const problem = await checkSelectedLogo(hash, token, current);
       if (token !== sessionToken || attempt !== downloading) return;
       if (problem === null || !current()) {
-        if (!preparing && !busy) showStatus(status, "The design changed while an image was checked. Download it again.");
+        if (!preparing && !busy) showStatus(status, "The design changed while the logo was checked. Download it again.");
         return;
       }
       renderPreview();
       if (problem) {
-        showStatus(status, `${problem} Nothing was downloaded.`);
+        const advice = role === "logo" && !/remove the logo/.test(problem) ? " Choose another logo or remove it." : role === "logo" ? "" : " Choose another image or remove it.";
+        showStatus(status, `${problem}${advice} Nothing was downloaded.`);
         return;
       }
       if (role === "favicon") {
         const image = logoImage(hash);
         const info = image ? inspectIconImage(image.bytes) : null;
         if (!info?.ok) {
-          showStatus(status, `${info?.reason || "The favicon must be a square PNG image."} Nothing was downloaded.`);
+          showStatus(status, `${info?.reason || "The favicon must be a square PNG image."} Choose another image or remove it. Nothing was downloaded.`);
           return;
         }
       }

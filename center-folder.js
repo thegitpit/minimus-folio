@@ -709,7 +709,7 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
         const afterImage = await themeBytesState(filesystem);
         if (!baselineMatches({ state: current.state, bytes: current.bytes }, afterImage)) {
           await abandon();
-          return refuseThemeWrite(compiled, `theme.json changed while an image file was being added. Folio did not change theme.json.${assetNote()}`, {
+          return refuseThemeWrite(compiled, `${staleError}${assetNote()}`, {
             stale: true, currentBytes: afterImage.bytes, ...leftAsset(),
           });
         }

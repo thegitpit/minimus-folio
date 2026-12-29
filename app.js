@@ -3801,14 +3801,14 @@ import {
             const found = await readCenterLogo(themeFilesystem, hash);
             if (!sessionOpen()) return false;
             if (!found.image || found.image.problem) {
-              setCenterThemeStatus(`This image cannot be used as a ${label}. ${found.image?.problem || `The ${label} file in the center folder could not be checked.`} Choose another image or remove it. Nothing was downloaded.`);
+              setCenterThemeStatus(`This image cannot be used as a ${label}. ${found.image?.problem || `The ${label} file in the center folder could not be checked.`} ${label === "logo" ? "Choose another logo or remove it." : "Choose another image or remove it."} Nothing was downloaded.`);
               return false;
             }
             const keep = hash === String(kept || "").trim().toLowerCase();
             const decoded = await verifyLogoDecodes(found.image.bytes, { strict: !keep });
             if (!sessionOpen()) return false;
             if (!decoded.ok) {
-              setCenterThemeStatus(`This image cannot be used as a ${label}. ${decoded.reason} Choose another image or remove it. Nothing was downloaded.`);
+              setCenterThemeStatus(`This image cannot be used as a ${label}. ${decoded.reason} ${label === "logo" ? "Choose another logo or remove it." : "Choose another image or remove it."} Nothing was downloaded.`);
               return false;
             }
             if (icon && (decoded.format !== "png" || decoded.width !== decoded.height)) {

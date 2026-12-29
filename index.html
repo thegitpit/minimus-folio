@@ -752,7 +752,7 @@
       <div class="site-design__empty" data-site-design-empty hidden>
         <p>Open a center folder to preview its published pages. Site Design does not change the folder.</p>
       </div>
-      <div class="site-design__panes" role="tablist" aria-label="Site Design pane">
+      <div class="site-design__panes" role="group" aria-label="Site Design pane">
         <button type="button" data-site-design-pane="preview" aria-pressed="true">Preview</button>
         <button type="button" data-site-design-pane="settings" aria-pressed="false">Settings</button>
       </div>
@@ -817,7 +817,10 @@
             </div>
           </div>
           <div class="site-design__frame-scroll" data-site-design-frame-scroll tabindex="0" aria-label="Published page preview"></div>
-          <p class="site-design__summary" data-site-design-summary></p>
+          <div class="site-design__summary-block">
+            <p class="site-design__summary" data-site-design-summary></p>
+            <button class="site-design__summary-toggle" type="button" data-site-design-summary-toggle hidden aria-expanded="false">Show full description</button>
+          </div>
         </div>
       </div>
     </section>

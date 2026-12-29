@@ -29,6 +29,7 @@ export const createSiteDesign = ({
 
   const frameScroll = root.querySelector("[data-site-design-frame-scroll]");
   const summary = root.querySelector("[data-site-design-summary]");
+  const summaryToggle = root.querySelector("[data-site-design-summary-toggle]");
   const status = root.querySelector("[data-site-design-status]");
   const themeNote = root.querySelector("[data-site-design-theme-note]");
   const logoList = root.querySelector("[data-site-design-logos]");
@@ -38,6 +39,7 @@ export const createSiteDesign = ({
   let view = "home";
   let width = 1280;
   let pane = "preview";
+  let summaryExpanded = false;
   const narrowLayout = window.matchMedia("(max-width: 767px)");
 
   const setBackgroundInert = (on) => {
@@ -66,6 +68,15 @@ export const createSiteDesign = ({
     layout: fieldValue(root, "layout") || "stack",
     logo: root.querySelector("[data-site-design-logo]:checked")?.value || "",
   });
+
+  const syncSummaryToggle = () => {
+    if (!summary || !summaryToggle) return;
+    summary.classList.toggle("is-expanded", summaryExpanded);
+    const overflows = summary.scrollHeight > summary.clientHeight + 1;
+    summaryToggle.hidden = !overflows && !summaryExpanded;
+    summaryToggle.setAttribute("aria-expanded", String(summaryExpanded));
+    summaryToggle.textContent = summaryExpanded ? "Show less" : "Show full description";
+  };
 
   const paintSwatches = () => {
     for (const name of ["background", "text", "link"]) {
@@ -167,6 +178,7 @@ export const createSiteDesign = ({
         logoLabel: logo ? (logo.alt || logo.hash.slice(0, 12)) : "",
         width,
       });
+      syncSummaryToggle();
     }
     paintSwatches();
     root.querySelectorAll("[data-site-design-view]").forEach((button) => {
@@ -197,6 +209,8 @@ export const createSiteDesign = ({
     root.hidden = false;
     document.body.dataset.siteDesignOpen = "true";
     setBackgroundInert(true);
+    showStatus(status, "");
+    summaryExpanded = false;
     if (!session?.ready) {
       if (empty) empty.hidden = false;
       if (workspace) workspace.hidden = true;
@@ -236,6 +250,8 @@ export const createSiteDesign = ({
     root.hidden = true;
     delete document.body.dataset.siteDesignOpen;
     setBackgroundInert(false);
+    showStatus(status, "");
+    summaryExpanded = false;
     session = null;
     onClose?.();
   };
@@ -269,10 +285,13 @@ export const createSiteDesign = ({
       const input = root.querySelector(`[data-site-design-${name}]`);
       if (input) input.value = event.target.value;
     }
+    showStatus(status, "");
     renderPreview();
   });
   root.addEventListener("change", () => {
-    if (session?.ready) renderPreview();
+    if (!session?.ready) return;
+    showStatus(status, "");
+    renderPreview();
   });
   root.addEventListener("click", (event) => {
     const action = event.target.closest("[data-action]")?.dataset.action;
@@ -302,9 +321,18 @@ export const createSiteDesign = ({
     if (paneButton instanceof HTMLButtonElement) {
       pane = paneButton.dataset.siteDesignPane === "settings" ? "settings" : "preview";
       applyPane();
+      syncSummaryToggle();
+      return;
+    }
+    if (event.target.closest("[data-site-design-summary-toggle]")) {
+      summaryExpanded = !summaryExpanded;
+      syncSummaryToggle();
     }
   });
-  narrowLayout.addEventListener("change", () => applyPane());
+  narrowLayout.addEventListener("change", () => {
+    applyPane();
+    syncSummaryToggle();
+  });
   document.addEventListener("keydown", (event) => {
     if (root.hidden) return;
     if (event.key === "Escape") {

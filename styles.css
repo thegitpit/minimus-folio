@@ -6433,6 +6433,13 @@ textarea:focus-visible,
   gap: 0.35rem;
 }
 
+.site-design__inspector input,
+.site-design__inspector select,
+.site-design__inspector button,
+.site-design__inspector label {
+  scroll-margin-block: 1.75rem 0.5rem;
+}
+
 .site-design__color {
   display: grid;
   grid-template-columns: 1.5rem minmax(0, 1fr) 2.75rem;
@@ -6511,6 +6518,7 @@ textarea:focus-visible,
 .site-design__frame-scroll {
   display: grid;
   overflow: auto;
+  contain: paint;
   padding: 1rem;
   background: #e7dfc8;
 }
@@ -6549,10 +6557,35 @@ textarea:focus-visible,
   color: var(--folio-teal-ink);
 }
 
+.site-design__summary-block {
+  min-width: 0;
+  padding: 0 1rem 0.75rem;
+}
+
 .site-design__summary {
+  display: -webkit-box;
   margin: 0;
-  padding: 0.75rem 1rem 1rem;
+  padding: 0.75rem 0 0;
+  overflow: hidden;
   color: var(--folio-ink-soft);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.site-design__summary.is-expanded {
+  display: block;
+  max-height: 8rem;
+  overflow: auto;
+  -webkit-line-clamp: unset;
+}
+
+.site-design__summary-toggle {
+  min-height: 44px;
+  margin-top: 0.35rem;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--folio-rule);
+  background: var(--folio-surface);
+  color: var(--folio-ink);
 }
 
 @media (max-width: 767px) {
@@ -6606,17 +6639,22 @@ textarea:focus-visible,
   .site-design__panes button,
   .site-design__inspector input,
   .site-design__inspector select,
-  .site-design__inspector button {
+  .site-design__inspector button,
+  .site-design__summary-toggle {
     min-height: 44px;
   }
 
+  .site-design__summary-block {
+    padding: 0 0.75rem 0.55rem;
+  }
+
   .site-design__summary {
-    padding: 0.4rem 0.75rem 0.55rem;
+    padding: 0.4rem 0 0;
     font-size: 0.85rem;
   }
 
   .site-design__frame-scroll {
-    min-height: 0;
+    min-height: 8rem;
     height: auto;
     padding: 0.5rem;
   }
@@ -6624,5 +6662,32 @@ textarea:focus-visible,
   .site-design__frame {
     height: 100%;
     min-height: 16rem;
+  }
+}
+
+@media (max-height: 32rem) {
+  .site-design__inspector {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    overflow: auto;
+  }
+
+  .site-design__fields {
+    flex: 0 0 auto;
+    min-height: min-content;
+    overflow: visible;
+  }
+
+  .site-design__stage {
+    overflow: auto;
+  }
+
+  .site-design__summary {
+    -webkit-line-clamp: 2;
+  }
+
+  .site-design__frame-scroll {
+    min-height: 8rem;
   }
 }

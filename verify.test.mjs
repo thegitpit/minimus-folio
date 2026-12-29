@@ -13693,3 +13693,249 @@ test("D05 Site Design preview widths match the requested layout viewport", async
   await design.getByRole("button", { name: "Back to Writer", exact: true }).click();
   await expect(design).toBeHidden();
 });
+
+const SITE_DESIGN_SAMPLE_IDS = [
+  "folio-save-a-draft", "folio-publish-a-help-center", "folio-check-a-publish",
+  "folio-rollback-a-publish", "folio-run-the-local-workflow", "folio-review-a-draft", "folio-share-a-draft",
+];
+const LONG_LOGO_ALT = Array.from({ length: 10 }, () => "The Writer toolbar screenshot shows Image, Section, and Links.").join(" ");
+
+const revealWriterArticles = async (page) => {
+  if (await page.locator('[data-action="articles"]:visible').count()) return;
+  const menu = page.getByRole("button", { name: "Menu: Minimus Folio navigation and status" });
+  if (await menu.isVisible()) await menu.click();
+};
+
+const seedSiteDesignCenter = async (page, { alt } = {}) => {
+  const sampleRoot = resolve("demo/sample-center");
+  const articles = Object.fromEntries(await Promise.all(SITE_DESIGN_SAMPLE_IDS.map(async (id) => [
+    id,
+    await readFile(join(sampleRoot, "articles", `${id}.json`), "utf8"),
+  ])));
+  if (alt) {
+    const parsed = JSON.parse(articles["folio-save-a-draft"]);
+    const walk = (node) => {
+      if (!node || typeof node !== "object") return;
+      if (node.type === "assetBlock" && node.attrs?.contentHash === DESIGN_SAMPLE_HASH) node.attrs.alt = alt;
+      for (const child of node.content || []) walk(child);
+    };
+    walk(parsed.document?.value);
+    articles["folio-save-a-draft"] = JSON.stringify(parsed);
+  }
+  await page.evaluate(async (files) => {
+    const storage = await navigator.storage.getDirectory();
+    const folder = await storage.getDirectoryHandle("Sample center", { create: true });
+    const articleDir = await folder.getDirectoryHandle("articles", { create: true });
+    const images = await folder.getDirectoryHandle("images", { create: true });
+    const write = async (directory, name, data) => {
+      const handle = await directory.getFileHandle(name, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(data);
+      await writable.close();
+    };
+    await write(folder, "catalog.json", files.catalog);
+    for (const [id, text] of Object.entries(files.articles)) await write(articleDir, `${id}.json`, text);
+    await write(images, files.hash, Uint8Array.from(files.image));
+  }, {
+    catalog: await readFile(join(sampleRoot, "catalog.json"), "utf8"),
+    articles,
+    hash: DESIGN_SAMPLE_HASH,
+    image: [...await readFile(join(sampleRoot, "images", DESIGN_SAMPLE_HASH))],
+  });
+};
+
+const openSiteDesignFromWriter = async (page) => {
+  await revealWriterArticles(page);
+  await page.locator('[data-action="articles"]:visible').click();
+  await page.getByRole("button", { name: "Open center folder", exact: true }).click();
+  await expect(page.locator("[data-writer-title]")).toBeVisible();
+  if (!await page.locator("[data-articles-dialog]").evaluate((dialog) => dialog.open)) {
+    await revealWriterArticles(page);
+    await page.locator('[data-action="articles"]:visible').click();
+  }
+  await page.getByRole("button", { name: "Site Design", exact: true }).click();
+  const design = page.locator("[data-site-design]");
+  await expect(design).toBeVisible();
+  return design;
+};
+
+const visiblePreviewPixels = (design) => design.evaluate((root) => {
+  const scroll = root.querySelector("[data-site-design-frame-scroll]");
+  const frame = root.querySelector("[data-site-design-frame]");
+  if (!scroll || !frame) return { usable: 0, heading: false };
+  const clip = (rect) => {
+    let top = rect.top;
+    let bottom = rect.bottom;
+    let left = rect.left;
+    let right = rect.right;
+    let node = scroll;
+    while (node) {
+      const style = getComputedStyle(node);
+      const box = node.getBoundingClientRect();
+      const clipsY = node === scroll || /(auto|scroll|hidden|clip)/u.test(style.overflowY);
+      const clipsX = node === scroll || /(auto|scroll|hidden|clip)/u.test(style.overflowX);
+      if (clipsY) {
+        const padTop = node === scroll ? parseFloat(style.paddingTop) || 0 : 0;
+        const padBottom = node === scroll ? parseFloat(style.paddingBottom) || 0 : 0;
+        top = Math.max(top, box.top + padTop);
+        bottom = Math.min(bottom, box.bottom - padBottom);
+      }
+      if (clipsX) {
+        const padLeft = node === scroll ? parseFloat(style.paddingLeft) || 0 : 0;
+        const padRight = node === scroll ? parseFloat(style.paddingRight) || 0 : 0;
+        left = Math.max(left, box.left + padLeft);
+        right = Math.min(right, box.right - padRight);
+      }
+      node = node.parentElement;
+    }
+    return { top, bottom, left, right };
+  };
+  const frameBox = frame.getBoundingClientRect();
+  const visible = clip(frameBox);
+  const usable = Math.max(0, visible.bottom - visible.top);
+  return { usable, clip: visible, scrollHeight: scroll.clientHeight };
+});
+
+const headingVisibleInPreview = async (design) => {
+  const preview = await visiblePreviewPixels(design);
+  const heading = await design.frameLocator("[data-site-design-frame]").locator("h1").boundingBox();
+  if (!heading || preview.usable <= 0) return { ...preview, heading: false };
+  const headingVisible = heading.y + heading.height > preview.clip.top
+    && heading.y < preview.clip.bottom
+    && heading.x + heading.width > preview.clip.left
+    && heading.x < preview.clip.right;
+  return { ...preview, heading: headingVisible };
+};
+
+const focusedControlFits = (design) => design.evaluate((root) => {
+  const inspector = root.querySelector(".site-design__inspector");
+  const input = root.querySelector("[data-site-design-background]");
+  const label = input?.closest("label");
+  if (!inspector || !input || !label) return { ok: false };
+  input.focus();
+  label.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const box = inspector.getBoundingClientRect();
+  const style = getComputedStyle(inspector);
+  const top = box.top + (parseFloat(style.paddingTop) || 0);
+  const bottom = box.bottom - (parseFloat(style.paddingBottom) || 0);
+  const labelBox = label.getBoundingClientRect();
+  const inputBox = input.getBoundingClientRect();
+  const outline = 4;
+  return {
+    ok: labelBox.top >= top - 1
+      && inputBox.bottom + outline <= bottom + 1
+      && inputBox.height >= 44
+      && labelBox.height > 0
+      && document.activeElement === input,
+    fields: root.querySelector(".site-design__fields")?.clientHeight || 0,
+    inspector: inspector.clientHeight,
+    input: inputBox.height,
+  };
+});
+
+test("D05 Site Design keeps usable controls and preview when messages and descriptions grow", async (t) => {
+  const server = createDemoServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => closeListeningServer(server));
+  const browser = await chromium.launch({ timeout: 15000 });
+  t.after(() => closeBrowser(browser));
+  const context = await browser.newContext({
+    acceptDownloads: true,
+    viewport: { width: 568, height: 320 },
+  });
+  await context.addInitScript(() => {
+    window.showDirectoryPicker = async () => {
+      const root = await navigator.storage.getDirectory();
+      return root.getDirectoryHandle("Sample center");
+    };
+    FileSystemFileHandle.prototype.move = undefined;
+  });
+  const page = await context.newPage();
+  const errors = [];
+  const requests = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("request", (request) => {
+    const url = request.url();
+    if (!url.startsWith(origin) && !url.startsWith("blob:") && !url.startsWith("data:")) requests.push(url);
+  });
+  await page.goto(origin);
+  await seedSiteDesignCenter(page);
+  let design = await openSiteDesignFromWriter(page);
+  await expect(design.locator(".site-design__panes")).toHaveAttribute("role", "group");
+  await expect(design.locator(".site-design__panes")).toHaveAttribute("aria-label", "Site Design pane");
+  await design.getByRole("button", { name: "Settings", exact: true }).click();
+  const download = design.getByRole("button", { name: "Download theme.json", exact: true });
+  const pending = page.waitForEvent("download");
+  await download.click();
+  assert.equal((await pending).suggestedFilename(), "theme.json");
+  await expect(design.locator("[data-site-design-status]")).toContainText("Downloaded theme.json");
+  const afterDownload = await focusedControlFits(design);
+  assert.equal(afterDownload.ok, true, JSON.stringify(afterDownload));
+  await design.locator("[data-site-design-background]").fill("#abcdef");
+  await expect(design.locator("[data-site-design-status]")).toBeHidden();
+  await design.locator("[data-site-design-background]").fill("#f2f6f7");
+  const again = page.waitForEvent("download");
+  await download.click();
+  await again;
+  await expect(design.locator("[data-site-design-status]")).toContainText("Downloaded theme.json");
+  await design.getByRole("button", { name: "Back to Writer", exact: true }).click();
+  await expect(design).toBeHidden();
+  await expect(page.locator("[data-writer-title]")).toBeVisible();
+  design = await openSiteDesignFromWriter(page);
+  await design.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(design.locator("[data-site-design-status]")).toBeHidden();
+  const afterReopen = await focusedControlFits(design);
+  assert.equal(afterReopen.ok, true, JSON.stringify(afterReopen));
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await design.getByRole("button", { name: "Preview", exact: true }).click();
+  await design.locator("[data-site-design-width='390']").click();
+  for (const width of [390, 768, 1280]) {
+    await design.locator(`[data-site-design-width="${width}"]`).click();
+    const measured = await design.frameLocator("[data-site-design-frame]").locator("html").evaluate((el) => el.ownerDocument.defaultView.innerWidth);
+    assert.equal(measured, width);
+  }
+  await design.locator("[data-site-design-width='390']").click();
+  const stockPreview = await visiblePreviewPixels(design);
+  assert.equal(stockPreview.usable >= 48, true, JSON.stringify(stockPreview));
+
+  await page.goto(origin);
+  await seedSiteDesignCenter(page, { alt: LONG_LOGO_ALT });
+  design = await openSiteDesignFromWriter(page);
+  await design.getByRole("button", { name: "Settings", exact: true }).click();
+  await design.locator(`[data-site-design-logo][value="${DESIGN_SAMPLE_HASH}"]`).check();
+  await design.getByRole("button", { name: "Preview", exact: true }).click();
+  await design.locator("[data-site-design-width='390']").click();
+  await expect(design.frameLocator("[data-site-design-frame]").locator(".site-logo")).toBeVisible();
+  const longPreview = await visiblePreviewPixels(design);
+  assert.equal(longPreview.usable >= 48, true, JSON.stringify(longPreview));
+  await design.locator(".site-design__stage").evaluate((stage) => { stage.scrollTop = 0; });
+  await design.locator("[data-site-design-frame-scroll]").evaluate((scroll) => { scroll.scrollTop = 0; });
+  await design.frameLocator("[data-site-design-frame]").locator("h1").scrollIntoViewIfNeeded();
+  const afterScroll = await headingVisibleInPreview(design);
+  assert.equal(afterScroll.heading, true, JSON.stringify(afterScroll));
+  const summary = design.locator("[data-site-design-summary]");
+  await expect(summary).toContainText(LONG_LOGO_ALT);
+  const toggle = design.getByRole("button", { name: "Show full description", exact: true });
+  await expect(toggle).toBeVisible();
+  await toggle.click();
+  await expect(summary).toBeVisible();
+  await expect(summary).toContainText(LONG_LOGO_ALT);
+  await expect(summary).toContainText("This preview does not change the center folder.");
+  await expect(design.getByRole("button", { name: "Show less", exact: true })).toBeVisible();
+  const expandedPreview = await visiblePreviewPixels(design);
+  assert.equal(expandedPreview.usable >= 48, true, JSON.stringify(expandedPreview));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await design.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(design.getByRole("button", { name: "Download theme.json", exact: true })).toBeVisible();
+  await design.getByRole("button", { name: "Preview", exact: true }).click();
+  const phonePreview = await visiblePreviewPixels(design);
+  assert.equal(phonePreview.usable >= 48, true, JSON.stringify(phonePreview));
+  await design.getByRole("button", { name: "Back to Writer", exact: true }).click();
+  await expect(design).toBeHidden();
+  await expect(page.locator("[data-writer-title]")).toBeVisible();
+  assert.deepEqual(errors, []);
+  assert.deepEqual(requests, []);
+});

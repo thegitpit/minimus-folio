@@ -5,7 +5,7 @@ const DRAFT_PREFIX = "folio.design.draft.v1.";
 const RETIRED_PREFIX = "folio.design.retired.v1.";
 const BACKUP_PREFIX = "folio.design.backup.v1.";
 export const PICKED_DRAFTS = "picked";
-export const DESIGN_FIELDS = Object.freeze(["background", "text", "link", "font", "layout", "logo"]);
+export const DESIGN_FIELDS = Object.freeze(["background", "text", "link", "font", "layout", "logo", "showName", "version"]);
 
 const asView = (bytes) => (bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
 const newId = () => crypto.randomUUID();
@@ -90,12 +90,20 @@ export const designFields = (theme = {}) => ({
   font: theme.font === "sans" ? "sans" : "serif",
   layout: ["stack", "sidebar", "preview"].includes(theme.layout) ? theme.layout : "stack",
   logo: String(theme.logo || "").trim().toLowerCase(),
+  showName: theme.showName !== false,
+  version: theme.version === 2 ? 2 : 1,
 });
 
 export const sameDesign = (left, right) => {
   const a = designFields(left || {});
   const b = designFields(right || {});
   return DESIGN_FIELDS.every((name) => a[name] === b[name]);
+};
+
+export const sameVisibleDesign = (left, right) => {
+  const a = designFields(left || {});
+  const b = designFields(right || {});
+  return ["background", "text", "link", "font", "layout", "logo", "showName"].every((name) => a[name] === b[name]);
 };
 
 export const designChanges = (before = {}, after = {}) => {

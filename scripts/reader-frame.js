@@ -32,6 +32,7 @@ export const renderReaderFrame = ({
   const logo = logoSrc
     ? `<img class="site-logo" src="${escapeHTML(logoSrc)}" alt="">`
     : "";
+  const hideName = theme.showName === false && Boolean(logoSrc);
   const helpLink = helpHref ? `<a href="${escapeHTML(helpHref)}">Get help</a>` : "";
   // A center without siteLinks keeps the header it already publishes.
   const headerLinks = siteLinks.length
@@ -74,7 +75,7 @@ ${descriptionTag}${canonicalTag}${robots}${openGraph}
   .site-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .5rem 1rem; }
   .site-name { font-weight: bold; display: inline-flex; align-items: center; gap: .5rem; }
   .site-logo { height: 1.5rem; width: auto; }
-${logoSrc ? "  .site-name { max-width: 100%; min-width: 0; }\n  .site-name span { min-width: 0; overflow-wrap: anywhere; }\n  .site-logo { flex: 0 1 auto; min-width: 0; max-width: min(12rem, 40vw); object-fit: contain; object-position: left center; }\n" : ""}  .breadcrumbs { font-size: .9rem; }
+${logoSrc ? "  .site-name { max-width: 100%; min-width: 0; }\n  .site-name span { min-width: 0; overflow-wrap: anywhere; }\n  .site-logo { flex: 0 1 auto; min-width: 0; max-width: min(12rem, 40vw); object-fit: contain; object-position: left center; }\n" : ""}${hideName ? "  .site-name-text { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }\n" : ""}  .breadcrumbs { font-size: .9rem; }
   .breadcrumbs ol { display: flex; flex-wrap: wrap; gap: .25rem .75rem; list-style: none; margin: 0; padding: 0; }
   .breadcrumbs li + li { border-inline-start: 1px solid #867f70; padding-inline-start: .75rem; }
   [data-center-search-results] { list-style: none; padding: 0; margin: .75rem 0 0; }
@@ -102,7 +103,7 @@ ${preview ? "  a { pointer-events: none; cursor: default; }\n  form, form * { po
 <body class="layout-${layout}">
 <header>
   <div class="site-heading">
-    <a class="site-name" href="${escapeHTML(homeHref)}">${logo}<span>${escapeHTML(siteTitle)}</span></a>
+    <a class="site-name" href="${escapeHTML(homeHref)}">${logo}<span${hideName ? " class=\"site-name-text\"" : ""}>${escapeHTML(siteTitle)}</span></a>
     ${headerLinks}
   </div>
 </header>

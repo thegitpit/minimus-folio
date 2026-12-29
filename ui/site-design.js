@@ -179,6 +179,8 @@ export const createSiteDesign = ({
     font: fieldValue(root, "font") || "serif",
     layout: fieldValue(root, "layout") || "stack",
     logo: root.querySelector("[data-site-design-logo]:checked")?.value || "",
+    showName: root.querySelector("[data-site-design-show-name]") ? root.querySelector("[data-site-design-show-name]").checked : session?.theme?.showName !== false,
+    version: session?.theme?.version === 2 || draft?.saved?.version === 2 ? 2 : 1,
   });
 
   const reference = () => designFields(draft?.saved || session?.theme || {});

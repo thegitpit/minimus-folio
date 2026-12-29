@@ -450,7 +450,7 @@ const readTheme = async (centerRoot) => {
     return { ...DEFAULT_THEME, source: "default", blocked: "theme.json must be a JSON object. The previous site was left unchanged." };
   }
   if (decoded.status === "absent") return { ...DEFAULT_THEME, source: "default" };
-  if (decoded.status === "future" || decoded.status === "unsupported-version" || decoded.status === "unsupported-nested" || decoded.status === "empty") {
+  if (decoded.status === "future" || decoded.status === "unsupported-version" || decoded.status === "unsupported-nested" || decoded.status === "unsupported-v2" || decoded.status === "oversized" || decoded.status === "empty" || resolved.canPublish === false) {
     return {
       ...resolved.effective,
       source: "theme.json",

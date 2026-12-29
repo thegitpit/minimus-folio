@@ -64,13 +64,14 @@ const descriptionMap = (categoryDescriptions) => {
 
 export const effectiveDesignTheme = (fields = {}, imageHashes = []) => {
   const decoded = decodeTheme(JSON.stringify({
-    version: 1,
+    version: fields.version === 2 ? 2 : 1,
     background: fields.background,
     text: fields.text,
     link: fields.link,
     font: fields.font,
     layout: fields.layout,
     logo: fields.logo,
+    ...(fields.version === 2 ? { brand: { showName: fields.showName !== false } } : {}),
   }));
   return resolveTheme(decoded, { imageHashes }).effective;
 };

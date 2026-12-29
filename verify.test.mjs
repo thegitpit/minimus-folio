@@ -14887,7 +14887,7 @@ for (const engineName of ["chromium", "firefox"]) {
           assert.equal(Buffer.from(row.baseline.bytes, "base64").toString(), D06_BASE);
           assert.equal(row.baseline.digest, createHash("sha256").update(D06_BASE).digest("hex"));
           const { version: _version, ...fields } = D06_THEME;
-          assert.deepEqual({ ...row.design, background: D06_THEME.background }, fields);
+          assert.deepEqual({ ...row.design, background: D06_THEME.background, showName: true, version: 1 }, { ...fields, showName: true, version: 1 });
         }
         const ui = await open(fresh);
         const shown = await ui.background.inputValue();
@@ -15384,7 +15384,7 @@ test("D06 follow-up: source and extracted publishers refuse a damaged theme and 
       const { retained } = (await import("./scripts/publish-center.mjs")).publishSitePaths(await realpath(out));
       const live = await designFileDigests(out);
       const prior = await designFileDigests(retained);
-      for (const damaged of ["", "{", "[]", '{"version":2}', '{"version":1,"brand":{}}', `${D06_BASE}${" ".repeat(65536)}`]) {
+      for (const damaged of ["", "{", "[]", '{"version":9}', '{"version":1,"brand":{}}', `${D06_BASE}${" ".repeat(65536)}`]) {
         await writeFile(join(center, "theme.json"), damaged);
         const run = (extra) => spawnSync(process.execPath, [publisher, "--center", center, "--out", out, ...extra], { encoding: "utf8" });
         const checked = run(["--check"]);
@@ -15419,7 +15419,7 @@ test("D06 follow-up: the GitHub Action refuses a damaged theme and keeps the pub
     assert.match(site("index.html"), /--folio-background: #abcdef/);
     const published = remote("rev-parse", "folio-site");
     git("pull", "--quiet", "--rebase", "origin", "main");
-    await writeFile(join(mine, "center/theme.json"), '{"version":2}');
+    await writeFile(join(mine, "center/theme.json"), '{"version":9}');
     push("Future theme");
     const refused = await act();
     assert.equal(refused.status, 1);
@@ -17904,5 +17904,78 @@ test("D07 read-only: draft export and original-file rescue stay separate from in
     const exported = await d07Files(page);
     assert.equal(exported.length, 1);
     assert.match(await design.locator("[data-site-design-status]").textContent(), /draft|private|not.*install/i);
+  });
+});
+
+test("K03 B1: publishers accept a closed v2 theme and refuse unknown v2 data", async () => {
+  const { decodeTheme, resolveTheme } = await import("./scripts/site-theme.js");
+  const logoBytes = await d07Png(16, 8);
+  const logo = d07Hash(logoBytes);
+  const v2 = {
+    version: 2, background: "#abcdef", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo,
+    brand: { showName: false },
+  };
+  assert.equal(decodeTheme(JSON.stringify(v2)).status, "v2");
+  assert.equal(resolveTheme(decodeTheme(JSON.stringify(v2))).canPublish, true);
+  assert.equal(resolveTheme(decodeTheme(JSON.stringify(v2))).effective.showName, false);
+  for (const bad of [
+    { ...v2, brand: { name: "Unknown" } },
+    { ...v2, version: 9 },
+    { ...v2, brand: { showName: "no" } },
+    { ...v2, appearance: {} },
+  ]) {
+    assert.equal(resolveTheme(decodeTheme(JSON.stringify(bad))).canPublish, false);
+  }
+  assert.equal(decodeTheme('{"version":2,"brand":{"showName":false},"brand":{"showName":true}}').status, "unsupported-v2");
+  assert.equal(decodeTheme(JSON.stringify({ version: 1, brand: {} })).status, "unsupported-nested");
+  for (const publisher of ["scripts/publish-center.mjs", "dist-demo/publish-center.mjs"]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      await writeFile(join(center, "images", logo), logoBytes);
+      const bytes = `${JSON.stringify(v2, null, 2)}\n`;
+      await writeFile(join(center, "theme.json"), bytes);
+      const first = publishDesignCenter(center, out, ["--base", "/help/"], publisher);
+      assert.equal(first.blockers.length, 0, JSON.stringify(first.blockers));
+      const html = await readFile(join(out, "index.html"), "utf8");
+      assert.match(html, /--folio-background: #abcdef/);
+      assert.match(html, /site-name-text/);
+      assert.match(html, /class="site-logo"/);
+      assert.equal(await readFile(join(center, "theme.json"), "utf8"), bytes);
+      await writeFile(join(center, "theme.json"), `${JSON.stringify({ ...v2, brand: { title: "Newer" } }, null, 2)}\n`);
+      const refused = spawnSync(process.execPath, [publisher, "--center", center, "--out", out, "--base", "/help/"], { encoding: "utf8" });
+      assert.equal(refused.status, 1);
+      assert.equal(await readFile(join(out, "index.html"), "utf8"), html);
+      const checked = spawnSync(process.execPath, [publisher, "--center", center, "--out", out, "--check"], { encoding: "utf8" });
+      assert.equal(checked.status, 0);
+      assert.ok(JSON.parse(checked.stdout).blockers.length > 0);
+    });
+  }
+});
+
+test("K03 B1: a v2 center keeps its version when a basic field is saved", async () => {
+  await withCenterFixture(async (root) => {
+    const filesystem = createNodeCenterFilesystem(root);
+    const original = `${JSON.stringify({
+      version: 2, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "",
+      brand: { showName: false },
+    }, null, 2)}\n`;
+    await writeFile(join(root, "theme.json"), original);
+    const baseline = await (await import("./center-folder.js")).readCenterThemeSnapshot(filesystem);
+    assert.equal(baseline.theme.status, "v2");
+    assert.equal(baseline.theme.values.showName, false);
+    const saved = await guardedThemeSave({
+      filesystem,
+      background: "#abcdef",
+      text: "#323631",
+      link: "#2f6567",
+      font: "serif",
+      layout: "stack",
+      logo: "",
+    });
+    assert.equal(saved.ok, true, saved.error);
+    const written = JSON.parse(await readFile(join(root, "theme.json"), "utf8"));
+    assert.equal(written.version, 2);
+    assert.equal(written.background, "#abcdef");
+    assert.equal(written.brand.showName, false);
   });
 });

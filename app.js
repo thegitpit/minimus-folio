@@ -3736,6 +3736,8 @@ import {
       folder.themeCanApply = theme.canApply !== false;
       folder.themeOriginalBytes = theme.originalBytes || null;
       folder.themeLogo = theme.values.logo || "";
+      folder.themeVersion = theme.values.version === 2 ? 2 : 1;
+      folder.themeShowName = theme.values.showName !== false;
       folder.formBaseline = baseline;
     }
     applyWriterPreviewLayout();
@@ -3806,7 +3808,12 @@ import {
             setCenterThemeStatus("The Published page settings changed while the logo was checked. Download again to use the current settings. Nothing was downloaded.");
             return;
           }
-          const compiled = compileCenterTheme({ ...fields, imageHashes });
+          const compiled = compileCenterTheme({
+            ...fields,
+            version: folder.themeVersion === 2 ? 2 : 1,
+            showName: folder.themeShowName !== false,
+            imageHashes,
+          });
           if (!sessionOpen() || !sameCenterThemeFields(fields, centerThemeFields())) {
             if (sessionOpen()) setCenterThemeStatus("The Published page settings changed while the logo was checked. Download again to use the current settings. Nothing was downloaded.");
             return;

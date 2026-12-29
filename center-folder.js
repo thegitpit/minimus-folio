@@ -2,6 +2,7 @@ import { canonicalJSONString, compileArticlePackage, contentFingerprint } from "
 import {
   THEME_DEFAULTS as SHARED_THEME_DEFAULTS,
   decodeTheme,
+  encodeTheme,
   encodeThemeV1,
   resolveTheme,
   themeRepairLosses,
@@ -256,8 +257,8 @@ export const listCenterImageHashes = async (filesystem) => {
   return [...new Set((names || []).map((name) => String(name).toLowerCase()).filter((name) => THEME_IMAGE_HASH.test(name)))].sort();
 };
 
-export const compileCenterTheme = ({ background, text, link, font, layout, logo, imageHashes } = {}) => (
-  encodeThemeV1({ background, text, link, font, layout, logo, imageHashes })
+export const compileCenterTheme = ({ background, text, link, font, layout, logo, showName, version, imageHashes } = {}) => (
+  encodeTheme({ background, text, link, font, layout, logo, showName, version, imageHashes })
 );
 
 export const centerThemeWritable = (filesystem) => (
@@ -299,7 +300,7 @@ const sameThemeBytes = (left, right) => {
 const THEME_WRITE_LIMIT = 64 * 1024;
 const THEME_COLOR = /^#[0-9A-Fa-f]{6}$/u;
 const THEME_LAYOUTS = new Set(["stack", "sidebar", "preview"]);
-const THEME_FIELDS = ["background", "text", "link", "font", "layout", "logo"];
+const THEME_FIELDS = ["background", "text", "link", "font", "layout", "logo", "showName", "version"];
 
 const themeBaseline = async (current) => ({
   state: current.state,
@@ -706,7 +707,8 @@ const replaceThemeUnderLock = async ({ input, compiled, current, proposed, kind,
   });
 };
 
-const sameThemeFields = (left, right) => THEME_FIELDS.every((name) => String(left?.[name] ?? "") === String(right?.[name] ?? ""));
+const sameThemeFields = (left, right) => ["background", "text", "link", "font", "layout", "logo"].every((name) => String(left?.[name] ?? "") === String(right?.[name] ?? ""))
+  && (left?.showName !== false) === (right?.showName !== false);
 
 export const applyCenterDesign = async (input = {}) => {
   const filesystem = input.filesystem;
@@ -714,7 +716,16 @@ export const applyCenterDesign = async (input = {}) => {
   const asset = pending.asset || null;
   const withAsset = (hashes) => (asset && !hashes.includes(asset.hash) ? [...hashes, asset.hash] : hashes);
   const imageHashes = withAsset(await listCenterImageHashes(filesystem));
-  const compiled = compileCenterTheme({ ...input, imageHashes });
+  const liveDesign = async () => {
+    const state = await themeBytesState(filesystem);
+    if (!state.bytes) return { version: 1, showName: true };
+    const decoded = decodeTheme(state.bytes);
+    if (decoded.status !== "v2") return { version: 1, showName: true };
+    const resolved = resolveTheme(decoded);
+    return { version: 2, showName: input.showName === false || input.showName === true ? input.showName : resolved.effective.showName };
+  };
+  const live = await liveDesign();
+  const compiled = compileCenterTheme({ ...input, version: live.version, showName: live.showName, imageHashes });
   if (!centerThemeWritable(filesystem)) {
     return refuseThemeWrite(compiled, "This center folder is read-only. Download theme.json and place it beside catalog.json.");
   }
@@ -773,7 +784,8 @@ export const applyCenterDesign = async (input = {}) => {
         const logoCheck = await verifyLogoBytes(filesystem, input.logo, { keep: Boolean(keptLogo) && keptLogo === compiled.theme.logo });
         if (!logoCheck.ok) return logoCheck.error;
       }
-      const fresh = compileCenterTheme({ ...input, imageHashes: hashes });
+      const freshLive = await liveDesign();
+      const fresh = compileCenterTheme({ ...input, version: freshLive.version, showName: freshLive.showName, imageHashes: hashes });
       if (!sameThemeBytes(fresh.bytes, compiled.bytes)) return "The design changed after review. Review it again before applying.";
       if (reviewedBytes && !sameThemeBytes(reviewedBytes, compiled.bytes)) return "The design changed after review. Review it again before applying.";
       if (input.reviewedDigest && await sha256(compiled.bytes) !== input.reviewedDigest) return "The design changed after review. Review it again before applying.";

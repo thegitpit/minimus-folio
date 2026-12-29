@@ -60,7 +60,7 @@ const fragmentId = (hash) => {
 // Enough to show that old addresses lead somewhere. They all come from one template.
 const MOVED_CHECKED = 5;
 
-export const verifyStagedSite = async ({ directory, base, files, pages, moved = [], searchArticle }) => {
+export const verifyStagedSite = async ({ directory, base, files, pages, moved = [], searchArticle, header }) => {
   const server = createStagedSiteServer({ directory, base, files });
   const failures = [];
   const fail = (check, page, message) => failures.push({ check, page, message });
@@ -117,6 +117,40 @@ export const verifyStagedSite = async ({ directory, base, files, pages, moved = 
         for (const { source, loaded } of actual.images) {
           report.images++;
           if (!loaded) fail("image", activePath, `Image ${source} did not load.`);
+        }
+        if (header) {
+          const shown = await page.evaluate(async () => {
+            const link = document.querySelector("header a.site-name");
+            const logo = link?.querySelector("img.site-logo");
+            let decoded = false;
+            if (logo) {
+              try {
+                await logo.decode();
+                decoded = logo.naturalWidth > 0 && logo.naturalHeight > 0;
+              } catch {
+                decoded = false;
+              }
+            }
+            return {
+              href: link?.getAttribute("href") ?? null,
+              name: link?.textContent.trim() ?? "",
+              logo: logo ? { source: logo.getAttribute("src"), alt: logo.getAttribute("alt"), decoded } : null,
+              extra: document.querySelectorAll("img.site-logo").length,
+            };
+          });
+          if (shown.href !== header.home) fail("header", activePath, `The site name links to ${shown.href}, not ${header.home}.`);
+          if (shown.name !== String(header.siteTitle).trim()) fail("header", activePath, `Expected the site name “${header.siteTitle}”.`);
+          if (await page.getByRole("link", { name: String(header.siteTitle), exact: true }).and(page.locator("header a.site-name")).count() !== 1) {
+            fail("header", activePath, "The home link does not have the site name as its only accessible name.");
+          }
+          if (header.logo) {
+            if (shown.logo?.source !== header.logo || shown.extra !== 1) fail("logo", activePath, `Expected the logo ${header.logo}.`);
+            else if (!shown.logo.decoded) fail("logo", activePath, `The logo ${header.logo} did not decode.`);
+            else if (shown.logo.alt !== "") fail("logo", activePath, "The logo adds text to the home link.");
+            else report.logos = (report.logos || 0) + 1;
+          } else if (shown.extra) {
+            fail("logo", activePath, "The header shows a logo that was not expected.");
+          }
         }
       } catch (error) {
         fail("page", activePath, error.message);

@@ -54,6 +54,7 @@ await copyFile("scripts/publication-revision.js", out + "/publication-revision.j
 await copyFile("scripts/canonical-json.js", out + "/canonical-json.js");
 await copyFile("scripts/screenshot-slot.js", out + "/screenshot-slot.js");
 await copyFile("scripts/site-theme.js", out + "/site-theme.js");
+await copyFile("scripts/logo-image.js", out + "/logo-image.js");
 await copyFile("scripts/reader-frame.js", out + "/reader-frame.js");
 await copyFile("scripts/reader-content.js", out + "/reader-content.js");
 // The capture pages serve the screenshot command, which the portable demo does not include.

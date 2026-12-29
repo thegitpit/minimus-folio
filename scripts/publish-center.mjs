@@ -3,10 +3,12 @@ export { searchContent };
 import { createHash, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { hostname, uptime } from "node:os";
+import { inflateSync } from "node:zlib";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { canonicalJSONString, contentFingerprint } from "./canonical-json.js";
 import { THEME_DEFAULTS, decodeTheme, resolveTheme } from "./site-theme.js";
+import { inspectLogoImage, pngDecodedLength } from "./logo-image.js";
 import {
   NO_MATCH_MESSAGE,
   PAGE_CSP,
@@ -364,6 +366,25 @@ const loadImageFile = async (centerRoot, hash) => {
     return { error: "sidecar hash does not match its bytes" };
   }
   return { file: `images/${hash}.${imageExtension(bytes)}`, bytes };
+};
+
+// Checks that a logo is a readable image. PNG pixel data is inflated here; other formats get structure checks.
+const logoProblem = (bytes) => {
+  const info = inspectLogoImage(bytes);
+  if (!info.ok) return info.reason;
+  if (info.format !== "png") return "";
+  const expected = pngDecodedLength(info);
+  const limit = expected ?? (info.width * 8 + 8) * info.height;
+  if (limit > 256 * 1024 * 1024) return "The PNG image is too large to check.";
+  try {
+    const packed = Buffer.concat(info.png.data.map(([start, length]) => bytes.subarray(start, start + length)));
+    const pixels = inflateSync(packed, { maxOutputLength: limit + 1 });
+    if (expected !== null && pixels.length !== expected) return "The PNG file is damaged or incomplete.";
+    if (!pixels.length) return "The PNG file is damaged or incomplete.";
+  } catch {
+    return "The PNG file is damaged or incomplete.";
+  }
+  return "";
 };
 
 const copyImages = async (centerRoot, accepted) => {
@@ -1476,9 +1497,13 @@ export const publishCenter = async ({
     });
     const { files: imageFiles, omittedImages } = await copyImages(centerRoot, published);
     let logoFile = "";
+    let logoWarning = "";
     if (theme.logo) {
       const logo = imageFiles.get(theme.logo) || await loadImageFile(centerRoot, theme.logo);
-      if (logo && !logo.error) {
+      const problem = !logo || logo.error ? (logo?.error || "missing sidecar") : logoProblem(logo.bytes);
+      if (problem) {
+        logoWarning = `The logo was left out and the site name is shown alone: ${problem}.`;
+      } else {
         imageFiles.set(theme.logo, logo);
         logoFile = logo.file;
       }
@@ -1510,7 +1535,7 @@ export const publishCenter = async ({
       ...checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped: [...skipped, ...leftOut], moved }),
       ...articleReferences.flatMap((item) => item.unresolvedRelated),
     ];
-    return { collisions, slugFor, published, imageFiles, omittedImages, logoFile, files, articleReferences, linkWarnings, moved };
+    return { collisions, slugFor, published, imageFiles, omittedImages, logoFile, logoWarning, files, articleReferences, linkWarnings, moved };
   };
   let site = await compose();
   // A changed article with a broken link or picture goes back to the page readers have. Each article is tried once.
@@ -1533,7 +1558,7 @@ export const publishCenter = async ({
     if (!changed) break;
     site = await compose();
   }
-  const { collisions, slugFor, published, imageFiles, omittedImages, logoFile, files, articleReferences, linkWarnings, moved } = site;
+  const { collisions, slugFor, published, imageFiles, omittedImages, logoFile, logoWarning, files, articleReferences, linkWarnings, moved } = site;
   blockers.unshift(...collisions);
   if (blockOnWarnings && (omittedImages.length || linkWarnings.length)) {
     blockers.push({ reason: "publish policy blocks link or image warnings" });
@@ -1568,6 +1593,7 @@ export const publishCenter = async ({
       font: theme.font,
       layout: themeLayout(theme.layout),
       logo: Boolean(logoFile),
+      ...(logoWarning ? { logoWarning } : {}),
       ...(theme.ignored ? { ignored: theme.ignored } : {}),
     },
     changes,
@@ -1612,6 +1638,7 @@ export const publishCenter = async ({
           base: normalizedBase,
           files: [...files.keys()],
           pages,
+          header: { siteTitle, home: normalizedBase, logo: logoFile ? siteFileHref(normalizedBase, logoFile) : "" },
           moved: moved.map(({ href, to, title }) => ({ from: href, to, title })),
           searchArticle: published[0] && { title: published[0].title, href: published[0].href },
         });

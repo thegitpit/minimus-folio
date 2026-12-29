@@ -34,6 +34,7 @@
     "help/search-index.js",
     "help/sitemap.xml",
     "index.html",
+    "logo-image.js",
     "publication-revision.js",
     "publish-center.mjs",
     "reader-content.js",

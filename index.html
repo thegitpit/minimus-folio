@@ -803,7 +803,7 @@
           <div class="site-design__actions">
             <button class="primary-soft" type="button" data-action="save-site-design-draft">Save draft</button>
             <button type="button" data-action="review-site-design">Review design</button>
-            <button type="button" data-action="apply-site-design" data-site-design-apply>Apply design</button>
+            <button type="button" data-action="review-site-design" data-site-design-apply>Apply design</button>
             <button type="button" data-action="download-site-design">Download theme.json</button>
             <button type="button" data-action="recover-site-design" data-site-design-recover hidden>Recover previous design</button>
             <button type="button" data-action="export-site-design-draft" data-site-design-export hidden>Export draft</button>
@@ -814,8 +814,9 @@
             <ul data-site-design-changes></ul>
             <p>A watcher may publish other changes. Pause it before applying. Apply updates theme.json only. It does not publish the site.</p>
             <div class="site-design__actions">
-              <button class="primary-soft" type="button" data-action="confirm-site-design-apply">Apply to this center</button>
+              <button class="primary-soft" type="button" data-action="confirm-site-design-apply" data-site-design-confirm>Apply to this center</button>
               <button type="button" data-action="cancel-site-design-review">Cancel</button>
+              <button type="button" data-action="return-site-design-fields" data-site-design-return-fields>Back to settings</button>
             </div>
           </section>
           <section class="site-design__review" data-site-design-conflict hidden>

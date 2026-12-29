@@ -5,7 +5,9 @@ import {
   createDesignStore,
   decodeBytes,
   draftRecord,
+  draftBaselineMatches,
   resolveCenterIdentity,
+  validateBackupRecord,
 } from "./ui/design-session.js";
 import { guides, PRACTICE_MISTAKE, guideHTML, earlierRevision, related, catalog, SAMPLE_COMPARISON_ORIGIN } from "./guides.js";
 import { createDraftSummary, writeDraftSummary, removeDraftSummary, readDraftSummary, TEMPLATE_DOCUMENT_IDS } from "./draft-summary.js";
@@ -96,6 +98,7 @@ import {
   saveCenterGalleryImage,
   prepareCenterFolderDownload,
   applyCenterDesign,
+  recoverCenterDesign,
   readCenterTheme,
   readCenterArticle,
   reviewFingerprint,
@@ -3781,21 +3784,8 @@ import {
           showToast("Downloaded theme.json. Place it beside catalog.json.");
           return;
         }
-        const baseline = await readThemeBaseline(themeFilesystem);
-        const saved = await saveCenterTheme({
-          filesystem: themeFilesystem,
-          ...fields,
-          expected: baseline,
-        });
-        if (folder !== centerFolderContext) return;
-        if (!saved.ok) {
-          showToast(saved.error || "theme.json could not be saved.");
-          return;
-        }
-        showCenterTheme(saved.theme, saved.notes, true, true);
-        if (folder === centerFolderContext) centerFolderContext.layout = saved.theme.layout;
-        applyWriterPreviewLayout();
-        showToast(`Saved theme.json to the ${folder.folderName} folder.`);
+        await openSiteDesign({ pendingFields: fields });
+        showToast("Review the design before applying it to this center.");
       } catch {
         showToast("theme.json could not be saved.");
       } finally {
@@ -3839,6 +3829,8 @@ import {
       folder.themeBaseline = baseline;
       const draft = identity.centerId ? designStore.readDraft(identity.centerId) : null;
       const backup = identity.centerId ? designStore.readBackup(identity.centerId) : null;
+      const draftCurrent = draft ? await draftBaselineMatches(draft, baseline) : true;
+      folder.pendingDesignFields = folder.pendingDesignFields || null;
       const images = (folder.galleryImages || []).map((image) => ({
         hash: image.hash,
         alt: image.alt || "",
@@ -3869,6 +3861,8 @@ import {
         centerId: identity.centerId,
         draft,
         backup,
+        draftCurrent,
+        pendingFields: folder.pendingDesignFields,
       };
     },
     onSaveDraft: async (fields) => {
@@ -3883,8 +3877,8 @@ import {
           baseline: folder.themeBaseline,
           design: fields,
         });
-        designStore.writeDraft(folder.designCenterId, record);
-        return { ok: true };
+        const saved = designStore.writeDraft(folder.designCenterId, record);
+        return { ok: true, revision: saved.revision, design: saved.design };
       } catch {
         return { ok: false, error: "The private draft could not be saved. The design is still open in this window." };
       }
@@ -3892,46 +3886,79 @@ import {
     onApply: async (fields) => {
       const folder = centerFolderContext;
       if (!folder?.themeFilesystem) return { ok: false, error: "Open a center folder before applying a design." };
+      const draft = folder.designCenterId ? designStore.readDraft(folder.designCenterId) : null;
+      if (draft && !(await draftBaselineMatches(draft, folder.themeBaseline))) {
+        return {
+          ok: false,
+          stale: true,
+          error: "theme.json changed after this draft was saved. Reload the folder or review the current file before applying.",
+        };
+      }
       const backupStore = {
         saveBackup: async (backup) => {
           if (!folder.designCenterId) throw new Error("missing center");
-          const record = await backupRecord({ centerId: folder.designCenterId, baseline: backup });
+          const record = await backupRecord({
+            centerId: folder.designCenterId,
+            baseline: backup,
+            proposedDigest: backup.proposedDigest,
+          });
           return designStore.writeBackup(folder.designCenterId, record);
         },
       };
       const result = await applyCenterDesign({
         filesystem: folder.themeFilesystem,
         ...fields,
-        expected: folder.themeBaseline,
+        expected: fields.expected || folder.themeBaseline,
+        reviewedBytes: fields.reviewedBytes,
         destinationVerified: folder.designVerified === true,
         requireBackup: true,
         saveBackup: backupStore.saveBackup,
+        centerId: folder.designCenterId,
       });
-      if (result.ok) folder.themeBaseline = await readThemeBaseline(folder.themeFilesystem);
+      if (result.ok) {
+        folder.themeBaseline = await readThemeBaseline(folder.themeFilesystem);
+        if (result.wrote && folder.designCenterId && result.backup) {
+          const record = await backupRecord({
+            centerId: folder.designCenterId,
+            baseline: result.backup,
+            proposedDigest: result.backup.proposedDigest,
+            appliedDigest: result.digest,
+            appliedBytes: folder.themeBaseline.bytes,
+          });
+          await designStore.writeBackup(folder.designCenterId, record);
+        }
+        if (fields.revision) designStore.retireDraft(folder.designCenterId, fields.revision);
+        folder.pendingDesignFields = null;
+        await refreshCenterThemeForm(folder.themeFilesystem);
+      }
       return result;
     },
     onRecover: async () => {
       const folder = centerFolderContext;
       const backup = folder?.designCenterId ? designStore.readBackup(folder.designCenterId) : null;
-      if (!backup) return { ok: false, error: "No previous theme backup is stored in this browser." };
-      if (backup.state === "absent") {
-        return { ok: false, error: "The previous design was absent. Restore it by removing theme.json in a copy after pausing writers." };
+      const checked = await validateBackupRecord(backup, folder?.designCenterId);
+      if (!checked.ok) return { ok: false, error: checked.error || "No previous theme backup is stored in this browser." };
+      const result = await recoverCenterDesign({
+        filesystem: folder.themeFilesystem,
+        centerId: folder.designCenterId,
+        backup,
+        destinationVerified: folder.designVerified === true,
+        requireBackup: true,
+        saveBackup: async (displaced) => {
+          const record = await backupRecord({
+            centerId: folder.designCenterId,
+            baseline: displaced,
+            appliedDigest: displaced.digest,
+            appliedBytes: displaced.bytes,
+          });
+          return designStore.writeBackup(folder.designCenterId, record);
+        },
+      });
+      if (result.ok) {
+        folder.themeBaseline = await readThemeBaseline(folder.themeFilesystem);
+        await refreshCenterThemeForm(folder.themeFilesystem);
       }
-      const bytes = decodeBytes(backup.bytes);
-      if (!bytes) return { ok: false, error: "The previous theme backup could not be read." };
-      try {
-        const current = await readThemeBaseline(folder.themeFilesystem);
-        if (current.state === "unreadable") return { ok: false, error: "theme.json could not be read, so recovery stopped." };
-        await folder.themeFilesystem.writeFile("theme.json", bytes);
-        const readback = await readThemeBaseline(folder.themeFilesystem);
-        if (readback.digest !== backup.digest) {
-          return { ok: false, error: "The restored theme could not be verified. Both versions were kept." };
-        }
-        folder.themeBaseline = readback;
-        return { ok: true };
-      } catch {
-        return { ok: false, error: "The previous theme could not be restored." };
-      }
+      return result;
     },
     onReload: async () => {
       await siteDesign.open();
@@ -3946,12 +3973,13 @@ import {
       editor?.focus();
     },
   });
-  const openSiteDesign = async () => {
+  const openSiteDesign = async ({ pendingFields } = {}) => {
     siteDesignReturn = {
       documentId: currentDocumentId,
       surface: currentSurface,
       scroll: window.scrollY,
     };
+    if (centerFolderContext) centerFolderContext.pendingDesignFields = pendingFields || null;
     if (articlesDialog?.open) articlesDialog.close();
     if (toast) toast.hidden = true;
     await siteDesign.open();

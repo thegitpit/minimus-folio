@@ -46,6 +46,11 @@ export const createSiteDesign = ({
   let session = null;
   let savedDesign = null;
   let dirty = false;
+  let reviewed = null;
+  let sessionToken = 0;
+  let applying = false;
+  let draftRevision = null;
+  let conflicted = false;
   let view = "home";
   let width = 1280;
   let pane = "preview";
@@ -76,7 +81,9 @@ export const createSiteDesign = ({
       draftState.textContent = "No center";
       return;
     }
-    if (!session.verified) draftState.textContent = dirty ? "Unsaved draft" : "Read-only draft";
+    if (conflicted) draftState.textContent = "Conflict";
+    else if (!session.verified) draftState.textContent = dirty ? "Unsaved draft" : "Read-only draft";
+    else if (!dirty && session.applied) draftState.textContent = "Applied design";
     else draftState.textContent = dirty ? "Unsaved draft" : "Saved in this browser";
   };
 
@@ -84,12 +91,23 @@ export const createSiteDesign = ({
     const current = designFields(currentFields());
     const baseline = designFields(savedDesign || session?.theme || {});
     dirty = ["background", "text", "link", "font", "layout", "logo"].some((name) => current[name] !== baseline[name]);
+    if (reviewed) {
+      reviewed = null;
+      hideReview();
+    }
     paintDraftState();
   };
 
   const hideReview = () => {
     if (review) review.hidden = true;
     if (conflict) conflict.hidden = true;
+    root.querySelector(".site-design__fields")?.removeAttribute("hidden");
+  };
+
+  const showReviewStep = () => {
+    if (window.matchMedia("(max-width: 767px), (max-height: 32rem)").matches) {
+      root.querySelector(".site-design__fields")?.setAttribute("hidden", "");
+    }
   };
 
   const currentFields = () => ({
@@ -98,7 +116,9 @@ export const createSiteDesign = ({
     link: fieldValue(root, "link"),
     font: fieldValue(root, "font") || "serif",
     layout: fieldValue(root, "layout") || "stack",
-    logo: root.querySelector("[data-site-design-logo]:checked")?.value || "",
+    logo: root.querySelector("[data-site-design-logo]:checked")?.value
+      || session?.pendingLogo
+      || "",
   });
 
   const syncSummaryToggle = () => {
@@ -168,6 +188,14 @@ export const createSiteDesign = ({
         : "This center has no verified image to use as a logo.";
     }
   };
+
+  const withImageUrls = (next) => ({
+    ...next,
+    images: (next?.images || []).map((image) => ({
+      ...image,
+      url: image.url || bytesToDataUrl(image.bytes, image.contentType),
+    })),
+  });
 
   const previewFrame = () => {
     let frame = root.querySelector("[data-site-design-frame]");
@@ -260,26 +288,34 @@ export const createSiteDesign = ({
     if (workspace) workspace.hidden = false;
     const title = root.querySelector("[data-site-design-title]");
     if (title) title.textContent = session.siteTitle;
-    session = {
-      ...session,
-      images: (session.images || []).map((image) => ({
-        ...image,
-        url: bytesToDataUrl(image.bytes, image.contentType),
-      })),
-    };
-    const resumed = session.draft?.design || session.theme;
+    session = withImageUrls(session);
+    const pending = session.pendingFields;
+    const resumed = pending || session.draft?.design || session.theme;
+    session.pendingLogo = pending?.logo && !/^[a-f0-9]{64}$/u.test(String(pending.logo).trim().toLowerCase())
+      ? String(pending.logo)
+      : "";
     fillFields(resumed);
-    renderLogos(resumed?.logo || session.theme?.logo || "");
+    renderLogos(session.pendingLogo ? "" : (resumed?.logo || session.theme?.logo || ""));
     savedDesign = designFields(session.draft?.design || session.theme);
-    dirty = Boolean(session.draft?.design);
+    draftRevision = session.draft?.revision || null;
+    dirty = Boolean(pending) || Boolean(session.draft?.design);
+    conflicted = Boolean(session.draft && session.draftCurrent === false);
+    reviewed = null;
+    sessionToken += 1;
     paintDraftState();
     hideReview();
+    if (conflicted && conflict) conflict.hidden = false;
     const applyButton = root.querySelector("[data-site-design-apply]");
     if (applyButton) applyButton.hidden = !session.writable || !session.verified || session.themeCanApply === false;
+    const confirmButton = root.querySelector("[data-site-design-confirm]");
+    if (confirmButton) {
+      confirmButton.hidden = !session.writable || !session.verified || session.themeCanApply === false;
+      confirmButton.disabled = confirmButton.hidden;
+    }
     const recoverButton = root.querySelector("[data-site-design-recover]");
-    if (recoverButton) recoverButton.hidden = !session.backup;
+    if (recoverButton) recoverButton.hidden = !session.backup || !session.writable || !session.verified;
     const exportButton = root.querySelector("[data-site-design-export]");
-    if (exportButton) exportButton.hidden = !session.draft;
+    if (exportButton) exportButton.hidden = !session.draft && !dirty;
     if (themeNote) {
       const blocked = session.themeCanApply === false;
       themeNote.hidden = !blocked && !(session.themeNotes || []).length;
@@ -309,7 +345,7 @@ export const createSiteDesign = ({
 
   const downloadDesign = () => {
     if (!session?.ready) return;
-    if (session.themeCanApply === false) {
+    if (session.themeCanApply === false && !session.draft && !dirty) {
       const original = session.themeOriginalBytes;
       if (original) downloadBlob(new Blob([original], { type: "application/json" }), "theme.json");
       showStatus(status, "Downloaded the original theme.json. Repair it, then download a new design. The center folder is unchanged.");
@@ -336,6 +372,7 @@ export const createSiteDesign = ({
       const input = root.querySelector(`[data-site-design-${name}]`);
       if (input) input.value = event.target.value;
     }
+    if (event.target.matches("[data-site-design-logo]")) session.pendingLogo = "";
     showStatus(status, "");
     markDirty();
     renderPreview();
@@ -360,10 +397,21 @@ export const createSiteDesign = ({
     }
     if (action === "save-site-design-draft") {
       event.preventDefault();
-      Promise.resolve(onSaveDraft?.(currentFields())).then((result) => {
+      const token = sessionToken;
+      const fields = currentFields();
+      Promise.resolve(onSaveDraft?.(fields)).then((result) => {
+        if (token !== sessionToken) return;
         if (result?.ok) {
-          savedDesign = designFields(currentFields());
+          const saved = designFields(result.design || fields);
+          const current = designFields(currentFields());
+          if (["background", "text", "link", "font", "layout", "logo"].some((name) => saved[name] !== current[name])) {
+            showStatus(status, "The draft changed while it was saving. Save again to keep the current values.");
+            return;
+          }
+          savedDesign = saved;
+          draftRevision = result.revision || draftRevision;
           dirty = false;
+          conflicted = false;
           paintDraftState();
           const exportButton = root.querySelector("[data-site-design-export]");
           if (exportButton) exportButton.hidden = false;
@@ -372,6 +420,7 @@ export const createSiteDesign = ({
           showStatus(status, result?.error || "The private draft could not be saved. The design is still open in this window.");
         }
       }).catch(() => {
+        if (token !== sessionToken) return;
         showStatus(status, "The private draft could not be saved. The design is still open in this window.");
       });
       return;
@@ -380,6 +429,16 @@ export const createSiteDesign = ({
       event.preventDefault();
       hideReview();
       if (review) {
+        const fields = designFields(currentFields());
+        const compiled = compileCenterTheme({
+          ...fields,
+          imageHashes: (session?.images || []).map((image) => image.hash),
+        });
+        reviewed = {
+          fields,
+          bytes: compiled.bytes,
+          baseline: session?.theme || {},
+        };
         const destination = root.querySelector("[data-site-design-destination]");
         const list = root.querySelector("[data-site-design-changes]");
         if (destination) {
@@ -388,17 +447,25 @@ export const createSiteDesign = ({
             : "This folder cannot be changed from Site Design. Download the design instead.";
         }
         if (list) {
-          const changes = designChanges(session?.theme || {}, currentFields());
+          const changes = designChanges(session?.theme || {}, fields);
           list.replaceChildren(...(changes.length ? changes : [{ field: "design", from: "current", to: "unchanged" }]).map((change) => {
             const item = document.createElement("li");
-            item.textContent = change.field === "design"
-              ? "No design fields changed."
-              : `${change.field}: ${change.from} → ${change.to}`;
+            if (change.field === "design") item.textContent = "No design fields changed.";
+            else if (change.field === "logo") {
+              item.textContent = `logo: ${change.from === "(default)" ? "No logo" : "Selected logo"} → ${change.to === "(default)" ? "No logo" : "Selected logo"}`;
+              item.title = `${change.from} → ${change.to}`;
+            } else item.textContent = `${change.field}: ${change.from} → ${change.to}`;
             return item;
           }));
         }
         review.hidden = false;
+        showReviewStep();
       }
+      return;
+    }
+    if (action === "return-site-design-fields") {
+      event.preventDefault();
+      hideReview();
       return;
     }
     if (action === "cancel-site-design-review") {
@@ -406,20 +473,59 @@ export const createSiteDesign = ({
       hideReview();
       return;
     }
-    if (action === "confirm-site-design-apply" || action === "apply-site-design") {
+    if (action === "apply-site-design") {
       event.preventDefault();
-      Promise.resolve(onApply?.(currentFields())).then((result) => {
+      showStatus(status, "Review the design before applying it.");
+      return;
+    }
+    if (action === "confirm-site-design-apply") {
+      event.preventDefault();
+      if (!reviewed || applying) {
+        showStatus(status, "Review the design before applying it.");
+        return;
+      }
+      if (!session?.writable || !session?.verified || session.themeCanApply === false) {
+        showStatus(status, "This folder cannot be changed from Site Design. Download the design instead.");
+        return;
+      }
+      const current = designFields(currentFields());
+      if (["background", "text", "link", "font", "layout", "logo"].some((name) => current[name] !== reviewed.fields[name])) {
+        reviewed = null;
+        hideReview();
+        showStatus(status, "The design changed after review. Review it again before applying.");
+        return;
+      }
+      applying = true;
+      const token = sessionToken;
+      const proposal = reviewed;
+      Promise.resolve(onApply?.({
+        ...proposal.fields,
+        reviewedBytes: proposal.bytes,
+        revision: draftRevision,
+      })).then(async (result) => {
+        if (token !== sessionToken) return;
+        applying = false;
         if (result?.stale) {
           hideReview();
+          conflicted = true;
           if (conflict) conflict.hidden = false;
-          showStatus(status, result.error || "theme.json changed after this draft was reviewed. Both versions were kept.");
+          paintDraftState();
+          showStatus(status, result.error || "theme.json changed after this design was reviewed. The current file was left unchanged.");
           return;
         }
         if (result?.ok) {
           hideReview();
-          savedDesign = designFields(currentFields());
+          reviewed = null;
+          session = withImageUrls(await getSession?.() || session);
+          fillFields(session.theme || proposal.fields);
+          renderLogos(session.theme?.logo || "");
+          savedDesign = designFields(session.theme || proposal.fields);
           dirty = false;
+          conflicted = false;
+          draftRevision = null;
+          if (session) session.applied = true;
           paintDraftState();
+          renderPreview();
           const recoverButton = root.querySelector("[data-site-design-recover]");
           if (recoverButton) recoverButton.hidden = !result.backup;
           showStatus(status, result.wrote === false
@@ -427,15 +533,34 @@ export const createSiteDesign = ({
             : "Applied theme.json to this center. Publish to update the public site.");
           return;
         }
-        showStatus(status, result?.error || "The design could not be applied. The center folder is unchanged.");
+        if (result?.uncertain) {
+          const recoverButton = root.querySelector("[data-site-design-recover]");
+          if (recoverButton) recoverButton.hidden = !result.backup;
+        }
+        showStatus(status, result?.error || "The design could not be applied. Inspect the folder before trying again.");
       }).catch(() => {
-        showStatus(status, "The design could not be applied. The center folder is unchanged.");
+        if (token !== sessionToken) return;
+        applying = false;
+        showStatus(status, "The design could not be applied. Inspect the folder before trying again.");
       });
       return;
     }
     if (action === "recover-site-design") {
       event.preventDefault();
-      Promise.resolve(onRecover?.()).then((result) => {
+      const token = sessionToken;
+      Promise.resolve(onRecover?.()).then(async (result) => {
+        if (token !== sessionToken) return;
+        if (result?.ok) {
+          session = withImageUrls(await getSession?.() || session);
+          fillFields(session.theme || {});
+          renderLogos(session.theme?.logo || "");
+          savedDesign = designFields(session.theme || {});
+          dirty = false;
+          reviewed = null;
+          hideReview();
+          paintDraftState();
+          renderPreview();
+        }
         showStatus(status, result?.ok
           ? "Restored the previous theme.json. Publish to update the public site."
           : (result?.error || "The previous theme could not be restored."));
@@ -444,18 +569,51 @@ export const createSiteDesign = ({
     }
     if (action === "reload-site-design") {
       event.preventDefault();
-      Promise.resolve(onReload?.()).then(() => hideReview());
+      Promise.resolve(onReload?.()).then(async () => {
+        session = withImageUrls(await getSession?.() || session);
+        fillFields(session.theme || {});
+        renderLogos(session.theme?.logo || "");
+        hideReview();
+        conflicted = Boolean(session.draft);
+        paintDraftState();
+        renderPreview();
+        showStatus(status, "Showing the theme now in the folder. The private draft is still available to export.");
+      });
       return;
     }
     if (action === "keep-site-design-draft") {
       event.preventDefault();
-      hideReview();
-      showStatus(status, "Kept this private draft. The center folder is unchanged.");
+      const token = sessionToken;
+      const fields = currentFields();
+      Promise.resolve(onSaveDraft?.(fields)).then((result) => {
+        if (token !== sessionToken) return;
+        hideReview();
+        if (result?.ok) {
+          savedDesign = designFields(result.design || fields);
+          draftRevision = result.revision || draftRevision;
+          dirty = false;
+          conflicted = false;
+          paintDraftState();
+          showStatus(status, "Kept this private draft. The center folder is unchanged.");
+        } else {
+          showStatus(status, result?.error || "The private draft could not be saved. Export it before leaving this window.");
+        }
+      });
       return;
     }
     if (action === "export-site-design-draft") {
       event.preventDefault();
-      downloadDesign();
+      const fields = currentFields();
+      if (![fields.background, fields.text, fields.link].every((value) => THEME_COLOR.test(String(value || "").trim()))) {
+        showStatus(status, "Enter six-digit hex colors before exporting the draft.");
+        return;
+      }
+      const compiled = compileCenterTheme({
+        ...fields,
+        imageHashes: (session?.images || []).map((image) => image.hash),
+      });
+      downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme.json");
+      showStatus(status, "Exported the private draft. The center folder is unchanged.");
       return;
     }
     const viewButton = event.target.closest("[data-site-design-view]");

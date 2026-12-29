@@ -1,4 +1,5 @@
 const DRAFT_PREFIX = "folio.design.draft.v1.";
+const DRAFTS_PREFIX = "folio.design.drafts.v1.";
 const BACKUP_PREFIX = "folio.design.backup.v1.";
 const CENTER_PREFIX = "folio.design.center.v1.";
 
@@ -76,24 +77,48 @@ const writeStore = (key, value) => {
 };
 
 export const createDesignStore = () => ({
+  readDrafts(centerId) {
+    if (!centerId) return [];
+    const rows = readStore(DRAFTS_PREFIX + centerId);
+    return Array.isArray(rows) ? rows : [];
+  },
   readDraft(centerId) {
+    const rows = this.readDrafts(centerId).filter((row) => row && row.retired !== true);
+    if (rows.length) return rows[rows.length - 1];
     return centerId ? readStore(DRAFT_PREFIX + centerId) : null;
   },
   writeDraft(centerId, record) {
     if (!centerId) throw new Error("A verified center identity is required before saving a design draft.");
-    writeStore(DRAFT_PREFIX + centerId, record);
-    return this.readDraft(centerId);
+    const revision = record.revision || crypto.randomUUID();
+    const next = { ...record, revision, retired: false };
+    const rows = this.readDrafts(centerId).filter((row) => row?.revision !== revision);
+    rows.push(next);
+    writeStore(DRAFTS_PREFIX + centerId, rows);
+    writeStore(DRAFT_PREFIX + centerId, next);
+    const saved = this.readDraft(centerId);
+    if (!saved || saved.revision !== revision) throw new Error("The private design store did not keep the saved copy.");
+    return saved;
+  },
+  retireDraft(centerId, revision) {
+    if (!centerId || !revision) return;
+    const rows = this.readDrafts(centerId).map((row) => (
+      row?.revision === revision ? { ...row, retired: true } : row
+    ));
+    writeStore(DRAFTS_PREFIX + centerId, rows);
+    const current = readStore(DRAFT_PREFIX + centerId);
+    if (current?.revision === revision) localStorage.removeItem(DRAFT_PREFIX + centerId);
   },
   readBackup(centerId) {
     return centerId ? readStore(BACKUP_PREFIX + centerId) : null;
   },
-  writeBackup(centerId, record) {
+  async writeBackup(centerId, record) {
     if (!centerId) throw new Error("A verified center identity is required before saving a design backup.");
+    const checked = await validateBackupRecord(record, centerId, { requireApplied: false });
+    if (!checked.ok) throw new Error(checked.error);
     writeStore(BACKUP_PREFIX + centerId, record);
     const saved = this.readBackup(centerId);
-    if (!saved || saved.digest !== record.digest || saved.state !== record.state) {
-      throw new Error("The design backup could not be verified.");
-    }
+    const again = await validateBackupRecord(saved, centerId, { requireApplied: false });
+    if (!again.ok) throw new Error("The design backup could not be verified.");
     return saved;
   },
   readCenter(centerId) {
@@ -131,9 +156,10 @@ export const decodeBytes = (value) => {
   return bytes;
 };
 
-export const draftRecord = async ({ centerId, folderName, baseline, design, savedAt } = {}) => ({
+export const draftRecord = async ({ centerId, folderName, baseline, design, savedAt, revision } = {}) => ({
   version: 1,
   centerId,
+  revision: revision || crypto.randomUUID(),
   folderName: folderName || "",
   baseline: {
     state: baseline?.state || "absent",
@@ -145,15 +171,62 @@ export const draftRecord = async ({ centerId, folderName, baseline, design, save
   savedAt: savedAt || new Date().toISOString(),
 });
 
-export const backupRecord = async ({ centerId, baseline } = {}) => ({
+export const backupRecord = async ({ centerId, baseline, proposedDigest, appliedDigest, appliedBytes } = {}) => ({
   version: 1,
   centerId,
+  operationId: crypto.randomUUID(),
   state: baseline?.state || "absent",
   digest: baseline?.digest || null,
   status: baseline?.status || baseline?.state || "absent",
   bytes: encodeBytes(baseline?.bytes),
+  proposedDigest: proposedDigest || null,
+  appliedDigest: appliedDigest || null,
+  appliedBytes: encodeBytes(appliedBytes),
   savedAt: new Date().toISOString(),
 });
+
+export const validateBackupRecord = async (record, centerId, { requireApplied = true } = {}) => {
+  if (!record || record.version !== 1) return { ok: false, error: "The stored backup is not a usable design backup." };
+  if (!centerId || record.centerId !== centerId) {
+    return { ok: false, error: "The stored backup does not belong to this center." };
+  }
+  if (!["absent", "present", "empty"].includes(record.state)) {
+    return { ok: false, error: "The stored backup is incomplete." };
+  }
+  if (record.state !== "absent") {
+    let bytes;
+    try {
+      bytes = decodeBytes(record.bytes);
+    } catch {
+      return { ok: false, error: "The stored backup could not be decoded." };
+    }
+    if (!bytes) return { ok: false, error: "The stored backup could not be decoded." };
+    const digest = await bytesDigest(bytes);
+    if (!record.digest || digest !== record.digest) {
+      return { ok: false, error: "The stored backup does not match its digest." };
+    }
+  }
+  if (requireApplied) {
+    let applied;
+    try {
+      applied = decodeBytes(record.appliedBytes);
+    } catch {
+      return { ok: false, error: "The last applied design could not be decoded." };
+    }
+    if (!applied || !record.appliedDigest || await bytesDigest(applied) !== record.appliedDigest) {
+      return { ok: false, error: "The last applied design could not be verified." };
+    }
+  }
+  return { ok: true };
+};
+
+export const draftBaselineMatches = async (draft, live) => {
+  if (!draft?.baseline || !live) return false;
+  if (draft.baseline.state !== live.state) return false;
+  if (live.state === "absent") return true;
+  const saved = decodeBytes(draft.baseline.bytes);
+  return Boolean(saved && live.bytes && bytesEqual(saved, live.bytes) && draft.baseline.digest === live.digest);
+};
 
 export const textBytes = (text) => encoder.encode(String(text ?? ""));
 

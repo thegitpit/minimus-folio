@@ -278,11 +278,77 @@ const sameThemeBytes = (left, right) => {
   return true;
 };
 
+const THEME_WRITE_LIMIT = 64 * 1024;
+const THEME_COLOR = /^#[0-9A-Fa-f]{6}$/u;
+const THEME_LAYOUTS = new Set(["stack", "sidebar", "preview"]);
+
 const baselineMatches = (expected, current) => {
-  if (!expected) return true;
+  if (!expected) return false;
   if (expected.state === "absent") return current.state === "absent";
   if (current.state === "absent" || current.state === "unreadable") return false;
   return sameThemeBytes(expected.bytes, current.bytes);
+};
+
+const requestedDesignError = (input, imageHashes) => {
+  for (const [label, value] of [["Background", input.background], ["Text", input.text], ["Link", input.link]]) {
+    if (!THEME_COLOR.test(String(value ?? "").trim())) {
+      return `${label} must be a six-digit hex color. The center was left unchanged.`;
+    }
+  }
+  if (input.font !== "sans" && input.font !== "serif") {
+    return "Font must be serif or sans. The center was left unchanged.";
+  }
+  if (!THEME_LAYOUTS.has(input.layout)) {
+    return "Layout must be stack, sidebar, or preview. The center was left unchanged.";
+  }
+  const logo = String(input.logo ?? "").trim().toLowerCase();
+  if (!logo) return "";
+  if (!THEME_IMAGE_HASH.test(logo)) return "The logo is not an image hash already in this center.";
+  if (!imageHashes.includes(logo)) return "The selected logo is missing from this center.";
+  return "";
+};
+
+const classifyThemeBytes = (current, original, proposed) => {
+  if (current.state === "unreadable") return "unreadable";
+  if (current.state === "absent") return "absent";
+  if (current.state === "empty") return "empty";
+  if (original?.bytes && sameThemeBytes(current.bytes, original.bytes)) return "verified-original";
+  if (proposed && sameThemeBytes(current.bytes, proposed)) return "verified-proposed";
+  return "different";
+};
+
+const uncertainThemeMessage = (kind) => {
+  if (kind === "verified-proposed") {
+    return "theme.json now contains the applied design, but the write could not be confirmed. Recover or export before trying again.";
+  }
+  if (kind === "verified-original") {
+    return "theme.json is unchanged. The previous file and this draft were kept.";
+  }
+  if (kind === "absent") {
+    return "theme.json is missing after the write. Inspect the folder before trying again.";
+  }
+  if (kind === "empty") {
+    return "theme.json is empty after the write. Inspect the folder before trying again.";
+  }
+  if (kind === "unreadable") {
+    return "theme.json could not be read after the write. Inspect the folder before trying again.";
+  }
+  return "theme.json changed during the write. The current file was left as found. Export the draft and inspect the folder.";
+};
+
+const decodeBackupBytes = (value) => {
+  if (value == null) return null;
+  if (value instanceof Uint8Array) return value;
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (typeof value !== "string") return null;
+  try {
+    const binary = atob(value);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  } catch {
+    return null;
+  }
 };
 
 const verifyLogoBytes = async (filesystem, logo) => {
@@ -304,61 +370,60 @@ const verifyLogoBytes = async (filesystem, logo) => {
   return { ok: true };
 };
 
+const refuseThemeWrite = (compiled, error, extra = {}) => ({
+  ok: false,
+  wrote: false,
+  ...compiled,
+  ...extra,
+  error,
+});
+
 export const applyCenterDesign = async (input = {}) => {
   const filesystem = input.filesystem;
   const imageHashes = await listCenterImageHashes(filesystem);
   const compiled = compileCenterTheme({ ...input, imageHashes });
   if (!centerThemeWritable(filesystem)) {
-    return {
-      ok: false,
-      wrote: false,
-      ...compiled,
-      error: "This center folder is read-only. Download theme.json and place it beside catalog.json.",
-    };
+    return refuseThemeWrite(compiled, "This center folder is read-only. Download theme.json and place it beside catalog.json.");
   }
-  if (input.destinationVerified === false) {
-    return {
-      ok: false,
-      wrote: false,
-      ...compiled,
-      error: "This folder is not a verified writable center. Download the design instead of applying it.",
-    };
+  if (input.destinationVerified !== true) {
+    return refuseThemeWrite(compiled, "This folder is not a verified writable center. Download the design instead of applying it.");
+  }
+  if (!input.expected) {
+    return refuseThemeWrite(compiled, "Review the design before applying it. The center was left unchanged.");
+  }
+  const requestedError = requestedDesignError(input, imageHashes);
+  if (requestedError) return refuseThemeWrite(compiled, requestedError);
+  if (input.requireBackup !== true || typeof input.saveBackup !== "function") {
+    return refuseThemeWrite(compiled, "The previous theme could not be backed up, so the center was left unchanged.");
   }
   return withCenterWriteLock(filesystem, async () => {
     const current = await themeBytesState(filesystem);
     if (current.state === "unreadable") {
-      return {
-        ok: false,
-        wrote: false,
-        ...compiled,
-        error: "theme.json could not be read, so the original file was left unchanged.",
-      };
+      return refuseThemeWrite(compiled, "theme.json could not be read, so the original file was left unchanged.");
     }
     if (!baselineMatches(input.expected, current)) {
-      return {
-        ok: false,
-        wrote: false,
+      return refuseThemeWrite(compiled, "theme.json changed after this design was reviewed. The current file was left unchanged.", {
         stale: true,
-        ...compiled,
         currentBytes: current.bytes,
-        error: "theme.json changed after this design was reviewed. Both versions were kept.",
-      };
+      });
+    }
+    if (current.bytes && current.bytes.byteLength > THEME_WRITE_LIMIT) {
+      return refuseThemeWrite(compiled, "theme.json is larger than 64 KiB. Download the original file, repair it, then save again.", {
+        originalBytes: current.bytes,
+      });
     }
     if (current.bytes) {
       const decoded = decodeTheme(current.bytes);
       if (themeWriteBlocked(decoded)) {
-        return {
-          ok: false,
-          wrote: false,
-          ...compiled,
+        return refuseThemeWrite(compiled, "theme.json could not be replaced. Download the original file, repair it, then save again.", {
           originalBytes: decoded.bytes,
-          error: "theme.json could not be replaced. Download the original file, repair it, then save again.",
-        };
+        });
       }
     }
-    const logoCheck = await verifyLogoBytes(filesystem, compiled.theme.logo);
-    if (!logoCheck.ok) {
-      return { ok: false, wrote: false, ...compiled, error: logoCheck.error };
+    const logoCheck = await verifyLogoBytes(filesystem, input.logo);
+    if (!logoCheck.ok) return refuseThemeWrite(compiled, logoCheck.error);
+    if (input.reviewedBytes && !sameThemeBytes(input.reviewedBytes, compiled.bytes)) {
+      return refuseThemeWrite(compiled, "The design changed after review. Review it again before applying.");
     }
     if (current.bytes && sameThemeBytes(current.bytes, compiled.bytes)) {
       return { ok: true, wrote: false, unchanged: true, ...compiled, digest: await sha256(compiled.bytes) };
@@ -367,78 +432,147 @@ export const applyCenterDesign = async (input = {}) => {
       state: current.state,
       bytes: current.bytes,
       digest: current.bytes ? await sha256(current.bytes) : null,
+      proposedDigest: await sha256(compiled.bytes),
+      centerId: input.centerId || null,
     };
-    if (typeof input.saveBackup === "function") {
-      try {
-        const saved = await input.saveBackup(backup);
-        if (!saved || saved.state !== backup.state || saved.digest !== backup.digest) {
-          return {
-            ok: false,
-            wrote: false,
-            ...compiled,
-            error: "The previous theme could not be backed up, so the center was left unchanged.",
-          };
-        }
-      } catch {
-        return {
-          ok: false,
-          wrote: false,
-          ...compiled,
-          error: "The previous theme could not be backed up, so the center was left unchanged.",
-        };
+    try {
+      const saved = await input.saveBackup(backup);
+      if (!saved || saved.state !== backup.state || saved.digest !== backup.digest) {
+        return refuseThemeWrite(compiled, "The previous theme could not be backed up, so the center was left unchanged.");
       }
-    } else if (input.requireBackup) {
-      return {
-        ok: false,
-        wrote: false,
-        ...compiled,
-        error: "The previous theme could not be backed up, so the center was left unchanged.",
-      };
+    } catch {
+      return refuseThemeWrite(compiled, "The previous theme could not be backed up, so the center was left unchanged.");
     }
     const beforeWrite = await themeBytesState(filesystem);
     if (!baselineMatches({ state: current.state, bytes: current.bytes }, beforeWrite)) {
-      return {
-        ok: false,
-        wrote: false,
+      return refuseThemeWrite(compiled, "theme.json changed after this design was reviewed. The current file was left unchanged.", {
         stale: true,
-        ...compiled,
         currentBytes: beforeWrite.bytes,
-        error: "theme.json changed after this design was reviewed. Both versions were kept.",
-      };
+      });
     }
     try {
       await replaceCenterFile(filesystem, THEME_PATH, THEME_TEMP_PATH, compiled.bytes);
     } catch {
       const afterFail = await themeBytesState(filesystem);
-      return {
-        ok: false,
-        wrote: false,
+      const kind = classifyThemeBytes(afterFail, current, compiled.bytes);
+      return refuseThemeWrite(compiled, uncertainThemeMessage(kind), {
         uncertain: true,
-        ...compiled,
+        outcome: kind,
         currentBytes: afterFail.bytes,
         backup,
-        error: "theme.json could not be saved. The previous file and this draft were both kept.",
-      };
+        wrote: kind === "verified-proposed",
+      });
     }
     const readback = await themeBytesState(filesystem);
     if (!readback.bytes || !sameThemeBytes(readback.bytes, compiled.bytes)) {
-      return {
-        ok: false,
-        wrote: true,
+      const kind = classifyThemeBytes(readback, current, compiled.bytes);
+      return refuseThemeWrite(compiled, uncertainThemeMessage(kind), {
         uncertain: true,
-        ...compiled,
+        outcome: kind,
         currentBytes: readback.bytes,
         backup,
-        error: "theme.json was written, but the saved bytes could not be verified. Both versions were kept.",
-      };
+        wrote: kind !== "verified-original" && kind !== "absent",
+      });
     }
     return {
       ok: true,
       wrote: true,
       ...compiled,
       digest: await sha256(readback.bytes),
-      backup,
+      backup: {
+        ...backup,
+        appliedDigest: await sha256(readback.bytes),
+        appliedBytes: readback.bytes,
+      },
     };
+  });
+};
+
+export const recoverCenterDesign = async (input = {}) => {
+  const filesystem = input.filesystem;
+  const compiled = { theme: null, notes: [], bytes: null };
+  if (!centerThemeWritable(filesystem)) {
+    return refuseThemeWrite(compiled, "This center folder is read-only. Download the backup instead.");
+  }
+  if (input.destinationVerified !== true) {
+    return refuseThemeWrite(compiled, "This folder is not a verified writable center. Download the backup instead.");
+  }
+  const backup = input.backup;
+  if (!backup || backup.version !== 1 || !input.centerId || backup.centerId !== input.centerId) {
+    return refuseThemeWrite(compiled, "The stored backup does not belong to this center. The current file was left unchanged.");
+  }
+  if (backup.state === "absent") {
+    return refuseThemeWrite(compiled, "The previous design was absent. Restore it by removing theme.json in a copy after pausing writers.");
+  }
+  const bytes = decodeBackupBytes(backup.bytes);
+  if (!bytes || !bytes.byteLength) {
+    return refuseThemeWrite(compiled, "The previous theme backup could not be read. The current file was left unchanged.");
+  }
+  const digest = await sha256(bytes);
+  if (!backup.digest || digest !== backup.digest) {
+    return refuseThemeWrite(compiled, "The previous theme backup does not match its digest. The current file was left unchanged.");
+  }
+  const decoded = decodeTheme(bytes);
+  if (themeWriteBlocked(decoded) || bytes.byteLength > THEME_WRITE_LIMIT) {
+    return refuseThemeWrite(compiled, "The previous theme backup is not a supported v1 design. The current file was left unchanged.");
+  }
+  const appliedBytes = decodeBackupBytes(backup.appliedBytes);
+  if (!backup.appliedDigest || !appliedBytes || await sha256(appliedBytes) !== backup.appliedDigest) {
+    return refuseThemeWrite(compiled, "The last applied design could not be verified. The current file was left unchanged.");
+  }
+  if (input.requireBackup !== true || typeof input.saveBackup !== "function") {
+    return refuseThemeWrite(compiled, "The current theme could not be backed up, so recovery stopped.");
+  }
+  return withCenterWriteLock(filesystem, async () => {
+    const current = await themeBytesState(filesystem);
+    if (current.state !== "present" || !sameThemeBytes(current.bytes, appliedBytes)) {
+      return refuseThemeWrite(compiled, "theme.json changed after the last verified Apply. The current file was left unchanged.", {
+        stale: true,
+        currentBytes: current.bytes,
+      });
+    }
+    const displaced = {
+      state: current.state,
+      bytes: current.bytes,
+      digest: await sha256(current.bytes),
+      centerId: input.centerId,
+    };
+    try {
+      const saved = await input.saveBackup(displaced);
+      if (!saved || saved.digest !== displaced.digest) {
+        return refuseThemeWrite(compiled, "The current theme could not be backed up, so recovery stopped.");
+      }
+    } catch {
+      return refuseThemeWrite(compiled, "The current theme could not be backed up, so recovery stopped.");
+    }
+    const beforeWrite = await themeBytesState(filesystem);
+    if (beforeWrite.state !== "present" || !sameThemeBytes(beforeWrite.bytes, appliedBytes)) {
+      return refuseThemeWrite(compiled, "theme.json changed after the last verified Apply. The current file was left unchanged.", {
+        stale: true,
+        currentBytes: beforeWrite.bytes,
+      });
+    }
+    try {
+      await replaceCenterFile(filesystem, THEME_PATH, THEME_TEMP_PATH, bytes);
+    } catch {
+      const afterFail = await themeBytesState(filesystem);
+      const kind = classifyThemeBytes(afterFail, current, bytes);
+      return refuseThemeWrite(compiled, uncertainThemeMessage(kind), {
+        uncertain: true,
+        outcome: kind,
+        currentBytes: afterFail.bytes,
+      });
+    }
+    const readback = await themeBytesState(filesystem);
+    if (!readback.bytes || !sameThemeBytes(readback.bytes, bytes)) {
+      const kind = classifyThemeBytes(readback, current, bytes);
+      return refuseThemeWrite(compiled, uncertainThemeMessage(kind), {
+        uncertain: true,
+        outcome: kind,
+        currentBytes: readback.bytes,
+      });
+    }
+    return { ok: true, wrote: true, digest, bytes };
   });
 };
 

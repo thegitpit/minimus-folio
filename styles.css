@@ -6609,6 +6609,19 @@ textarea:focus-visible,
 .site-design__review ul {
   margin: 0;
   padding-left: 1.1rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.site-design__inspector,
+.site-design__review,
+.site-design__fields {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.site-design__fields[hidden] {
+  display: none;
 }
 
 .site-design__summary-toggle {

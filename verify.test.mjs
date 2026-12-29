@@ -72,6 +72,7 @@ import {
   saveCenterDismissal,
   saveCenterGalleryImage,
   saveCenterTheme,
+  recoverCenterDesign,
   saveScreenshotSlot,
 } from "./center-folder.js";
 import { approveCenterArticle, publicationRevision, publishCenter, readCenterRevisions, withLocalCenterLock } from "./scripts/publish-center.mjs";
@@ -2280,6 +2281,24 @@ const createNodeCenterFilesystem = (root, { rename: renameImpl } = {}) => ({
   },
 });
 
+const guardedThemeSave = async (input = {}) => {
+  const filesystem = input.filesystem;
+  let bytes = null;
+  try {
+    bytes = filesystem?.readFile ? await filesystem.readFile("theme.json") : null;
+  } catch {
+    bytes = null;
+  }
+  const backup = memoryThemeBackup();
+  return saveCenterTheme({
+    destinationVerified: true,
+    requireBackup: true,
+    saveBackup: backup.saveBackup,
+    expected: bytes == null ? { state: "absent", bytes: null } : { state: bytes.byteLength ? "present" : "empty", bytes },
+    ...input,
+  });
+};
+
 const withCenterFixture = async (run) => {
   const root = await mkdtemp(join(tmpdir(), "minimus-folio-center-"));
   try {
@@ -2520,7 +2539,7 @@ test("Center theme form: save writes theme.json and drops a bad color, a missing
     assert.match(read.notes.join(" "), /Layout stayed stack/);
     assert.match(read.notes.join(" "), /Background is not a six-digit hex color/);
     assert.match(read.notes.join(" "), /Other theme settings are left out/);
-    const saved = await saveCenterTheme({
+    const saved = await guardedThemeSave({
       filesystem,
       background: "#abcdef",
       text: "#111111",
@@ -2542,7 +2561,8 @@ test("Center theme form: save writes theme.json and drops a bad color, a missing
       layout: "sidebar",
       logo: hash,
     });
-    const cleared = await saveCenterTheme({
+    const beforeInvalid = await readFile(join(root, "theme.json"));
+    const cleared = await guardedThemeSave({
       filesystem,
       background: "red",
       text: "#111111",
@@ -2550,11 +2570,10 @@ test("Center theme form: save writes theme.json and drops a bad color, a missing
       font: "sans",
       logo: "a".repeat(64),
     });
-    assert.equal(cleared.theme.background, "#f2ead3");
-    assert.equal(cleared.theme.layout, "stack");
-    assert.equal(cleared.theme.logo, "");
-    assert.match(cleared.notes.join(" "), /Background was not a six-digit hex color/);
-    assert.match(cleared.notes.join(" "), /Logo was left empty because that image is not in this folder/);
+    assert.equal(cleared.ok, false);
+    assert.equal(cleared.wrote, false);
+    assert.match(cleared.error, /six-digit hex color|logo/i);
+    assert.deepEqual(await readFile(join(root, "theme.json")), beforeInvalid);
     const readOnly = await saveCenterTheme({
       filesystem: { kind: "picked-files", readFile: async () => null, writeFile: async () => { throw new Error("read only"); }, list: async () => [hash] },
       background: "#abcdef",
@@ -2650,7 +2669,13 @@ test("Browser center theme: Published page saves colors, type, and a logo hash",
   await themeSection.locator("[data-center-theme-layout]").selectOption("sidebar");
   await themeSection.locator("[data-center-theme-logo]").fill(hash);
   await themeSection.getByRole("button", { name: "Save theme", exact: true }).click();
-  await expect(page.locator("[data-toast]")).toHaveText("Saved theme.json to the Test center folder.");
+  const designFromForm = page.locator("[data-site-design]");
+  await expect(designFromForm).toBeVisible();
+  await designFromForm.getByRole("button", { name: "Review design", exact: true }).click();
+  await designFromForm.getByRole("button", { name: "Apply to this center", exact: true }).click();
+  await expect(designFromForm.locator("[data-site-design-status]")).toContainText("Applied theme.json");
+  await designFromForm.getByRole("button", { name: "Back to Writer", exact: true }).click();
+  await page.locator('[data-action="articles"]:visible').click();
   await expect(themeSection.locator("[data-center-theme-background]")).toHaveValue("#abcdef");
   await expect(themeSection.locator("[data-center-theme-font]")).toHaveValue("sans");
   await expect(themeSection.locator("[data-center-theme-logo]")).toHaveValue(hash);
@@ -2672,11 +2697,21 @@ test("Browser center theme: Published page saves colors, type, and a logo hash",
   });
   await themeSection.locator("[data-center-theme-logo]").fill("not-a-hash");
   await themeSection.getByRole("button", { name: "Save theme", exact: true }).click();
-  await expect(themeSection.locator("[data-center-theme-logo]")).toHaveValue("");
-  await expect(themeSection.locator("[data-center-theme-status]")).toContainText("Logo was left empty because it is not an image hash.");
+  await expect(designFromForm).toBeVisible();
+  await designFromForm.getByRole("button", { name: "Review design", exact: true }).click();
+  await designFromForm.getByRole("button", { name: "Apply to this center", exact: true }).click();
+  await expect(designFromForm.locator("[data-site-design-status]")).toContainText("logo");
+  await designFromForm.getByRole("button", { name: "Back to Writer", exact: true }).click();
+  await page.locator('[data-action="articles"]:visible').click();
+  await themeSection.locator("[data-center-theme-logo]").fill(hash);
   await themeSection.locator("[data-center-theme-layout]").selectOption("preview");
   await themeSection.getByRole("button", { name: "Save theme", exact: true }).click();
-  await expect(themeSection.locator("[data-center-theme-status]")).toBeHidden();
+  await expect(designFromForm).toBeVisible();
+  await designFromForm.getByRole("button", { name: "Review design", exact: true }).click();
+  await designFromForm.getByRole("button", { name: "Apply to this center", exact: true }).click();
+  await expect(designFromForm.locator("[data-site-design-status]")).toContainText("Applied theme.json");
+  await designFromForm.getByRole("button", { name: "Back to Writer", exact: true }).click();
+  await page.locator('[data-action="articles"]:visible').click();
   await expect(themeSection.locator("[data-center-theme-layout]")).toHaveValue("preview");
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await page.locator('[data-surface="preview"]:visible').click();
@@ -12782,7 +12817,7 @@ test("D01 T2 pins logo case and missing-image behavior", async () => {
         }
       }
 
-      const saved = await saveCenterTheme({
+      const saved = await guardedThemeSave({
         filesystem,
         background: "#abcdef",
         text: "#111111",
@@ -12823,14 +12858,14 @@ test("D01 T3 pins raw browser values against cleaned CLI output", async () => {
       assert.match(home, new RegExp(`--folio-background: ${disagreements.invalidBackground.cliEffective}`));
       assert.doesNotMatch(home, /body\{color:red\}/);
       assert.equal(disagreements.extraCssKey.cliIgnoresSilently, true);
-      const saved = await saveCenterTheme({
+      const beforeSave = await readFile(join(center, "theme.json"));
+      const saved = await guardedThemeSave({
         filesystem: createNodeCenterFilesystem(center),
         ...browser.values,
       });
-      assert.equal(saved.theme.background, "#f2ead3");
-      assert.equal(saved.theme.font, "serif");
-      assert.equal(saved.theme.layout, "stack");
-      assert.equal(Object.hasOwn(saved.theme, "css"), false);
+      assert.equal(saved.ok, false);
+      assert.equal(saved.wrote, false);
+      assert.deepEqual(await readFile(join(center, "theme.json")), beforeSave);
     });
   }
 });
@@ -13183,7 +13218,7 @@ test("D02 future and damaged theme files stay byte-identical after a refused sav
       const before = await readFile(join(center, "theme.json"));
       const browser = await readCenterTheme(createNodeCenterFilesystem(center));
       assert.equal(browser.canApply, false, name);
-      const saved = await saveCenterTheme({
+      const saved = await guardedThemeSave({
         filesystem: createNodeCenterFilesystem(center),
         background: "#abcdef",
         text: "#111111",
@@ -14023,6 +14058,9 @@ test("D06 apply refuses a stale theme and keeps the previous bytes", async () =>
       layout: "sidebar",
       logo: "",
       expected: { state: "present", bytes: Buffer.from("changed-elsewhere") },
+      destinationVerified: true,
+      requireBackup: true,
+      saveBackup: memoryThemeBackup().saveBackup,
     });
     assert.equal(saved.ok, false);
     assert.equal(saved.wrote, false);
@@ -14047,6 +14085,7 @@ test("D06 apply stops when the previous theme cannot be backed up", async () => 
       layout: "sidebar",
       logo: "",
       expected: { state: "present", bytes: original },
+      destinationVerified: true,
       requireBackup: true,
       saveBackup: async () => {
         throw new Error("backup denied");
@@ -14092,6 +14131,8 @@ test("D06 browser Site Design saves a private draft without changing the center"
   });
   let design = await openSiteDesignFromWriter(page);
   await design.locator("[data-site-design-background]").fill("#abcdef");
+  await design.getByRole("button", { name: "Apply design", exact: true }).click();
+  await expect(design.locator("[data-site-design-review]")).toBeVisible();
   await design.getByRole("button", { name: "Save draft", exact: true }).click();
   await expect(design.locator("[data-site-design-status]")).toContainText("center folder is unchanged");
   await expect(design.locator("[data-site-design-draft-state]")).toHaveText("Saved in this browser");
@@ -14121,4 +14162,243 @@ test("D06 browser Site Design saves a private draft without changing the center"
   assert.equal(applied.background, "#abcdef");
   await design.getByRole("button", { name: "Recover previous design", exact: true }).click();
   await expect(design.locator("[data-site-design-status]")).toContainText("Restored the previous theme.json");
+});
+
+const memoryThemeBackup = () => {
+  let saved = null;
+  return {
+    saveBackup: async (backup) => {
+      saved = {
+        state: backup.state,
+        digest: backup.digest,
+        bytes: backup.bytes ? Buffer.from(backup.bytes) : null,
+      };
+      return saved;
+    },
+    read: () => saved,
+  };
+};
+
+test("D06 browser review writes only the confirmed proposal and recovery leaves a newer file", async (t) => {
+  const server = createDemoServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => closeListeningServer(server));
+  const browser = await chromium.launch({ timeout: 15000 });
+  t.after(() => closeBrowser(browser));
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.addInitScript(() => {
+    window.showDirectoryPicker = async () => {
+      const root = await navigator.storage.getDirectory();
+      return root.getDirectoryHandle("Sample center");
+    };
+    FileSystemFileHandle.prototype.move = undefined;
+  });
+  const page = await context.newPage();
+  await page.goto(origin);
+  await seedSiteDesignCenter(page);
+  await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+    const handle = await folder.getFileHandle("theme.json", { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(`${JSON.stringify({
+      version: 1, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "",
+    }, null, 2)}\n`);
+    await writable.close();
+  });
+  const design = await openSiteDesignFromWriter(page);
+  await design.locator("[data-site-design-background]").fill("#abcdef");
+  await design.getByRole("button", { name: "Review design", exact: true }).click();
+  await expect(design.locator("[data-site-design-changes]")).toContainText("#abcdef");
+  await design.locator("[data-site-design-background]").fill("#ffddee");
+  await expect(design.locator("[data-site-design-review]")).toBeHidden();
+  const unchanged = await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+    return JSON.parse(await (await (await folder.getFileHandle("theme.json")).getFile()).text());
+  });
+  assert.equal(unchanged.background, "#f2ead3");
+  await design.getByRole("button", { name: "Review design", exact: true }).click();
+  await design.getByRole("button", { name: "Apply to this center", exact: true }).click();
+  await expect(design.locator("[data-site-design-status]")).toContainText("Applied theme.json");
+  await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+    const handle = await folder.getFileHandle("theme.json", { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(`${JSON.stringify({ version: 2, brand: { name: "Future" } })}\n`);
+    await writable.close();
+  });
+  await design.getByRole("button", { name: "Recover previous design", exact: true }).click();
+  await expect(design.locator("[data-site-design-status]")).toContainText("left unchanged");
+  const future = await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Sample center");
+    return await (await (await folder.getFileHandle("theme.json")).getFile()).text();
+  });
+  assert.match(future, /"version":2/);
+});
+
+test("D06 apply refuses an unreviewed write, invalid values, and an oversized original", async () => {
+  await withCenterFixture(async (root) => {
+    const filesystem = createNodeCenterFilesystem(root);
+    const original = Buffer.from(`${JSON.stringify({
+      version: 1, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "",
+    }, null, 2)}\n`);
+    await writeFile(join(root, "theme.json"), original);
+    const backup = memoryThemeBackup();
+    const unreviewed = await saveCenterTheme({
+      filesystem,
+      background: "#abcdef",
+      text: "#111111",
+      link: "#222222",
+      font: "sans",
+      layout: "stack",
+      logo: "",
+    });
+    assert.equal(unreviewed.ok, false);
+    assert.equal(unreviewed.wrote, false);
+    assert.deepEqual(await readFile(join(root, "theme.json")), original);
+
+    const invalid = await saveCenterTheme({
+      filesystem,
+      background: "red",
+      text: "#111111",
+      link: "#222222",
+      font: "sans",
+      layout: "stack",
+      logo: "",
+      expected: { state: "present", bytes: original },
+      destinationVerified: true,
+      requireBackup: true,
+      saveBackup: backup.saveBackup,
+    });
+    assert.equal(invalid.ok, false);
+    assert.equal(invalid.wrote, false);
+    assert.deepEqual(await readFile(join(root, "theme.json")), original);
+
+    const missingLogo = await saveCenterTheme({
+      filesystem,
+      background: "#abcdef",
+      text: "#111111",
+      link: "#222222",
+      font: "sans",
+      layout: "stack",
+      logo: "a".repeat(64),
+      expected: { state: "present", bytes: original },
+      destinationVerified: true,
+      requireBackup: true,
+      saveBackup: backup.saveBackup,
+    });
+    assert.equal(missingLogo.ok, false);
+    assert.equal(missingLogo.wrote, false);
+    assert.deepEqual(await readFile(join(root, "theme.json")), original);
+
+    const oversized = Buffer.from(`${JSON.stringify({
+      version: 1, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "", pad: "x".repeat(70_000),
+    })}\n`);
+    await writeFile(join(root, "theme.json"), oversized);
+    const over = await saveCenterTheme({
+      filesystem,
+      background: "#abcdef",
+      text: "#111111",
+      link: "#222222",
+      font: "sans",
+      layout: "stack",
+      logo: "",
+      expected: { state: "present", bytes: oversized },
+      destinationVerified: true,
+      requireBackup: true,
+      saveBackup: backup.saveBackup,
+    });
+    assert.equal(over.ok, false);
+    assert.equal(over.wrote, false);
+    assert.deepEqual(await readFile(join(root, "theme.json")), oversized);
+  });
+});
+
+test("D06 recovery refuses a changed or corrupt backup and restores only a verified result", async () => {
+  const { recoverCenterDesign } = await import("./center-folder.js");
+  await withCenterFixture(async (root) => {
+    const filesystem = createNodeCenterFilesystem(root);
+    const original = Buffer.from(`${JSON.stringify({
+      version: 1, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "",
+    }, null, 2)}\n`);
+    await writeFile(join(root, "theme.json"), original);
+    const backup = memoryThemeBackup();
+    const applied = await saveCenterTheme({
+      filesystem,
+      background: "#abcdef",
+      text: "#323631",
+      link: "#2f6567",
+      font: "serif",
+      layout: "stack",
+      logo: "",
+      expected: { state: "present", bytes: original },
+      destinationVerified: true,
+      requireBackup: true,
+      saveBackup: backup.saveBackup,
+      centerId: "center-a",
+    });
+    assert.equal(applied.ok, true);
+    const appliedBytes = await readFile(join(root, "theme.json"));
+    const future = Buffer.from(`${JSON.stringify({ version: 2, brand: { name: "Future" } })}\n`);
+    await writeFile(join(root, "theme.json"), future);
+    const blocked = await recoverCenterDesign({
+      filesystem,
+      centerId: "center-a",
+      backup: {
+        version: 1,
+        centerId: "center-a",
+        state: "present",
+        digest: createHash("sha256").update(original).digest("hex"),
+        bytes: original.toString("base64"),
+        appliedDigest: createHash("sha256").update(appliedBytes).digest("hex"),
+        appliedBytes: appliedBytes.toString("base64"),
+      },
+      destinationVerified: true,
+      requireBackup: true,
+      saveBackup: backup.saveBackup,
+    });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.wrote, false);
+    assert.deepEqual(await readFile(join(root, "theme.json")), future);
+
+    await writeFile(join(root, "theme.json"), appliedBytes);
+    const corrupt = await recoverCenterDesign({
+      filesystem,
+      centerId: "center-a",
+      backup: {
+        version: 1,
+        centerId: "center-a",
+        state: "present",
+        digest: createHash("sha256").update(original).digest("hex"),
+        bytes: Buffer.from("damaged").toString("base64"),
+        appliedDigest: createHash("sha256").update(appliedBytes).digest("hex"),
+        appliedBytes: appliedBytes.toString("base64"),
+      },
+      destinationVerified: true,
+      requireBackup: true,
+      saveBackup: backup.saveBackup,
+    });
+    assert.equal(corrupt.ok, false);
+    assert.equal(corrupt.wrote, false);
+    assert.deepEqual(await readFile(join(root, "theme.json")), appliedBytes);
+
+    const restored = await recoverCenterDesign({
+      filesystem,
+      centerId: "center-a",
+      backup: {
+        version: 1,
+        centerId: "center-a",
+        state: "present",
+        digest: createHash("sha256").update(original).digest("hex"),
+        bytes: original.toString("base64"),
+        appliedDigest: createHash("sha256").update(appliedBytes).digest("hex"),
+        appliedBytes: appliedBytes.toString("base64"),
+      },
+      destinationVerified: true,
+      requireBackup: true,
+      saveBackup: backup.saveBackup,
+    });
+    assert.equal(restored.ok, true);
+    assert.deepEqual(await readFile(join(root, "theme.json")), original);
+  });
 });

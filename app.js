@@ -3772,6 +3772,15 @@ import {
         }
         if (!centerThemeWritable(themeFilesystem)) {
           const imageHashes = await listCenterImageHashes(themeFilesystem);
+          const logo = String(fields.logo || "").trim().toLowerCase();
+          if (logo) {
+            const found = await readCenterLogo(themeFilesystem, logo);
+            if (folder !== centerFolderContext) return;
+            if (!found.image || found.image.problem) {
+              showToast("The logo cannot be used. Open Site Design to choose another logo or remove it.");
+              return;
+            }
+          }
           const compiled = compileCenterTheme({ ...fields, imageHashes });
           downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme.json");
           showCenterTheme(compiled.theme, compiled.notes, false);

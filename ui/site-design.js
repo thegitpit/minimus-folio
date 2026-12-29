@@ -664,7 +664,23 @@ export const createSiteDesign = ({
     }
   };
 
-  const downloadDesign = () => {
+  const checkSelectedLogo = async (hash, token, current) => {
+    if (!hash) return "";
+    if (THEME_IMAGE_HASH.test(hash) && !await syncLogo(hash, token, current)) {
+      return current() ? "The logo file in the center folder could not be checked." : null;
+    }
+    if (!current()) return null;
+    const problem = logoProblem(hash);
+    if (problem) return problem;
+    const image = logoImage(hash);
+    const keep = hash === session?.theme?.logo && !pendingAsset(hash);
+    const decoded = await verifyLogoDecodes(image.bytes, { strict: !keep });
+    if (!current()) return null;
+    return decoded.ok ? "" : `This image cannot be used as a logo. ${decoded.reason}`;
+  };
+
+  let downloading = 0;
+  const downloadDesign = async () => {
     if (!session?.ready) return;
     if (session.themeCanApply === false) {
       const original = session.themeOriginalBytes;
@@ -672,15 +688,31 @@ export const createSiteDesign = ({
       showStatus(status, "Downloaded the original theme.json. Repair it, then download a new design. The center folder is unchanged.");
       return;
     }
-    const fields = currentFields();
+    const fields = designFields(currentFields());
     if (!validColors(fields)) {
       showStatus(status, "Enter six-digit hex colors before downloading theme.json.");
       return;
     }
     if (waitForLogo()) return;
-    if (fields.logo && !logoImage(fields.logo)) {
-      showStatus(status, `${logoProblem(fields.logo)} Nothing was downloaded.`);
-      return;
+    downloading += 1;
+    const attempt = downloading;
+    const token = sessionToken;
+    const choice = choosing;
+    const current = () => token === sessionToken && attempt === downloading && choice === choosing && !busy && sameDesign(fields, currentFields());
+    if (fields.logo) {
+      showStatus(status, "");
+      const problem = await checkSelectedLogo(fields.logo, token, current);
+      if (token !== sessionToken || attempt !== downloading) return;
+      if (problem === null || !current()) {
+        if (!preparing && !busy) showStatus(status, "The design changed while the logo was checked. Download it again.");
+        return;
+      }
+      renderPreview();
+      if (problem) {
+        const advice = /remove the logo/.test(problem) ? "" : " Choose another logo or remove it.";
+        showStatus(status, `${problem}${advice} Nothing was downloaded.`);
+        return;
+      }
     }
     const compiled = compileCenterTheme({ ...fields, imageHashes: imageHashes() });
     const asset = pendingAsset(fields.logo);
@@ -888,8 +920,9 @@ export const createSiteDesign = ({
     const asset = pendingAsset(fields.logo);
     let problem = logoProblem(fields.logo);
     const image = logoImage(fields.logo);
-    if (!problem && image && fields.logo !== session.theme?.logo) {
-      const decoded = await verifyLogoDecodes(image.bytes);
+    if (!problem && image) {
+      const keep = fields.logo === session.theme?.logo && !asset;
+      const decoded = await verifyLogoDecodes(image.bytes, { strict: !keep });
       if (!decoded.ok) problem = `This image cannot be used as a logo. ${decoded.reason}`;
     }
     if (!current() || !sameDesign(fields, currentFields())) return;
@@ -1206,7 +1239,7 @@ export const createSiteDesign = ({
     }
     if (action === "download-site-design") {
       event.preventDefault();
-      downloadDesign();
+      void downloadDesign();
       return;
     }
     if (action === "save-site-design-draft") {

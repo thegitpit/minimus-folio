@@ -17727,7 +17727,9 @@ const d07PickedDownload = async (page) => {
 };
 
 const d07HoldPngCheck = (page) => page.evaluate(() => {
-  const orig = Blob.prototype.stream;
+  const orig = window.d07NativeStream || Blob.prototype.stream;
+  window.d07NativeStream = orig;
+  Blob.prototype.stream = orig;
   const gate = new Promise((resolve) => { window.openPickedGate = resolve; });
   window.pickedHeld = false;
   window.pickedArmed = true;
@@ -17856,7 +17858,8 @@ test("D07 read-only: a delayed Published page check stops on close or folder swi
     await page.locator("[data-action='save-center-theme']").click();
     await page.waitForFunction(() => window.pickedHeld === true);
     await page.locator("input[webkitdirectory]").first().setInputFiles(second);
-    await expect(page.locator("[data-writer-title]")).toBeVisible();
+    await expect(page.locator("[data-center-theme-background]")).toHaveValue("#f2ead3");
+    await expect(page.locator("[data-center-theme-logo]")).toHaveValue(hash);
     await page.evaluate(() => window.openPickedGate());
     await expect(page.locator("[data-action='save-center-theme']")).toBeEnabled();
     assert.deepEqual(await d07Files(page), []);

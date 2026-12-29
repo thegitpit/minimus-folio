@@ -720,7 +720,10 @@ export const applyCenterDesign = async (input = {}) => {
     const state = await themeBytesState(filesystem);
     if (!state.bytes) return { version: 1, showName: true };
     const decoded = decodeTheme(state.bytes);
-    if (decoded.status !== "v2") return { version: 1, showName: true };
+    if (decoded.status !== "v2") {
+      if (input.upgradeAccepted === true && input.version === 2) return { version: 2, showName: input.showName !== false };
+      return { version: 1, showName: true };
+    }
     const resolved = resolveTheme(decoded);
     return { version: 2, showName: input.showName === false || input.showName === true ? input.showName : resolved.effective.showName };
   };

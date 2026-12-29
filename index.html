@@ -795,6 +795,8 @@
               <option value="preview">Preview</option>
             </select>
           </label>
+          <label class="site-design__check"><input type="checkbox" data-site-design-show-name checked /> <span>Show the site name beside the logo</span></label>
+          <p data-site-design-name-note>The site name stays visible when there is no usable logo. Hiding it uses theme format 2.</p>
           <fieldset class="site-design__logos" data-site-design-logo-section>
             <legend>Logo</legend>
             <div class="site-design__logo-current" data-site-design-logo-current>
@@ -822,6 +824,7 @@
             <button type="button" data-action="review-site-design">Review design</button>
             <button type="button" data-action="review-site-design" data-site-design-apply>Apply design</button>
             <button type="button" data-action="download-site-design">Download theme.json</button>
+            <button type="button" data-action="export-site-design-v1" data-site-design-v1-export hidden>Export v1 copy</button>
             <button type="button" data-action="recover-site-design" data-site-design-recover hidden>Recover previous design</button>
             <button type="button" data-action="export-site-design-backup" data-site-design-backup-export hidden>Export previous design</button>
             <button type="button" data-action="export-site-design-draft" data-site-design-export hidden>Export draft</button>
@@ -840,6 +843,13 @@
               <ul data-site-design-repair-list></ul>
               <label class="site-design__check"><input type="checkbox" data-site-design-repair-accept /> <span>Apply and accept these changes</span></label>
             </div>
+            <section class="site-design__upgrade" data-site-design-upgrade hidden>
+              <h3>Upgrade this center to theme format 2</h3>
+              <p>Hiding the site name writes theme.json format 2. Older editors can drop that setting. This Folio build can edit and publish format 2 with Site Design, the standalone publisher, the portable package, the local watcher, and the pinned GitHub Action.</p>
+              <p>A verified backup is saved before the write. Recovery can restore the previous file. Cancel keeps the current design.</p>
+              <label class="site-design__check"><input type="checkbox" data-site-design-upgrade-tools /> <span>The publishing tools I use from this Folio build support format 2</span></label>
+              <label class="site-design__check"><input type="checkbox" data-site-design-upgrade-copies /> <span>Other copies and automation I use have been upgraded or paused</span></label>
+            </section>
             <p data-site-design-warning>A watcher may publish other changes. Pause it before applying. Apply updates theme.json only. It does not publish the site.</p>
             <div class="site-design__actions">
               <button class="primary-soft" type="button" data-action="confirm-site-design-apply" data-site-design-confirm>Apply to this center</button>

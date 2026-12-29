@@ -17979,3 +17979,103 @@ test("K03 B1: a v2 center keeps its version when a basic field is saved", async 
     assert.equal(written.brand.showName, false);
   });
 });
+
+test("K03 B2: hiding the site name upgrades only after an explicit review", async (t) => {
+  const logoBytes = await d07Png(20, 10);
+  const logo = d07Hash(logoBytes);
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    await d07Write(first, `images/${logo}`, logoBytes);
+    const ui = await open(first);
+    await ui.design.locator(`[data-site-design-logo][value="${logo}"]`).check();
+    await ui.background.fill("#abcdef");
+    assert.doesNotMatch(await ui.review(), /format 2/);
+    await expect(ui.design.locator("[data-site-design-upgrade]")).toBeHidden();
+    await ui.action("cancel-site-design-review").click();
+    assert.equal(JSON.parse(await d06Theme(first)).version, 1);
+
+    await ui.design.locator("[data-site-design-show-name]").uncheck();
+    await ui.save();
+    assert.equal(JSON.parse(await d06Theme(first)).version, 1);
+    const changes = await ui.review();
+    assert.match(changes, /Site name: shown → hidden/);
+    assert.match(changes, /theme format: 1 → 2/);
+    await expect(ui.design.locator("[data-site-design-upgrade]")).toBeVisible();
+    await expect(ui.action("confirm-site-design-apply")).toBeDisabled();
+    await ui.action("cancel-site-design-review").click();
+    assert.equal(await d06Theme(first), D06_BASE);
+
+    await ui.review();
+    await ui.design.locator("[data-site-design-upgrade-tools]").check();
+    await ui.design.locator("[data-site-design-upgrade-copies]").check();
+    assert.match(await ui.confirm(), /Applied theme\.json/);
+    const upgraded = JSON.parse(await d06Theme(first));
+    assert.equal(upgraded.version, 2);
+    assert.equal(upgraded.brand.showName, false);
+    assert.equal(upgraded.logo, logo);
+    assert.equal(upgraded.background, "#abcdef");
+
+    await expect(ui.design.locator("[data-site-design-show-name]")).not.toBeChecked();
+    await ui.background.fill("#112233");
+    await ui.review();
+    await expect(ui.design.locator("[data-site-design-upgrade]")).toBeHidden();
+    assert.match(await ui.confirm(), /Applied theme\.json/);
+    const kept = JSON.parse(await d06Theme(first));
+    assert.equal(kept.version, 2);
+    assert.equal(kept.brand.showName, false);
+    assert.equal(kept.background, "#112233");
+
+    await d07CaptureFiles(first);
+    await ui.action("export-site-design-v1").click();
+    await expect(ui.status).toContainText("hidden site name");
+    const exported = await d07Files(first);
+    assert.equal(JSON.parse(exported[0].bytes).version, 1);
+    assert.equal(Object.hasOwn(JSON.parse(exported[0].bytes), "brand"), false);
+    assert.equal(JSON.parse(await d06Theme(first)).version, 2);
+
+    assert.match(await ui.recover(), /Restored the previous theme\.json/);
+    assert.equal(JSON.parse(await d06Theme(first)).background, "#abcdef");
+    assert.equal(JSON.parse(await d06Theme(first)).version, 2);
+  });
+});
+
+test("K03 B3: a hidden site name stays accessible and falls back without a logo", async () => {
+  const logoBytes = await d07Png(18, 9);
+  const logo = d07Hash(logoBytes);
+  const theme = (showName, hash) => `${JSON.stringify({
+    version: 2, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: hash,
+    brand: { showName },
+  }, null, 2)}\n`;
+  for (const base of ["/", "/help/"]) {
+    await withPublishDirs(async (center, out) => {
+      await copyDesignSample(center);
+      await writeFile(join(center, "images", logo), logoBytes);
+      await writeFile(join(center, "theme.json"), theme(false, logo));
+      publishDesignCenter(center, out, ["--base", base]);
+      const html = await readFile(join(out, base === "/" ? "index.html" : "index.html"), "utf8");
+      assert.match(html, /site-name-text/);
+      assert.match(html, /site-logo/);
+      await writeFile(join(center, "theme.json"), theme(false, ""));
+      publishDesignCenter(center, out, ["--base", base]);
+      const fallback = await readFile(join(out, "index.html"), "utf8");
+      assert.doesNotMatch(fallback, /site-name-text/);
+      assert.match(fallback, /Minimus Folio Help Center|Help Center/);
+    });
+  }
+});
+
+test("K03 B3: the name control stays reachable on small screens", async (t) => {
+  await withD06Browser(t, chromium, async ({ first, open }) => {
+    const ui = await open(first);
+    for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 568, height: 320 }]) {
+      await first.setViewportSize(size);
+      const pane = ui.design.locator("button[data-site-design-pane='settings']");
+      if (await pane.isVisible()) await pane.click();
+      await expect(ui.design.locator("[data-site-design-show-name]")).toBeVisible();
+      await ui.design.locator("[data-site-design-show-name]").focus();
+      await first.keyboard.press("Space");
+      await expect(ui.design.locator("[data-site-design-show-name]")).not.toBeChecked();
+      await first.keyboard.press("Space");
+      await expect(ui.design.locator("[data-site-design-show-name]")).toBeChecked();
+    }
+  });
+});

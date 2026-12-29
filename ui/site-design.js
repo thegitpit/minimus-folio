@@ -218,10 +218,12 @@ export const createSiteDesign = ({
     setHidden("[data-site-design-recover]", !canWrite() || !session.recovery || session.recovery.state === "absent");
     setHidden("[data-site-design-backup-export]", !session.backupExport || session.backupExport.state !== "present");
     setHidden("[data-site-design-export]", !(dirty || draft?.saved || retained));
+    setHidden("[data-site-design-v1-export]", session?.theme?.version !== 2);
     setHidden("[data-site-design-reconcile]", !(canWrite() && (conflicted || retained)));
     if (confirmButton) {
       confirmButton.hidden = !canWrite();
-      confirmButton.disabled = !canWrite() || busy || Boolean(reviewed?.logoProblem) || Boolean(reviewed?.losses.length && !repairAccept?.checked);
+      const upgradeReady = !reviewed?.upgrade || (root.querySelector("[data-site-design-upgrade-tools]")?.checked && root.querySelector("[data-site-design-upgrade-copies]")?.checked);
+      confirmButton.disabled = !canWrite() || busy || Boolean(reviewed?.logoProblem) || Boolean(reviewed?.losses.length && !repairAccept?.checked) || !upgradeReady;
     }
     for (const control of root.querySelectorAll("[data-action='save-site-design-draft'], [data-action='review-site-design'], [data-action='download-site-design'], [data-site-design-export]")) {
       control.disabled = preparing;
@@ -271,6 +273,10 @@ export const createSiteDesign = ({
       item.textContent = `logo: ${logoLabel(change.from)} → ${logoLabel(change.to)}`;
       item.title = `${change.from} → ${change.to}`;
       item.setAttribute("aria-label", `logo: ${logoLabel(change.from)} (${change.from}) → ${logoLabel(change.to)} (${change.to})`);
+    } else if (change.field === "showName") {
+      item.textContent = change.to === false || change.to === "false" ? "Site name: shown → hidden" : "Site name: hidden → shown";
+    } else if (change.field === "version") {
+      item.textContent = `theme format: ${change.from} → ${change.to}`;
     } else item.textContent = `${change.field}: ${change.from} → ${change.to}`;
     return item;
   });
@@ -440,7 +446,7 @@ export const createSiteDesign = ({
       siteTitle: session.siteTitle,
       articles: session.articles,
       categoryDescriptions: session.categoryDescriptions,
-      theme: fields,
+      theme: { ...fields, version: fields.showName === false || fields.version === 2 ? 2 : 1 },
       imageHashes: hashes,
       imageSrc: (hash) => byHash.get(hash) || "",
       logoSrc: usable?.url || "",
@@ -483,6 +489,8 @@ export const createSiteDesign = ({
       const input = root.querySelector(`[data-site-design-${name}]`);
       if (input) input.value = theme[name] ?? "";
     }
+    const showName = root.querySelector("[data-site-design-show-name]");
+    if (showName) showName.checked = theme.showName !== false;
     paintSwatches();
   };
 
@@ -724,7 +732,8 @@ export const createSiteDesign = ({
     }
     downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme.json");
     const notes = compiled.notes?.length ? ` ${compiled.notes.join(" ")}` : "";
-    showStatus(status, `Downloaded theme.json. The center folder is unchanged. Place the file beside catalog.json, then publish to update the public site.${notes}`);
+    const kept = fields.version !== 2 && fields.showName === false ? " This v1 download keeps the site name visible. Apply the reviewed format 2 design to hide it." : "";
+    showStatus(status, `Downloaded theme.json. The center folder is unchanged. Place the file beside catalog.json, then publish to update the public site.${notes}${kept}`);
   };
 
   const exportFields = (fields, owner = draft) => {
@@ -828,7 +837,7 @@ export const createSiteDesign = ({
         });
       }
     }
-    if (event.target === repairAccept) {
+    if (event.target === repairAccept || event.target.matches("[data-site-design-upgrade-tools], [data-site-design-upgrade-copies]")) {
       paintState();
       return;
     }
@@ -911,9 +920,11 @@ export const createSiteDesign = ({
     const attempt = reviewing;
     const current = () => token === sessionToken && attempt === reviewing && !preparing;
     const fields = designFields(currentFields());
+    const upgrade = session.theme?.version !== 2 && fields.showName === false;
+    if (upgrade) fields.version = 2;
     if (fields.logo) {
       await syncLogo(fields.logo, token, current);
-      if (!current() || !sameDesign(fields, currentFields())) return;
+      if (!current() || !sameDesign({ ...currentFields(), version: fields.version }, fields)) return;
       renderLogos(fields.logo);
       renderPreview();
     }
@@ -927,7 +938,7 @@ export const createSiteDesign = ({
       const decoded = await verifyLogoDecodes(image.bytes, { strict: !keep });
       if (!decoded.ok) problem = `This image cannot be used as a logo. ${decoded.reason}`;
     }
-    if (!current() || !sameDesign(fields, currentFields())) return;
+    if (!current() || !sameDesign({ ...currentFields(), version: fields.version }, fields)) return;
     const changes = designChanges(session.theme || {}, fields);
     const losses = changes.length ? [...(session.losses || [])] : [];
     reviewed = Object.freeze({
@@ -942,7 +953,13 @@ export const createSiteDesign = ({
       losses: Object.freeze(losses),
       logoAsset: asset ? Object.freeze({ hash: asset.hash, bytes: new Uint8Array(asset.bytes) }) : null,
       logoProblem: problem,
+      upgrade,
     });
+    const upgradeBox = root.querySelector("[data-site-design-upgrade]");
+    if (upgradeBox) {
+      upgradeBox.hidden = !upgrade;
+      for (const box of upgradeBox.querySelectorAll("input")) box.checked = false;
+    }
     const warning = root.querySelector("[data-site-design-warning]");
     const repairOnly = Boolean(asset) && !changes.length;
     if (warning) {
@@ -1034,7 +1051,7 @@ export const createSiteDesign = ({
       showStatus(status, cannotWrite());
       return;
     }
-    if (!sameDesign(currentFields(), reviewed.fields) || reviewed.sessionId !== session.sessionId) {
+    if (!sameDesign({ ...currentFields(), version: reviewed.fields.version }, reviewed.fields) || reviewed.sessionId !== session.sessionId) {
       hideReview();
       showStatus(status, "The design changed after review. Review it again before applying.");
       return;
@@ -1047,6 +1064,10 @@ export const createSiteDesign = ({
       showStatus(status, "Accept the listed changes to theme.json before applying.");
       return;
     }
+    if (reviewed.upgrade && !(root.querySelector("[data-site-design-upgrade-tools]")?.checked && root.querySelector("[data-site-design-upgrade-copies]")?.checked)) {
+      showStatus(status, "Confirm the compatible tools and the other copies before upgrading this center.");
+      return;
+    }
     if (saving) {
       showStatus(status, "Wait for the private draft to finish saving, then apply.");
       return;
@@ -1056,6 +1077,7 @@ export const createSiteDesign = ({
       ...reviewed,
       reviewedBytes: new Uint8Array(reviewed.reviewedBytes),
       repairAccepted: reviewed.losses.length > 0 && repairAccept?.checked === true,
+      upgradeAccepted: reviewed.upgrade === true,
     });
     showStatus(status, "");
     startBusy("Applying the reviewed design to theme.json.");
@@ -1242,6 +1264,17 @@ export const createSiteDesign = ({
     if (action === "download-site-design") {
       event.preventDefault();
       void downloadDesign();
+      return;
+    }
+    if (action === "export-site-design-v1") {
+      event.preventDefault();
+      if (!session?.ready || session.theme?.version !== 2) return;
+      const fields = designFields(session.theme);
+      const compiled = compileCenterTheme({ ...fields, version: 1, imageHashes: imageHashes(fields.logo) });
+      const losses = ["theme format 2"];
+      if (fields.showName === false) losses.push("hidden site name");
+      downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme-v1.json");
+      showStatus(status, `Exported a v1 copy. This copy leaves out ${losses.join(" and ")}. The center theme.json is unchanged.`);
       return;
     }
     if (action === "save-site-design-draft") {

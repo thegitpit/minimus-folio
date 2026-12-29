@@ -4027,6 +4027,7 @@ import {
         reviewedBytes: proposal.reviewedBytes,
         reviewedDigest: proposal.reviewedDigest,
         repairAccepted: proposal.repairAccepted === true,
+        upgradeAccepted: proposal.upgradeAccepted === true,
         logoAsset: proposal.logoAsset || null,
         logoApproved: proposal.logoAsset?.hash || "",
       });

@@ -111,7 +111,11 @@ export const designChanges = (before = {}, after = {}) => {
   const next = designFields(after);
   return DESIGN_FIELDS
     .filter((name) => previous[name] !== next[name])
-    .map((name) => ({ field: name, from: previous[name] || "(default)", to: next[name] || "(default)" }));
+    .map((name) => ({
+      field: name,
+      from: previous[name] === "" || previous[name] == null ? "(default)" : previous[name],
+      to: next[name] === "" || next[name] == null ? "(default)" : next[name],
+    }));
 };
 
 export const draftRecord = async ({ centerId, draftId, parent, folderName, baseline, design, savedAt, revision, logoAsset } = {}) => ({

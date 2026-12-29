@@ -15529,10 +15529,19 @@ const d06Calibrate = async (page, write) => {
 const d06Paused = (page) => page.waitForFunction(() => window.d06Barrier?.paused === true);
 const d06Release = (page) => page.evaluate(() => window.d06Barrier.release());
 const d06Seen = (page) => page.evaluate(() => ({ opens: window.d06Barrier.opens, events: window.d06Barrier.events }));
-const d06LockIdle = (page) => page.waitForFunction(async () => {
+const d06LockState = (page) => page.evaluate(async () => {
   const state = await navigator.locks.query();
-  return !state.held.some((lock) => lock.name === "minimus-folio:center-write") && !state.pending.some((lock) => lock.name === "minimus-folio:center-write");
+  const ours = (lock) => lock.name === "minimus-folio:center-write";
+  return { held: state.held.filter(ours).length, pending: state.pending.filter(ours).length };
 });
+// Queues behind any holder of the center lock, so it resolves only after that holder has finished.
+const d06LockIdle = async (page) => {
+  await page.evaluate(() => navigator.locks.request("minimus-folio:center-write", () => true));
+  await expect.poll(async () => {
+    const { held, pending } = await d06LockState(page);
+    return held === 0 && pending === 0;
+  }).toBe(true);
+};
 const d06Operations = async (page) => {
   const rows = await d06Records(page, "folio.design.backup.v1.");
   return rows.filter((row) => row.key.split("/").length === 2).map((row) => ({
@@ -15752,6 +15761,9 @@ test("D06 write safety: closing or switching centers before the writer opens can
       await d06Barrier(first);
       await ui.action("confirm-site-design-apply").click();
       await d06Paused(first);
+      assert.deepEqual(await d06LockState(other), { held: 1, pending: 0 }, mode);
+      const [attempt] = await d06Operations(first);
+      assert.equal(attempt.aborted, false, mode);
       if (mode === "close") await ui.design.locator("[data-site-design-back]").click();
       if (mode === "escape") await first.keyboard.press("Escape");
       if (mode === "switch") {
@@ -15778,12 +15790,17 @@ test("D06 write safety: closing or switching centers before the writer opens can
         });
       }
       await expect(ui.design).toBeHidden();
+      assert.equal((await d06LockState(other)).held, 1, mode);
       await d06Release(first);
       await d06LockIdle(other);
       assert.equal((await d06Seen(first)).opens, 0, mode);
       assert.equal(await d06Theme(other), D06_BASE, mode);
-      const [operation] = await d06Operations(first);
+      const operations = await d06Operations(first);
+      assert.equal(operations.length, 1, mode);
+      const [operation] = operations;
+      assert.equal(operation.operationId, attempt.operationId, mode);
       assert.equal(operation.aborted, true, mode);
+      assert.equal(operation.receipt, null, mode);
       const again = await open(first);
       await expect(again.background).toBeEnabled();
       await expect(again.background).toHaveValue("#f2ead3");
@@ -15895,6 +15912,7 @@ test("D06 write safety: with Web Locks a second tab waits and then sees a confli
       await d06Barrier(first);
       await a.action("confirm-site-design-apply").click();
       await d06Paused(first);
+      assert.deepEqual(await d06LockState(second), { held: 1, pending: 0 }, mode);
       if (mode === "apply") {
         await b.background.fill("#ffeedd");
         await b.review();
@@ -15902,7 +15920,8 @@ test("D06 write safety: with Web Locks a second tab waits and then sees a confli
       } else {
         await b.action("recover-site-design").click();
       }
-      await second.waitForFunction(async () => (await navigator.locks.query()).pending.some((lock) => lock.name === "minimus-folio:center-write"));
+      await expect.poll(async () => (await d06LockState(second)).pending === 1).toBe(true);
+      assert.deepEqual(await d06LockState(first), { held: 1, pending: 1 }, mode);
       await expect(b.design.locator("[data-site-design-progress]")).toBeVisible();
       await d06Release(first);
       await expect(a.status).toContainText("Applied theme.json");

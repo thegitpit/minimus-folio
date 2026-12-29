@@ -583,6 +583,7 @@ const renderSearchScript = (articles) => {
     .replaceAll("\u2029", "\\u2029")
     .replaceAll("<", "\\u003c");
   const hideName = `(() => {
+  if (typeof document === "undefined") return;
   const logo = document.querySelector("header img.site-logo");
   const name = document.querySelector("header a.site-name [data-site-name-optional]");
   if (!logo || !name) return;

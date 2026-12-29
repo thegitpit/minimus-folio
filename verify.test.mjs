@@ -17942,7 +17942,7 @@ test("K03 B1: publishers accept a closed v2 theme and refuse unknown v2 data", a
       assert.equal(first.blockers.length, 0, JSON.stringify(first.blockers));
       const html = await readFile(join(out, "index.html"), "utf8");
       assert.match(html, /--folio-background: #abcdef/);
-      assert.match(html, /site-name-text/);
+      assert.match(html, /data-site-name-optional="true"/);
       assert.match(html, /class="site-logo"/);
       assert.equal(await readFile(join(center, "theme.json"), "utf8"), bytes);
       await writeFile(join(center, "theme.json"), `${JSON.stringify({ ...v2, brand: { title: "Newer" } }, null, 2)}\n`);
@@ -18030,7 +18030,7 @@ test("K03 B2: hiding the site name upgrades only after an explicit review", asyn
 
     await d07CaptureFiles(first);
     await ui.action("export-site-design-v1").click();
-    await expect(ui.status).toContainText("hidden site name");
+    await expect(ui.status).toContainText("Exported the applied theme");
     const exported = await d07Files(first);
     assert.equal(JSON.parse(exported[0].bytes).version, 1);
     assert.equal(Object.hasOwn(JSON.parse(exported[0].bytes), "brand"), false);

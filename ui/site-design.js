@@ -581,6 +581,7 @@ export const createSiteDesign = ({
 
   const open = async (options = {}) => {
     sessionToken += 1;
+    clearV1Review();
     const token = sessionToken;
     endBusy();
     const next = await getSession?.(options);
@@ -646,7 +647,7 @@ export const createSiteDesign = ({
 
   const close = () => {
     sessionToken += 1;
-    v1Review = null;
+    clearV1Review();
     endBusy();
     hideReview();
     root.querySelector("[data-site-design-frame]")?.remove();
@@ -756,35 +757,68 @@ export const createSiteDesign = ({
   };
 
   let v1Review = null;
-  const folderLogoProblem = async (hash, token) => {
+  let v1Epoch = 0;
+  let v1Pending = false;
+  const v1Panel = () => root.querySelector("[data-site-design-v1-review]");
+  const v1Current = (epoch, token) => epoch === v1Epoch && token === sessionToken && Boolean(session?.ready);
+  const clearV1Review = () => {
+    v1Epoch += 1;
+    v1Review = null;
+    v1Pending = false;
+    const panel = v1Panel();
+    if (!panel) return;
+    panel.hidden = true;
+    const snapshot = panel.querySelector("[data-site-design-v1-snapshot]");
+    const list = panel.querySelector("[data-site-design-v1-losses]");
+    if (snapshot) snapshot.textContent = "";
+    if (list) list.replaceChildren();
+    const confirm = panel.querySelector("[data-action='confirm-site-design-v1']");
+    if (confirm) confirm.disabled = false;
+  };
+  const paintV1Warning = () => {
+    if (!v1Review) return;
+    const unsaved = !sameDesign(currentFields(), v1Review.fields);
+    v1Review.unsaved = unsaved;
+    const snapshot = root.querySelector("[data-site-design-v1-snapshot]");
+    if (!snapshot) return;
+    const limit = v1Review.snapshotOnly
+      ? " This picked folder is a snapshot from when it was opened. A later change on disk is not visible here."
+      : "";
+    snapshot.textContent = `This copy uses the applied theme.json, background ${v1Review.fields.background}.${unsaved ? " Unsaved edits are not included." : ""}${limit}`;
+  };
+  const folderLogoProblem = async (hash, epoch, token) => {
     if (!hash) return "";
     const found = await Promise.resolve(checkLogo?.(session, hash)).catch(() => null);
-    if (token !== sessionToken) return null;
+    if (!v1Current(epoch, token)) return null;
     if (!found || found.state !== "present" || !found.image || found.image.problem) {
       return "The applied logo is missing or unreadable in this center.";
     }
     const decoded = await verifyLogoDecodes(found.image.bytes, { strict: false });
-    if (token !== sessionToken) return null;
+    if (!v1Current(epoch, token)) return null;
     return decoded.ok ? "" : `This image cannot be used as a logo. ${decoded.reason}`;
   };
   const openV1Review = async () => {
-    if (!session?.ready || session.theme?.version !== 2 || busy) return;
+    if (!session?.ready || session.theme?.version !== 2 || busy || v1Pending) return;
+    clearV1Review();
+    const epoch = v1Epoch;
     const token = sessionToken;
     const fields = designFields(session.theme);
-    const problem = await folderLogoProblem(fields.logo, token);
-    if (token !== sessionToken || problem === null) return;
+    const baseline = session.baseline;
+    const snapshotOnly = session.verified !== true;
+    v1Pending = true;
+    const problem = await folderLogoProblem(fields.logo, epoch, token);
+    if (!v1Current(epoch, token) || problem === null) return;
+    v1Pending = false;
     if (problem) {
       showStatus(status, `${problem} The v1 copy was not exported.`);
       return;
     }
     const losses = ["theme format 2"];
     if (fields.showName === false) losses.push("hidden site name");
-    const unsaved = !sameDesign(currentFields(), session.theme);
-    v1Review = { token, fields, digest: session.baseline?.digest || "", unsaved, losses };
-    const panel = root.querySelector("[data-site-design-v1-review]");
-    const snapshot = root.querySelector("[data-site-design-v1-snapshot]");
+    v1Review = { epoch, token, fields, baseline, losses, snapshotOnly, unsaved: false };
+    const panel = v1Panel();
     const list = root.querySelector("[data-site-design-v1-losses]");
-    if (snapshot) snapshot.textContent = `This copy uses the applied theme.json, background ${fields.background}.${unsaved ? " Unsaved edits are not included." : ""}`;
+    paintV1Warning();
     if (list) list.replaceChildren(...losses.map((loss) => {
       const item = document.createElement("li");
       item.textContent = `Leaves out ${loss}.`;
@@ -792,34 +826,43 @@ export const createSiteDesign = ({
     }));
     if (panel) panel.hidden = false;
     showStatus(status, "Review the applied snapshot and the losses before exporting the v1 copy.");
+    panel?.querySelector("[data-action='confirm-site-design-v1']")?.focus({ preventScroll: true });
   };
   const confirmV1Export = async () => {
-    if (!v1Review || v1Review.token !== sessionToken || !session?.ready) return;
+    if (!v1Review || v1Pending || v1Review.epoch !== v1Epoch || v1Review.token !== sessionToken || !session?.ready) return;
     const review = v1Review;
-    const problem = await folderLogoProblem(review.fields.logo, review.token);
-    if (review.token !== sessionToken || problem === null) return;
-    if (problem) {
-      v1Review = null;
-      showStatus(status, `${problem} The v1 copy was not exported.`);
-      return;
-    }
-    if ((session.baseline?.digest || "") !== review.digest || !sameDesign(designFields(session.theme), review.fields)) {
-      v1Review = null;
+    const epoch = review.epoch;
+    const token = review.token;
+    v1Pending = true;
+    const confirm = root.querySelector("[data-action='confirm-site-design-v1']");
+    if (confirm) confirm.disabled = true;
+    const live = await refreshSession?.(session, { peek: true }).catch(() => null);
+    if (!v1Current(epoch, token) || v1Review !== review) return;
+    if (!live?.ready || !baselinesMatch(review.baseline, live.baseline) || !sameDesign(designFields(live.theme || {}), review.fields)) {
+      clearV1Review();
       showStatus(status, "The applied theme changed. Review the v1 copy again. Nothing was exported.");
       return;
     }
-    const hashes = (session.images || []).map((image) => image.hash);
+    const problem = await folderLogoProblem(review.fields.logo, epoch, token);
+    if (!v1Current(epoch, token) || v1Review !== review || problem === null) return;
+    if (problem) {
+      clearV1Review();
+      showStatus(status, `${problem} The v1 copy was not exported.`);
+      return;
+    }
+    const hashes = (live.images || session.images || []).map((image) => image.hash);
     const compiled = compileCenterTheme({ ...review.fields, version: 1, imageHashes: hashes });
     if (review.fields.logo && compiled.theme.logo !== review.fields.logo) {
+      clearV1Review();
       showStatus(status, "The applied logo is missing from this center. The v1 copy was not exported.");
       return;
     }
-    v1Review = null;
-    const panel = root.querySelector("[data-site-design-v1-review]");
-    if (panel) panel.hidden = true;
+    if (!v1Current(epoch, token) || v1Review !== review) return;
+    const unsaved = !sameDesign(currentFields(), review.fields);
+    const limit = review.snapshotOnly ? " This copy uses the folder snapshot from when the folder was opened." : "";
+    clearV1Review();
     downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme-v1.json");
-    const unsaved = review.unsaved ? " Unsaved edits are not included." : "";
-    showStatus(status, `Exported the applied theme as a v1 copy. This copy leaves out ${review.losses.join(" and ")}.${unsaved} The center theme.json is unchanged.`);
+    showStatus(status, `Exported the applied theme as a v1 copy. This copy leaves out ${review.losses.join(" and ")}.${unsaved ? " Unsaved edits are not included." : ""}${limit} The center theme.json is unchanged.`);
   };
 
   const exportFields = (fields, owner = draft) => {
@@ -935,7 +978,8 @@ export const createSiteDesign = ({
     }
     if (reviewed) hideReview();
     applied = false;
-    showStatus(status, "");
+    if (v1Review) paintV1Warning();
+    else showStatus(status, "");
     paintState();
     renderPreview();
   };
@@ -1361,9 +1405,7 @@ export const createSiteDesign = ({
     }
     if (action === "cancel-site-design-v1") {
       event.preventDefault();
-      v1Review = null;
-      const panel = root.querySelector("[data-site-design-v1-review]");
-      if (panel) panel.hidden = true;
+      clearV1Review();
       showStatus(status, "The v1 copy was not exported. The center theme.json is unchanged.");
       return;
     }

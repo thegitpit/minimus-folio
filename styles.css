@@ -6661,6 +6661,10 @@ textarea:focus-visible,
   overflow-wrap: anywhere;
 }
 
+[data-site-design-v1-review]:not([hidden]) ~ [data-site-design-status] {
+  min-height: 2.8em;
+}
+
 .site-design__drafts h2 {
   margin: 0 0 0.4rem;
   font-size: 1rem;

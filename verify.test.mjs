@@ -17377,6 +17377,8 @@ const d07Held = async (page) => {
 const d07ReleaseGate = (page) => page.evaluate(() => window.d07Gate.release());
 const d07CaptureFiles = (page) => page.evaluate(() => {
   window.d07Files = [];
+  if (window.d07CaptureInstalled) return;
+  window.d07CaptureInstalled = true;
   const create = URL.createObjectURL;
   URL.createObjectURL = (blob) => {
     if (blob instanceof Blob && /^application\/(json|zip)/u.test(blob.type)) {
@@ -17666,5 +17668,241 @@ test("D07 follow-up: Download refusal is reachable on a small screen", async (t)
     await ui.action("remove-site-design-logo").tap();
     await ui.action("download-site-design").tap();
     await expect(ui.status).toContainText("Downloaded theme.json");
+  });
+});
+
+const D07_BAD_JPEG = Buffer.from("ffd8ffc00008080001000100ffda000201ffd9", "hex");
+const d07PickedTheme = (logo) => JSON.stringify({
+  version: 1, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo,
+});
+
+const withPickedEngine = async (t, engineName, run) => {
+  const engine = (await import("@playwright/test"))[engineName];
+  const server = createDemoServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => closeListeningServer(server));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await engine.launch({ timeout: 20000, env: { ...process.env, WEBKIT_SKIA_ENABLE_CPU_RENDERING: "1" } }).catch((error) => {
+    if (process.env.CI || !error.message.includes("Executable doesn't exist")) throw error;
+    return null;
+  });
+  if (!browser) return t.skip(`run: pnpm exec playwright install ${engineName}`);
+  t.after(() => closeBrowser(browser));
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true });
+  const problems = [];
+  context.on("page", (page) => page.on("pageerror", (error) => problems.push(error.message)));
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  await page.goto(origin);
+  await run({ context, page, origin });
+  assert.deepEqual(problems, []);
+};
+
+const d07OpenPicked = async (page, folder, logo = "") => {
+  await revealWriterArticles(page);
+  await page.locator('[data-action="articles"]:visible').click();
+  await page.locator("input[webkitdirectory]").first().setInputFiles(folder);
+  await expect(page.locator("[data-writer-title]")).toBeVisible();
+  if (!await page.locator("[data-articles-dialog]").evaluate((dialog) => dialog.open)) {
+    await revealWriterArticles(page);
+    await page.locator('[data-action="articles"]:visible').click();
+  }
+  await expect(page.locator("[data-action='save-center-theme']")).toHaveText("Download theme.json");
+  if (logo) await expect(page.locator("[data-center-theme-logo]")).toHaveValue(logo);
+  else await expect(page.locator("[data-center-theme-background]")).toHaveValue("#f2ead3");
+};
+
+const d07PickedDownload = async (page) => {
+  const button = page.locator("[data-action='save-center-theme']");
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await expect(button).toBeEnabled();
+  return {
+    status: await page.locator("[data-center-theme-status]").textContent(),
+    toast: await page.locator("[data-toast]").textContent(),
+    files: await d07Files(page),
+    background: await page.locator("[data-center-theme-background]").inputValue(),
+    logo: await page.locator("[data-center-theme-logo]").inputValue(),
+  };
+};
+
+const d07HoldPngCheck = (page) => page.evaluate(() => {
+  const orig = Blob.prototype.stream;
+  const gate = new Promise((resolve) => { window.openPickedGate = resolve; });
+  window.pickedHeld = false;
+  window.pickedArmed = true;
+  Blob.prototype.stream = function held() {
+    const stream = orig.call(this);
+    if (!window.pickedArmed || window.pickedHeld) return stream;
+    window.pickedHeld = true;
+    return stream.pipeThrough(new TransformStream({
+      async transform(chunk, ctrl) { await gate; ctrl.enqueue(chunk); },
+    }));
+  };
+});
+
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+  test(`D07 read-only: the Published page and Site Design agree on logos in ${engineName}`, async (t) => {
+    const { valid, invalid } = await d07PngCases();
+    const scratch = await mkdtemp(join(tmpdir(), "folio-picked-"));
+    t.after(() => rm(scratch, { recursive: true, force: true }));
+    await withPickedEngine(t, engineName, async ({ page }) => {
+      for (const [label, bytes] of Object.entries({ valid: valid.rgba, invalid: invalid.filter, decode: D07_BAD_JPEG, legacy: D07_GIF })) {
+        const folder = join(scratch, label);
+        const hash = d07Hash(bytes);
+        await cp(resolve("demo/sample-center"), folder, { recursive: true });
+        await writeFile(join(folder, "images", hash), bytes);
+        await writeFile(join(folder, "theme.json"), d07PickedTheme(hash));
+        await d07OpenPicked(page, folder, hash);
+        await d07CaptureFiles(page);
+        await page.locator("[data-center-theme-background]").fill("#abcdef");
+        await expect(page.locator("[data-center-theme-logo]")).toHaveValue(hash);
+        const result = await d07PickedDownload(page);
+        if (label === "valid" || label === "legacy") {
+          assert.equal(result.files.length, 1, label);
+          assert.equal(result.files[0].type, "application/json");
+          assert.equal(JSON.parse(result.files[0].bytes).logo, hash);
+          assert.equal(JSON.parse(result.files[0].bytes).background, "#abcdef");
+          assert.match(result.status, /Downloaded theme\.json/);
+        } else {
+          assert.deepEqual(result.files, [], label);
+          assert.match(result.status, /Nothing was downloaded/);
+          assert.match(result.status, /Choose another logo or remove it/);
+          assert.doesNotMatch(result.toast || "", /Downloaded theme\.json/);
+          assert.equal(result.background, "#abcdef");
+        }
+        assert.equal(await readFile(join(folder, "theme.json"), "utf8"), d07PickedTheme(hash));
+        await page.locator("[data-action='choose-center-theme-logo']").click();
+        const design = page.locator("[data-site-design]");
+        await expect(design).toBeVisible();
+        await d07CaptureFiles(page);
+        await design.getByRole("button", { name: "Download theme.json", exact: true }).click();
+        await expect(design.locator("[data-site-design-status]")).toBeVisible();
+        const designFiles = await d07Files(page);
+        if (label === "valid" || label === "legacy") assert.equal(designFiles.length, 1, label);
+        else {
+          assert.deepEqual(designFiles, [], label);
+          await design.locator("[data-action='remove-site-design-logo']").click();
+          await design.getByRole("button", { name: "Download theme.json", exact: true }).click();
+          await expect(design.locator("[data-site-design-status]")).toContainText("Downloaded theme.json");
+          assert.equal(JSON.parse((await d07Files(page)).at(-1).bytes).logo, "");
+        }
+        await design.locator("[data-site-design-back]").click();
+        await page.locator("[data-articles-dialog]").evaluate((dialog) => dialog.close());
+      }
+    });
+  });
+
+  test(`D07 read-only: a newer Published page edit is kept in ${engineName}`, async (t) => {
+    const { valid } = await d07PngCases();
+    const scratch = await mkdtemp(join(tmpdir(), "folio-picked-edit-"));
+    t.after(() => rm(scratch, { recursive: true, force: true }));
+    const hash = d07Hash(valid.rgba);
+    const folder = join(scratch, "center");
+    await cp(resolve("demo/sample-center"), folder, { recursive: true });
+    await writeFile(join(folder, "images", hash), valid.rgba);
+    await writeFile(join(folder, "theme.json"), d07PickedTheme(hash));
+    await withPickedEngine(t, engineName, async ({ page }) => {
+      await d07OpenPicked(page, folder, hash);
+      await d07CaptureFiles(page);
+      await page.locator("[data-center-theme-background]").fill("#abcdef");
+      await d07HoldPngCheck(page);
+      await page.locator("[data-action='save-center-theme']").click();
+      await page.waitForFunction(() => window.pickedHeld === true);
+      await page.locator("[data-center-theme-background]").fill("#123456");
+      await page.evaluate(() => window.openPickedGate());
+      await expect(page.locator("[data-action='save-center-theme']")).toBeEnabled();
+      assert.equal(await page.locator("[data-center-theme-background]").inputValue(), "#123456");
+      assert.deepEqual(await d07Files(page), []);
+      await expect(page.locator("[data-center-theme-status]")).toContainText("Download again");
+      assert.doesNotMatch(await page.locator("[data-toast]").textContent() || "", /Downloaded theme\.json/);
+      const retry = await d07PickedDownload(page);
+      assert.equal(retry.files.length, 1);
+      assert.equal(JSON.parse(retry.files[0].bytes).background, "#123456");
+      assert.equal(retry.background, "#123456");
+      assert.equal(await readFile(join(folder, "theme.json"), "utf8"), d07PickedTheme(hash));
+    });
+  });
+}
+
+test("D07 read-only: a delayed Published page check stops on close or folder switch", async (t) => {
+  const { valid } = await d07PngCases();
+  const scratch = await mkdtemp(join(tmpdir(), "folio-picked-stop-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const hash = d07Hash(valid.rgba);
+  const first = join(scratch, "first");
+  const second = join(scratch, "second");
+  for (const folder of [first, second]) {
+    await cp(resolve("demo/sample-center"), folder, { recursive: true });
+    await writeFile(join(folder, "images", hash), valid.rgba);
+    await writeFile(join(folder, "theme.json"), d07PickedTheme(hash));
+  }
+  await withPickedEngine(t, "chromium", async ({ page }) => {
+    await d07OpenPicked(page, first, hash);
+    await d07CaptureFiles(page);
+    await page.locator("[data-center-theme-background]").fill("#abcdef");
+    await d07HoldPngCheck(page);
+    await page.locator("[data-action='save-center-theme']").click();
+    await page.waitForFunction(() => window.pickedHeld === true);
+    await page.locator("[data-articles-dialog]").evaluate((dialog) => dialog.close());
+    await page.evaluate(() => window.openPickedGate());
+    await expect(page.locator("[data-action='save-center-theme']")).toBeEnabled();
+    assert.deepEqual(await d07Files(page), []);
+    await d07OpenPicked(page, first, hash);
+    assert.equal(await page.locator("[data-center-theme-background]").inputValue(), "#f2ead3");
+    await d07CaptureFiles(page);
+    await page.locator("[data-center-theme-background]").fill("#abcdef");
+    await d07HoldPngCheck(page);
+    await page.locator("[data-action='save-center-theme']").click();
+    await page.waitForFunction(() => window.pickedHeld === true);
+    await page.locator("input[webkitdirectory]").first().setInputFiles(second);
+    await expect(page.locator("[data-writer-title]")).toBeVisible();
+    await page.evaluate(() => window.openPickedGate());
+    await expect(page.locator("[data-action='save-center-theme']")).toBeEnabled();
+    assert.deepEqual(await d07Files(page), []);
+    if (!await page.locator("[data-articles-dialog]").evaluate((dialog) => dialog.open)) {
+      await revealWriterArticles(page);
+      await page.locator('[data-action="articles"]:visible').click();
+    }
+    await expect(page.locator("[data-center-theme-background]")).toHaveValue("#f2ead3");
+  });
+});
+
+test("D07 read-only: draft export and original-file rescue stay separate from install", async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), "folio-picked-rescue-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const folder = join(scratch, "center");
+  const hash = d07Hash(D07_BAD_JPEG);
+  await cp(resolve("demo/sample-center"), folder, { recursive: true });
+  await writeFile(join(folder, "images", hash), D07_BAD_JPEG);
+  await writeFile(join(folder, "theme.json"), "{");
+  await withPickedEngine(t, "chromium", async ({ page }) => {
+    await d07OpenPicked(page, folder);
+    await expect(page.locator("[data-center-theme-note]")).toContainText("cannot be replaced");
+    await d07CaptureFiles(page);
+    const rescued = await d07PickedDownload(page);
+    assert.equal(rescued.files.length, 1);
+    assert.equal(rescued.files[0].bytes.toString(), "{");
+    assert.match(rescued.status, /not ready to install/);
+    assert.doesNotMatch(rescued.status, /Place the file beside catalog\.json/);
+  });
+  const usable = join(scratch, "usable");
+  await cp(resolve("demo/sample-center"), usable, { recursive: true });
+  await writeFile(join(usable, "images", hash), D07_BAD_JPEG);
+  await writeFile(join(usable, "theme.json"), d07PickedTheme(hash));
+  await withPickedEngine(t, "chromium", async ({ page }) => {
+    await d07OpenPicked(page, usable, hash);
+    await page.locator("[data-action='open-site-design']").click();
+    const design = page.locator("[data-site-design]");
+    await expect(design).toBeVisible();
+    await design.locator("[data-site-design-background]").fill("#abcdef");
+    await design.getByRole("button", { name: "Save draft", exact: true }).click();
+    await expect(design.locator("[data-site-design-status]")).toContainText(/draft/i);
+    await d07CaptureFiles(page);
+    await design.locator("[data-site-design-export]").click();
+    await expect(design.locator("[data-site-design-status]")).toBeVisible();
+    const exported = await d07Files(page);
+    assert.equal(exported.length, 1);
+    assert.match(await design.locator("[data-site-design-status]").textContent(), /draft|private|not.*install/i);
   });
 });

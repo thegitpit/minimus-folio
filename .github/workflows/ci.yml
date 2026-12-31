@@ -1,8 +1,7 @@
 name: CI
 
+# A push to main runs these jobs once, from pages.yml.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_call:
 

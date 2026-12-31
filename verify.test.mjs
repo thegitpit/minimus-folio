@@ -9069,6 +9069,30 @@ test("A help center can link back to the site it belongs to", async () => {
   });
 });
 
+test("Every page of a help center names an icon only when the publisher is given one", async () => {
+  await withPublishDirs(async (center, out) => {
+    const article = (path) => ({ id: "share", path, title: "Share a note", body: "Copy the link.", category: "Guides" });
+    const icons = async (site) => Object.fromEntries(await Promise.all((await publicFiles(site)).filter((file) => file.endsWith(".html"))
+      .map(async (file) => [file, (await readFile(join(site, file), "utf8")).match(/<link rel="icon"[^>]*>/gu) || []])));
+    const pages = ["404.html", "categories/guides/index.html", "guides/share/index.html", "help/share/index.html", "index.html"];
+    // The second address leaves a page behind at the first one.
+    await writeCenterArticles(center, [article("/help/share")]);
+    await publishCenter({ center, out });
+    await writeCenterArticles(center, [article("/guides/share")]);
+    assert.deepEqual((await publishCenter({ center, out })).blockers, []);
+    assert.deepEqual(await icons(out), Object.fromEntries(pages.map((file) => [file, []])));
+    assert.deepEqual((await publishCenter({ center, out, iconHref: '/a"b/mark.svg' })).blockers, []);
+    assert.deepEqual(await icons(out), Object.fromEntries(pages.map((file) => [file, ['<link rel="icon" href="/a&quot;b/mark.svg">']])));
+  });
+});
+
+test("Static help centers name an icon that is in the build", async () => {
+  const icon = (await readFile(join(root, "help/index.html"), "utf8")).match(/<link rel="icon" href="\/([^"]+)">/u)?.[1];
+  assert.ok((await publicFiles(root)).includes(icon), icon);
+  // GitHub Pages serves the same build one folder down.
+  assert.ok((await readFile(".github/workflows/pages.yml", "utf8")).includes(`iconHref: "/minimus-folio/${icon}",`));
+});
+
 test("Publish the public directory records a missing sidecar without an image src", async () => {
   const missingHash = createHash("sha256").update("missing-sidecar").digest("hex");
   await withPublishDirs(async (center, out) => {

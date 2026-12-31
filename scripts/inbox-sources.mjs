@@ -514,3 +514,294 @@ export const splitChangelog = (raw) => {
   flush();
   return sections;
 };
+
+const catalogPathFromUrl = (value) => {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  let path = text;
+  try {
+    path = text.startsWith("/") ? text.split("?")[0].split("#")[0] : new URL(text).pathname;
+  } catch {
+    return "";
+  }
+  path = path.replace(/\/+$/u, "");
+  return /^\/[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/u.test(path) ? path : "";
+};
+
+const htmlOrMarkdownBlocks = (html, markdown) => {
+  const body = String(html || "").trim();
+  if (body) return htmlBlocks(body);
+  const text = String(markdown || "").trim();
+  if (!text) return [];
+  return text.split(/\n{2,}/u).map((part) => part.replace(/\s+/gu, " ").trim()).filter(Boolean)
+    .map((part) => ({ type: "paragraph", text: part }));
+};
+
+const keptArticle = (title, blocks, extra = {}) => {
+  if (!blocks.some((block) => block.type !== "image" && block.text)) return null;
+  return { title: String(title || "Untitled article").slice(0, 240), blocks, ...extra };
+};
+
+const parseJson = (raw, error) => {
+  try {
+    return { ok: true, value: JSON.parse(String(raw || "")) };
+  } catch {
+    return { ok: false, error };
+  }
+};
+
+const intercomArticles = (parsed) => {
+  if (!parsed || typeof parsed !== "object") return null;
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed.type === "article" || (parsed.title && (parsed.body != null || parsed.body_markdown != null) && parsed.state)) {
+    return [parsed];
+  }
+  if (Array.isArray(parsed.data) && (parsed.type === "list" || parsed.data.some((item) => item?.type === "article"))) {
+    return parsed.data;
+  }
+  if (Array.isArray(parsed.articles) && parsed.articles.some((item) => item?.type === "article" || item?.state)) {
+    return parsed.articles;
+  }
+  return null;
+};
+
+export const looksLikeIntercomExport = (raw) => {
+  const parsed = parseJson(raw, "");
+  return parsed.ok && Boolean(intercomArticles(parsed.value)?.some((article) => article && (article.type === "article" || article.state)));
+};
+
+export const readIntercomExport = (raw) => {
+  const parsed = parseJson(raw, "This JSON file is not an Intercom article export.");
+  if (!parsed.ok) return parsed;
+  const articles = intercomArticles(parsed.value);
+  if (!articles) return { ok: false, error: "This JSON file is not an Intercom article export." };
+  const kept = [];
+  let skippedDrafts = 0;
+  let missingBody = 0;
+  for (const article of articles) {
+    if (!article || typeof article !== "object") continue;
+    if (article.state === "draft") {
+      skippedDrafts += 1;
+      continue;
+    }
+    const blocks = htmlOrMarkdownBlocks(article.body, article.body_markdown);
+    if (!blocks.length) {
+      missingBody += 1;
+      continue;
+    }
+    const item = keptArticle(article.title, blocks, {
+      id: article.id,
+      movedFrom: catalogPathFromUrl(article.url),
+    });
+    if (item) kept.push(item);
+  }
+  if (!kept.length) {
+    return {
+      ok: false,
+      error: missingBody
+        ? "This Intercom export has no article body. Save each article, not only the list."
+        : "This Intercom export has no published article.",
+    };
+  }
+  return { ok: true, articles: kept, skippedDrafts };
+};
+
+const helpScoutArticles = (parsed) => {
+  if (!parsed || typeof parsed !== "object") return null;
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed.article && typeof parsed.article === "object") return [parsed.article];
+  if (Array.isArray(parsed.articles)) return parsed.articles;
+  if (Array.isArray(parsed.articles?.items)) return parsed.articles.items;
+  if (parsed.name && (parsed.text != null || parsed.publicUrl || parsed.collectionId)) return [parsed];
+  return null;
+};
+
+export const looksLikeHelpScoutExport = (raw) => {
+  const parsed = parseJson(raw, "");
+  if (!parsed.ok) return false;
+  const articles = helpScoutArticles(parsed.value);
+  return Boolean(articles?.some((article) => article && (article.text != null || article.publicUrl || article.collectionId) && (article.name || article.slug)));
+};
+
+export const readHelpScoutExport = (raw) => {
+  const parsed = parseJson(raw, "This JSON file is not a Help Scout article export.");
+  if (!parsed.ok) return parsed;
+  const articles = helpScoutArticles(parsed.value);
+  if (!articles) return { ok: false, error: "This JSON file is not a Help Scout article export." };
+  const kept = [];
+  let skippedDrafts = 0;
+  let missingBody = 0;
+  for (const article of articles) {
+    if (!article || typeof article !== "object") continue;
+    if (article.status === "notpublished") {
+      skippedDrafts += 1;
+      continue;
+    }
+    const text = String(article.text || "");
+    if (!text.trim()) {
+      missingBody += 1;
+      continue;
+    }
+    const blocks = /<[a-z][\s\S]*>/iu.test(text) ? htmlBlocks(text) : [{ type: "paragraph", text: text.replace(/\s+/gu, " ").trim() }];
+    const item = keptArticle(article.name || article.title, blocks, {
+      id: article.id || article.number || article.slug,
+      movedFrom: catalogPathFromUrl(article.publicUrl),
+    });
+    if (item) kept.push(item);
+  }
+  if (!kept.length) {
+    return {
+      ok: false,
+      error: missingBody
+        ? "This Help Scout export has no article text. Save each article, not only the list."
+        : "This Help Scout export has no published article.",
+    };
+  }
+  return { ok: true, articles: kept, skippedDrafts };
+};
+
+const zipPath = (name) => String(name || "").replaceAll("\\", "/").replace(/^\.\//u, "");
+
+const gitBookRoot = (files) => {
+  const names = [...files.keys()].map(zipPath);
+  const summary = names.find((name) => /(^|\/)SUMMARY\.md$/iu.test(name));
+  if (summary) return summary.includes("/") ? summary.slice(0, summary.lastIndexOf("/") + 1) : "";
+  const yaml = names.find((name) => /(^|\/)\.gitbook\.yaml$/iu.test(name));
+  if (yaml) return yaml.includes("/") ? yaml.slice(0, yaml.lastIndexOf("/") + 1) : "";
+  return null;
+};
+
+export const looksLikeGitBookFiles = (files) => gitBookRoot(filesByPath(files)) != null;
+
+export const gitBookOwnedFiles = (input) => {
+  const files = filesByPath(input);
+  const root = gitBookRoot(files);
+  if (root == null) return [];
+  const listed = files.has(`${root}SUMMARY.md`)
+    ? summaryPages(files.get(`${root}SUMMARY.md`).toString("utf8"), root).map((page) => page.file)
+    : [...files.keys()].filter((name) => name.startsWith(root) && /\.md$/iu.test(name) && !/^SUMMARY\.md$/iu.test(name.slice(root.length)));
+  return [...new Set([`${root}SUMMARY.md`, ...listed])];
+};
+
+const joinZip = (root, relative) => {
+  const parts = [];
+  for (const segment of `${root}${String(relative || "").replace(/^\.\//u, "")}`.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") parts.pop();
+    else parts.push(segment);
+  }
+  return parts.join("/");
+};
+
+const gitBookMarkdown = (raw) => String(raw || "")
+  .replace(/\{%\s*hint\b[^%]*%\}/giu, "")
+  .replace(/\{%\s*endhint\s*%\}/giu, "")
+  .replace(/\{%\s*embed\b[^%]*url=["']([^"']+)["'][^%]*%\}/giu, "\n\n$1\n\n")
+  .replace(/<img\b[^>]*>/giu, (tag) => {
+    const src = attr(tag, "src");
+    const alt = attr(tag, "alt") || "Image";
+    return src ? `\n\n![${alt}](${src})\n\n` : "";
+  });
+
+const summaryPages = (raw, root) => {
+  const pages = [];
+  let category = "";
+  for (const line of String(raw || "").replace(/\r\n?/gu, "\n").split("\n")) {
+    const group = /^##\s+(.+?)\s*$/u.exec(line);
+    if (group) {
+      category = group[1].replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1").trim();
+      continue;
+    }
+    const link = /^\s*[-*+]\s+\[([^\]]+)\]\(([^)]+)\)/u.exec(line);
+    if (!link) continue;
+    const href = link[2].trim().split(/\s+/u)[0].replace(/^<|>$/gu, "");
+    if (!href || /^https?:/iu.test(href) || href.startsWith("//") || href.startsWith("#")) continue;
+    pages.push({ title: link[1].trim(), file: joinZip(root, href.split("#")[0]), category });
+  }
+  return pages;
+};
+
+const yamlRedirects = (raw) => {
+  const redirects = [];
+  let inRedirects = false;
+  for (const line of String(raw || "").replace(/\r\n?/gu, "\n").split("\n")) {
+    if (/^redirects\s*:/u.test(line)) {
+      inRedirects = true;
+      continue;
+    }
+    if (inRedirects && /^\S/u.test(line) && !/^\s/u.test(line)) break;
+    if (!inRedirects) continue;
+    const match = /^\s+([^:#][^:]*):\s*(.+?)\s*$/u.exec(line);
+    if (!match) continue;
+    redirects.push({ from: unquote(match[1]).replace(/^\.\//u, ""), to: unquote(match[2]).replace(/^\.\//u, "") });
+  }
+  return redirects;
+};
+
+const gitBookMovedFrom = (file, root, redirects) => {
+  const relative = file.startsWith(root) ? file.slice(root.length) : file;
+  const paths = [];
+  const page = `/${relative.replace(/\.md$/iu, "").replace(/\/README$/iu, "").replace(/\/index$/iu, "")}`.replace(/\/+$/u, "") || "/";
+  const catalog = catalogPathFromUrl(page === "/" ? "" : page);
+  if (catalog) paths.push(catalog);
+  for (const redirect of redirects) {
+    const target = joinZip(root, redirect.to);
+    if (target !== file && target !== relative) continue;
+    const from = catalogPathFromUrl(redirect.from.startsWith("/") ? redirect.from : `/${redirect.from.replace(/\.md$/iu, "")}`);
+    if (from) paths.push(from);
+  }
+  return [...new Set(paths)];
+};
+
+const filesByPath = (files) => {
+  const mapped = new Map();
+  for (const [name, content] of files) mapped.set(zipPath(name), content);
+  return mapped;
+};
+
+export const readGitBookExport = (input) => {
+  const files = filesByPath(input);
+  const root = gitBookRoot(files);
+  if (root == null) return { ok: false, error: "This export has no GitBook SUMMARY.md." };
+  const listed = files.has(`${root}SUMMARY.md`)
+    ? summaryPages(files.get(`${root}SUMMARY.md`).toString("utf8"), root)
+    : [];
+  const markdownNames = [...files.keys()].filter((name) => {
+    if (!name.startsWith(root) || !/\.md$/iu.test(name)) return false;
+    const local = name.slice(root.length);
+    return local && !/^SUMMARY\.md$/iu.test(local) && !local.startsWith(".gitbook/");
+  });
+  const order = listed.length ? listed : markdownNames.map((file) => ({ title: "", file, category: "" }));
+  const redirects = files.has(`${root}.gitbook.yaml`) ? yamlRedirects(files.get(`${root}.gitbook.yaml`).toString("utf8")) : [];
+  const pages = [];
+  const seen = new Set();
+  for (const entry of order) {
+    const file = zipPath(entry.file);
+    if (!file || seen.has(file)) continue;
+    seen.add(file);
+    const content = files.get(file);
+    if (!content) continue;
+    const markdown = gitBookMarkdown(content.toString("utf8"));
+    if (!markdown.trim()) continue;
+    pages.push({
+      title: entry.title,
+      file,
+      category: entry.category || "",
+      markdown,
+      movedFrom: gitBookMovedFrom(file, root, redirects),
+    });
+  }
+  if (!pages.length) return { ok: false, error: "This GitBook export has no page." };
+  return { ok: true, pages, files, root };
+};
+
+export const resolveExportImage = (input, pageFile, src) => {
+  if (!src || /^https?:/iu.test(src) || src.startsWith("//")) return null;
+  const files = input instanceof Map && [...input.keys()].every((name) => zipPath(name) === name) ? input : filesByPath(input);
+  let decoded = src.split("?")[0].split("#")[0];
+  try { decoded = decodeURIComponent(decoded); } catch { /* keep the literal path */ }
+  const dir = pageFile.includes("/") ? pageFile.slice(0, pageFile.lastIndexOf("/") + 1) : "";
+  const path = joinZip(dir, decoded);
+  const media = files.get(path);
+  return media ? { path, bytes: media, filename: path.split("/").at(-1) || "image.png" } : null;
+};

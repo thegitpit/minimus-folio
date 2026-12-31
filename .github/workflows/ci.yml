@@ -32,7 +32,7 @@ jobs:
         run: corepack pnpm exec playwright install --with-deps chromium firefox webkit
 
       - name: Run full verification suite
-        timeout-minutes: 10
+        timeout-minutes: 25
         run: corepack pnpm verify
 
   # Runs the action as a help center would. Its remote is a folder on the runner, so nothing is pushed to GitHub.

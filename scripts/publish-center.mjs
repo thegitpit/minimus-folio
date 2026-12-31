@@ -784,9 +784,12 @@ const themeFont = (font) => (
   font === "sans" ? "system-ui, sans-serif" : 'Georgia, "Times New Roman", serif'
 );
 
+// Without an icon address a page has no tag, so the browser uses the icon at the root of the site's own domain.
+const iconLink = (iconHref) => (iconHref ? `<link rel="icon" href="${escapeHTML(iconHref)}">\n` : "");
+
 const renderPage = ({
   title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, siteLinks = [], crumbs = [],
-  theme = DEFAULT_THEME, logoSrc = "",
+  theme = DEFAULT_THEME, logoSrc = "", iconHref = "",
   lang = "en", description = "", canonical = "", listed = true,
 }) => {
   const logo = logoSrc
@@ -813,7 +816,7 @@ const renderPage = ({
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
 <title>${escapeHTML(title)}</title>
-${descriptionTag}${canonicalTag}${robots}${openGraph}
+${iconLink(iconHref)}${descriptionTag}${canonicalTag}${robots}${openGraph}
 <style>
   :root { --folio-background: ${theme.background}; --folio-text: ${theme.text}; --folio-link: ${theme.link}; --folio-font: ${themeFont(theme.font)}; }
   body { margin: 0; background: var(--folio-background); color: var(--folio-text); font: 1.05rem/1.5 var(--folio-font); }
@@ -888,14 +891,14 @@ ${main}
 const MOVED_SCRIPT = `const link = document.querySelector("link[rel=canonical]");
 if (link && location.hash) location.replace(link.href + location.hash);
 `;
-const renderMoved = ({ title, siteTitle, href, scriptSrc, lang }) => `<!doctype html>
+const renderMoved = ({ title, siteTitle, href, scriptSrc, lang, iconHref = "" }) => `<!doctype html>
 <html lang="${escapeHTML(lang)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
 <title>${escapeHTML(title)} · ${escapeHTML(siteTitle)}</title>
-<link rel="canonical" href="${escapeHTML(href)}">
+${iconLink(iconHref)}<link rel="canonical" href="${escapeHTML(href)}">
 <meta name="robots" content="noindex">
 <script src="${escapeHTML(scriptSrc)}"></script>
 <meta http-equiv="refresh" content="0; url=${escapeHTML(href)}">
@@ -1466,7 +1469,7 @@ const renderPreviewFigure = (article, context) => {
 
 const renderPublicSite = ({
   published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, siteLinks = [], locale = "",
-  description = "", theme = DEFAULT_THEME, logoFile = "", addressable = [], moved = [],
+  description = "", theme = DEFAULT_THEME, logoFile = "", iconHref = "", addressable = [], moved = [],
 }) => {
   const files = new Map();
   const articleReferences = [];
@@ -1541,6 +1544,7 @@ ${body}`;
         { title: article.title }],
       theme,
       logoSrc,
+      iconHref,
       lang,
       description: articleLead(article.document),
       canonical: article.href,
@@ -1564,6 +1568,7 @@ ${body}`;
       crumbs: [homeCrumb, { title: name }],
       theme,
       logoSrc,
+      iconHref,
       lang,
       description: clipDescription(categoryDescriptions.get(name) || ""),
       canonical: categoryHref(base, slug),
@@ -1592,6 +1597,7 @@ ${body}`;
     siteLinks,
     theme,
     logoSrc,
+    iconHref,
     lang,
     description,
     canonical: homeHref,
@@ -1607,12 +1613,13 @@ ${body}`;
     siteLinks,
     theme,
     logoSrc,
+    iconHref,
     lang,
     listed: false,
   }));
   if (moved.length) add("moved.js", MOVED_SCRIPT);
   for (const { file, to, title } of moved) {
-    add(file, renderMoved({ title, siteTitle, href: to, scriptSrc: siteFileHref(base, "moved.js"), lang }));
+    add(file, renderMoved({ title, siteTitle, href: to, scriptSrc: siteFileHref(base, "moved.js"), lang, iconHref }));
   }
   add("search-index.js", renderSearchScript(published));
   // lastmod is the published article stamp. Home and category rows use the latest stamp of the articles they list.
@@ -1769,6 +1776,7 @@ const readLivePages = async ({ centerRoot, outRoot, manifest, base }) => {
 
 export const publishCenter = async ({
   center, out, base = "/", check = false, requireApproval = false, blockOnWarnings = false, allowRemovals = false, verifyStaged,
+  iconHref = "",
 }) => {
   const normalizedBase = normalizeBase(base);
   const centerRoot = await realpath(center);
@@ -1854,6 +1862,7 @@ export const publishCenter = async ({
       description,
       theme,
       logoFile,
+      iconHref,
       // A related link names the page readers can open, so a held article keeps its public title and address. The
       // pages come last, because an article whose review file is damaged is not addressable by its catalog row.
       addressable: [...addressable.filter(({ id }) => !pages.has(id)), ...pages.values()],

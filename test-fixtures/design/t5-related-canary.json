@@ -1,0 +1,13 @@
+{
+  "case": "T5",
+  "canary": "NEVER-SHOW-092",
+  "sourceId": "folio-save-a-draft",
+  "unpublishedId": "folio-review-a-draft",
+  "warningReason": "target is not publishable",
+  "presentInPublishedGuide": false,
+  "presentInArticlesJson": false,
+  "presentInPublicBytes": false,
+  "presentInSearch": false,
+  "presentInSitemap": false,
+  "unpublishedPageWritten": false
+}

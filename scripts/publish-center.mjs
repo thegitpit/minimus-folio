@@ -1,23 +1,46 @@
-import { patternLines, searchContent } from "./search-content.js";
+import { searchContent } from "./search-content.js";
 export { searchContent };
 import { createHash, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { hostname, uptime } from "node:os";
+import { inflateSync } from "node:zlib";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { canonicalJSONString, contentFingerprint } from "./canonical-json.js";
+import { THEME_DEFAULTS, decodeTheme, resolveTheme } from "./site-theme.js";
+import { inspectIconImage, inspectLogoImage, PNG_DECODE_LIMIT, pngData, pngDecodedLength, pngScanlinesValid } from "./logo-image.js";
+import {
+  NO_MATCH_MESSAGE,
+  PAGE_CSP,
+  escapeHTML,
+  renderReaderFrame,
+  themeLayout,
+} from "./reader-frame.js";
+import {
+  PATTERN_REFERENCE_ID as SHARED_PATTERN_REFERENCE_ID,
+  articleLead,
+  categoryHref,
+  clipDescription,
+  joinBase,
+  publicArticleBlocks,
+  publishedLink,
+  renderArticleMain,
+  renderBlocks,
+  renderCategoryMain,
+  renderHomeMain,
+  renderRelatedArticles,
+  siteFileHref,
+  updatedStamp,
+} from "./reader-content.js";
 import { documentPlainText, publicationCanonicalJSON, publicationContent, relatedNames, SEARCH_DRAFT_STUB } from "./publication-revision.js";
 import {
   parseScreenshotSlots,
-  PREVIEW_FIGURE_ALT,
-  previewFigureContent,
-  previewFigureSlot,
   revisionScreenshots,
   slotsForArticle,
 } from "./screenshot-slot.js";
 
-const PAGE_CSP = "default-src 'self'; base-uri 'none'; connect-src 'none'; form-action 'none'; img-src 'self' data: blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'";
-const NO_MATCH_MESSAGE = "No articles match that search.";
+export const PATTERN_REFERENCE_ID = SHARED_PATTERN_REFERENCE_ID;
+
 const CATALOG_PATH = /^\/[A-Za-z0-9]+(?:[/-][A-Za-z0-9]+)*$/u;
 const CENTER_ID = /^[a-z0-9-]+$/u;
 const IMAGE_HASH = /^[a-f0-9]{64}$/u;
@@ -28,13 +51,6 @@ const SITE_FORMAT = "minimus-folio-public-site.v1";
 const HOST_FILES = new Map([[".git", ["file", "directory"]], ["CNAME", ["file"]], [".nojekyll", ["file"]]]);
 // macOS writes this file when a person opens the folder.
 const FINDER_FILE = ".DS_Store";
-export const PATTERN_REFERENCE_ID = "inbox-section-pattern-reference";
-
-const escapeHTML = (value) => String(value ?? "")
-  .replaceAll("&", "&amp;")
-  .replaceAll("<", "&lt;")
-  .replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;");
 
 const normalizeBase = (value) => {
   const trimmed = String(value ?? "").trim();
@@ -45,54 +61,7 @@ const normalizeBase = (value) => {
   return trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
 };
 
-const pathHead = (value) => {
-  const text = String(value ?? "");
-  const end = text.search(/[?#]/u);
-  return end === -1 ? text : text.slice(0, end);
-};
-
-const repeatedBase = (base, catalogPath) => {
-  if (base === "/") return false;
-  const prefix = base.slice(0, -1);
-  const pathname = pathHead(catalogPath);
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
-};
-
-const joinBase = (base, catalogPath) => {
-  const suffix = catalogPath.startsWith("/") ? catalogPath : `/${catalogPath}`;
-  if (repeatedBase(base, suffix)) return suffix;
-  const prefix = base === "/" ? "" : base.slice(0, -1);
-  return `${prefix}${suffix}`;
-};
-
 const supportConfidenceBlocksPublish = (raw) => raw?.profile === "support" && raw?.confidence !== "validated";
-
-const clipDescription = (value) => {
-  const text = String(value || "").replace(/\s+/gu, " ").trim();
-  if (!text || /[\u0000-\u001f\u007f]/u.test(text)) return "";
-  if (text.length <= 160) return text;
-  const sliced = text.slice(0, 157);
-  const space = sliced.lastIndexOf(" ");
-  const cut = space >= 80 ? sliced.slice(0, space) : sliced;
-  return `${cut.trimEnd()}...`;
-};
-
-const plainNode = (node) => {
-  if (!node || typeof node !== "object") return "";
-  if (node.type === "text") return String(node.text || "");
-  if (node.type === "hardBreak") return " ";
-  return (Array.isArray(node.content) ? node.content : []).map(plainNode).join(node.type === "paragraph" ? "" : " ");
-};
-
-const articleLead = (document) => {
-  const content = Array.isArray(document?.content) ? document.content : [];
-  for (const node of content) {
-    if (!node || node.type === "heading" || node.attrs?.templateGuidance === true) continue;
-    const text = plainNode(node).replace(/\s+/gu, " ").trim();
-    if (text) return clipDescription(text);
-  }
-  return "";
-};
 
 const normalizeCatalogPath = (value) => {
   const path = String(value ?? "").trim().replace(/\/+$/u, "");
@@ -107,12 +76,6 @@ const categorySlug = (name) => String(name ?? "")
   .toLowerCase()
   .replace(/[^a-z0-9]+/gu, "-")
   .replace(/^-+|-+$/gu, "");
-
-// Some hosts add a slash to the end of a page address and some do not, so an address
-// relative to the page would point to a different place on each.
-const siteFileHref = (base, file) => `${base}${file}`;
-
-const categoryHref = (base, slug) => siteFileHref(base, `categories/${slug}`);
 
 const insideDirectory = (parent, child) => {
   const boundary = parent.endsWith(sep) ? parent : `${parent}${sep}`;
@@ -139,180 +102,6 @@ export const imageExtension = (bytes) => {
     && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
   ) return "webp";
   return "bin";
-};
-
-const updatedStamp = (value) => {
-  const text = String(value ?? "").trim();
-  const parsed = Date.parse(text);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : "";
-};
-
-const publishedLink = (href, base) => {
-  const value = String(href ?? "").trim();
-  if (!value || /[\s\u0000-\u001f]/u.test(value) || value.startsWith("//")) return "";
-  if (value.startsWith("#") || value.startsWith("?") || value.startsWith("./") || value.startsWith("../")) return value;
-  if (value.startsWith("/")) return joinBase(base, value);
-  if (/^(?:mailto|tel):.+/iu.test(value)) return value;
-  if (/^https?:\/\//iu.test(value)) {
-    try {
-      const parsed = new URL(value);
-      if (parsed.hostname && ["http:", "https:"].includes(parsed.protocol)) return value;
-    } catch {
-      return "";
-    }
-    return "";
-  }
-  if (/^[a-z][a-z0-9+.-]*:/iu.test(value)) return "";
-  return value;
-};
-
-const renderInline = (nodes, { base, links }) => {
-  if (!Array.isArray(nodes)) return "";
-  let previousLink;
-  return nodes.map((node, index) => {
-    if (!node || typeof node !== "object") return "";
-    if (node.type === "hardBreak") return "<br>";
-    if (node.type !== "text") return escapeHTML(node.text || "");
-    const label = String(node.text || "");
-    let text = escapeHTML(label);
-    for (const mark of Array.isArray(node.marks) ? node.marks : []) {
-      if (mark?.type === "bold" || mark?.type === "strong") text = `<strong>${text}</strong>`;
-      else if (mark?.type === "italic" || mark?.type === "em") text = `<em>${text}</em>`;
-      else if (mark?.type === "underline") text = `<u>${text}</u>`;
-      else if (mark?.type === "code") text = `<code>${text}</code>`;
-      else if (mark?.type === "link") {
-        const destination = String(mark.attrs?.href ?? "").trim();
-        const href = publishedLink(destination, base);
-        if (href) {
-          if (previousLink?.index === index - 1 && previousLink.link.destination === destination) {
-            previousLink.link.linkText += label;
-            previousLink.index = index;
-          } else {
-            const link = { href, destination, linkText: label };
-            links.push(link);
-            previousLink = { index, link };
-          }
-          text = `<a href="${escapeHTML(href)}">${text}</a>`;
-        }
-      }
-    }
-    return text;
-  }).join("");
-};
-
-const renderBlocks = (nodes, context) => {
-  if (!Array.isArray(nodes)) return "";
-  return nodes.map((node) => renderBlock(node, context)).filter(Boolean).join("\n");
-};
-
-const renderBlock = (node, context) => {
-  if (!node || typeof node !== "object") return "";
-  switch (node.type) {
-    case "heading": {
-      const level = Math.min(6, Math.max(1, Number(node.attrs?.level) || 2));
-      const text = renderInline(node.content, context).trim();
-      if (!text) return "";
-      const anchor = node.attrs?.stableAnchor;
-      const hasAnchor = typeof anchor === "string" && anchor && !/[\u0000-\u0020\u007f]/u.test(anchor);
-      if (hasAnchor) context.anchors.add(anchor);
-      const id = hasAnchor ? ` id="${escapeHTML(anchor)}"` : "";
-      return `<h${level}${id}>${text}</h${level}>`;
-    }
-    case "paragraph": {
-      if (node.attrs?.templateGuidance === true) return "";
-      const text = renderInline(node.content, context).trim();
-      return text ? `<p>${text}</p>` : "";
-    }
-    case "bulletList":
-      return renderList(node, context, "ul");
-    case "orderedList":
-      return renderList(node, context, "ol");
-    case "listItem":
-      return renderBlocks(node.content, context);
-    case "blockquote": {
-      const inner = renderBlocks(node.content, context);
-      return inner ? `<blockquote>${inner}</blockquote>` : "";
-    }
-    case "codeBlock": {
-      const code = (Array.isArray(node.content) ? node.content : [])
-        .map((child) => child?.text || "")
-        .join("");
-      return `<pre><code>${escapeHTML(code)}</code></pre>`;
-    }
-    case "horizontalRule":
-      return "<hr>";
-    case "assetBlock":
-      return renderImage(node.attrs, context.imageSrc);
-    case "patternBlock":
-      return patternLines(node.attrs).map((line) => `<p>${escapeHTML(line)}</p>`).join("\n");
-    case "managedBlock": {
-      const title = String(node.attrs?.title || "").trim();
-      const description = String(node.attrs?.description || "").trim();
-      return [title, description].filter(Boolean).map((line) => `<p>${escapeHTML(line)}</p>`).join("\n");
-    }
-    case "table":
-      return renderTable(node, context);
-    default:
-      return renderBlocks(node.content, context);
-  }
-};
-
-const renderList = (node, context, tag) => {
-  const items = (Array.isArray(node.content) ? node.content : [])
-    .map((item) => {
-      const inner = renderBlocks(item?.content, context);
-      return inner ? `<li>${inner}</li>` : "";
-    })
-    .filter(Boolean)
-    .join("");
-  return items ? `<${tag}>${items}</${tag}>` : "";
-};
-
-const renderTable = (node, context) => {
-  const cellContext = { ...context, imageSrc: () => null };
-  const rows = (Array.isArray(node.content) ? node.content : [])
-    .filter((row) => row?.type === "tableRow")
-    .map((row) => {
-      const cells = (Array.isArray(row.content) ? row.content : []).map((cell) => {
-        const tag = cell?.type === "tableHeader" ? "th" : "td";
-        const inner = renderBlocks(cell?.content, cellContext);
-        return `<${tag}>${inner}</${tag}>`;
-      }).join("");
-      return `<tr>${cells}</tr>`;
-    })
-    .join("");
-  return rows ? `<table>${rows}</table>` : "";
-};
-
-const renderImage = (attrs, imageSrc) => {
-  const hash = String(attrs?.contentHash || "");
-  const src = imageSrc(hash);
-  if (!src) return "";
-  const alt = escapeHTML(attrs?.alt || "");
-  return `<img src="${escapeHTML(src)}" alt="${alt}">`;
-};
-
-const publicArticleBlocks = ({ id, document }) => {
-  const blocks = document?.content;
-  if (id !== PATTERN_REFERENCE_ID || !Array.isArray(blocks)) return blocks;
-  const heading = blocks.findIndex((block) => block.type === "heading" && block.attrs?.stableAnchor === "section-patterns");
-  const list = blocks[heading + 1];
-  if (heading === -1 || list?.type !== "bulletList" || !list.content?.length) return blocks;
-  const rows = [];
-  const cell = (text, type = "tableCell") => ({
-    type, content: [{ type: "paragraph", content: [{ type: "text", text }] }],
-  });
-  rows.push({ type: "tableRow", content: [cell("Pattern", "tableHeader"), cell("Description", "tableHeader")] });
-  for (const item of list.content) {
-    const [paragraph] = item.content || [];
-    const [name, description] = paragraph?.content || [];
-    if (item.content?.length !== 1 || paragraph?.type !== "paragraph" || paragraph.content?.length !== 2
-        || name?.type !== "text" || name.marks?.length !== 1 || name.marks[0].type !== "bold"
-        || description?.type !== "text" || description.marks?.length
-        || !description.text?.startsWith(" — ")) return blocks;
-    rows.push({ type: "tableRow", content: [cell(name.text), cell(description.text.slice(3))] });
-  }
-  return blocks.map((block, index) => index === heading + 1 ? { type: "table", content: rows } : block);
 };
 
 // The passages of a page Folio published, read back from its HTML. Related article titles are not part of the text.
@@ -579,6 +368,44 @@ const loadImageFile = async (centerRoot, hash) => {
   return { file: `images/${hash}.${imageExtension(bytes)}`, bytes };
 };
 
+// Checks that a logo is a readable image. PNG pixel data is inflated here; other formats get structure checks.
+const logoProblem = (bytes) => {
+  const info = inspectLogoImage(bytes);
+  if (!info.ok) return info.reason;
+  if (info.format !== "png") return "";
+  const expected = pngDecodedLength(info);
+  if (expected > PNG_DECODE_LIMIT) return "The PNG image is too large to check.";
+  try {
+    const pixels = inflateSync(pngData(bytes, info), { maxOutputLength: expected + 1 });
+    if (!pngScanlinesValid(pixels, info)) return "The PNG file is damaged or incomplete.";
+  } catch {
+    return "The PNG file is damaged or incomplete.";
+  }
+  return "";
+};
+
+const roleLogoProblem = (bytes) => {
+  const info = inspectLogoImage(bytes, { strict: true });
+  if (!info.ok) return info.reason;
+  if (info.format !== "png") return "";
+  const expected = pngDecodedLength(info);
+  if (expected > PNG_DECODE_LIMIT) return "The PNG image is too large to check.";
+  try {
+    const pixels = inflateSync(pngData(bytes, info), { maxOutputLength: expected + 1 });
+    if (!pngScanlinesValid(pixels, info)) return "The PNG file is damaged or incomplete.";
+  } catch {
+    return "The PNG file is damaged or incomplete.";
+  }
+  return "";
+};
+
+const iconProblem = (bytes) => {
+  const problem = roleLogoProblem(bytes);
+  if (problem) return problem;
+  const info = inspectIconImage(bytes, { strict: true });
+  return info.ok ? "" : info.reason;
+};
+
 const copyImages = async (centerRoot, accepted) => {
   const files = new Map();
   const omittedImages = [];
@@ -606,48 +433,54 @@ const copyImages = async (centerRoot, accepted) => {
   return { files, omittedImages };
 };
 
-const DEFAULT_THEME = Object.freeze({
-  background: "#f2ead3",
-  text: "#323631",
-  link: "#2f6567",
-  font: "serif",
-  layout: "stack",
-  logo: "",
-});
+const DEFAULT_THEME = THEME_DEFAULTS;
 
-const THEME_LAYOUTS = new Set(["stack", "sidebar", "preview"]);
-const themeLayout = (value) => (THEME_LAYOUTS.has(value) ? value : "stack");
-
-const themeColor = (value, fallback) => (
-  typeof value === "string" && /^#[0-9A-Fa-f]{6}$/u.test(value.trim()) ? value.trim() : fallback
-);
+const THEME_INSTALL_LIMIT = 64 * 1024;
 
 const readTheme = async (centerRoot) => {
-  let text;
+  let bytes;
   try {
-    text = await readFile(join(centerRoot, "theme.json"), "utf8");
+    bytes = await readFile(join(centerRoot, "theme.json"));
   } catch (error) {
     if (error?.code === "ENOENT") return { ...DEFAULT_THEME, source: "default" };
-    throw error;
+    return {
+      ...DEFAULT_THEME,
+      source: "default",
+      blocked: "theme.json could not be read. The previous site was left unchanged.",
+    };
   }
-  let raw;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return { ...DEFAULT_THEME, source: "default", ignored: "theme.json is not valid JSON." };
+  if (!bytes.byteLength) {
+    return {
+      ...DEFAULT_THEME,
+      source: "default",
+      blocked: "theme.json is empty. Repair or restore the original file before publishing.",
+    };
   }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { ...DEFAULT_THEME, source: "default", ignored: "theme.json must be a JSON object." };
+  if (bytes.byteLength > THEME_INSTALL_LIMIT) {
+    return {
+      ...DEFAULT_THEME,
+      source: "theme.json",
+      blocked: "theme.json is larger than 64 KiB. Repair or restore the original file before publishing.",
+    };
+  }
+  const decoded = decodeTheme(bytes);
+  const resolved = resolveTheme(decoded);
+  if (decoded.status === "malformed") {
+    return { ...DEFAULT_THEME, source: "default", blocked: "theme.json is not valid JSON. The previous site was left unchanged." };
+  }
+  if (decoded.status === "invalid") {
+    return { ...DEFAULT_THEME, source: "default", blocked: "theme.json must be a JSON object. The previous site was left unchanged." };
+  }
+  if (decoded.status === "absent") return { ...DEFAULT_THEME, source: "default" };
+  if (decoded.status === "future" || decoded.status === "unsupported-version" || decoded.status === "unsupported-nested" || decoded.status === "unsupported-v2" || decoded.status === "oversized" || decoded.status === "empty" || resolved.canPublish === false) {
+    return {
+      ...resolved.effective,
+      source: "theme.json",
+      blocked: `${resolved.issues.join(" ") || "theme.json cannot be published."} The previous site was left unchanged.`.trim(),
+    };
   }
   return {
-    background: themeColor(raw.background, DEFAULT_THEME.background),
-    text: themeColor(raw.text, DEFAULT_THEME.text),
-    link: themeColor(raw.link, DEFAULT_THEME.link),
-    font: raw.font === "sans" || raw.font === "serif" ? raw.font : DEFAULT_THEME.font,
-    layout: themeLayout(raw.layout),
-    logo: typeof raw.logo === "string" && (raw.logo.trim() === "" || IMAGE_HASH.test(raw.logo.trim()))
-      ? raw.logo.trim()
-      : "",
+    ...resolved.effective,
     source: "theme.json",
   };
 };
@@ -771,131 +604,32 @@ const renderSearchScript = (articles) => {
     .replaceAll("\u2028", "\\u2028")
     .replaceAll("\u2029", "\\u2029")
     .replaceAll("<", "\\u003c");
-  return `"use strict";\n(${searchClient})(${literal}, ${JSON.stringify(NO_MATCH_MESSAGE)});\n`;
+  const hideName = `(() => {
+  if (typeof document === "undefined") return;
+  const logo = document.querySelector("header img.site-logo");
+  const name = document.querySelector("header a.site-name [data-site-name-optional]");
+  if (!logo || !name) return;
+  const hide = () => { if (logo.naturalWidth > 0 && logo.naturalHeight > 0) name.classList.add("site-name-text"); };
+  if (logo.decode) logo.decode().then(hide).catch(() => {});
+})();`;
+  return `"use strict";\n(${searchClient})(${literal}, ${JSON.stringify(NO_MATCH_MESSAGE)});\n${hideName}\n`;
 };
 
-const renderBreadcrumbs = (crumbs) => crumbs.length
-  ? `<nav class="breadcrumbs" aria-label="Breadcrumb"><ol>${crumbs.map(({ title, href }) => href
-    ? `<li><a href="${escapeHTML(href)}">${escapeHTML(title)}</a></li>`
-    : `<li aria-current="page">${escapeHTML(title)}</li>`).join("")}</ol></nav>`
-  : "";
-
-const themeFont = (font) => (
-  font === "sans" ? "system-ui, sans-serif" : 'Georgia, "Times New Roman", serif'
-);
-
-const renderPage = ({
-  title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, siteLinks = [], crumbs = [],
-  theme = DEFAULT_THEME, logoSrc = "",
-  lang = "en", description = "", canonical = "", listed = true,
-}) => {
-  const logo = logoSrc
-    ? `<img class="site-logo" src="${escapeHTML(logoSrc)}" alt="">`
-    : "";
-  const helpLink = helpHref ? `<a href="${escapeHTML(helpHref)}">Get help</a>` : "";
-  // A center without siteLinks keeps the header it already publishes.
-  const headerLinks = siteLinks.length
-    ? `<nav aria-label="Site">${siteLinks
-      .map(({ label, href }) => `<a href="${escapeHTML(href)}">${escapeHTML(label)}</a>`).join("")}${helpLink}</nav>`
-    : helpLink;
-  const layout = themeLayout(theme.layout);
-  const descriptionTag = description ? `<meta name="description" content="${escapeHTML(description)}">\n` : "";
-  const canonicalTag = canonical ? `<link rel="canonical" href="${escapeHTML(canonical)}">\n` : "";
-  const robots = listed ? "" : `<meta name="robots" content="noindex">\n`;
-  const openGraph = [
-    `<meta property="og:title" content="${escapeHTML(title)}">`,
-    description ? `<meta property="og:description" content="${escapeHTML(description)}">` : "",
-  ].filter(Boolean).join("\n");
-  return `<!doctype html>
-<html lang="${escapeHTML(lang)}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
-<title>${escapeHTML(title)}</title>
-${descriptionTag}${canonicalTag}${robots}${openGraph}
-<style>
-  :root { --folio-background: ${theme.background}; --folio-text: ${theme.text}; --folio-link: ${theme.link}; --folio-font: ${themeFont(theme.font)}; }
-  body { margin: 0; background: var(--folio-background); color: var(--folio-text); font: 1.05rem/1.5 var(--folio-font); }
-  header, .site-columns { max-width: 40rem; margin: 0 auto; padding: 0 1.5rem; }
-  header { padding-top: 1.25rem; }
-  .site-columns { padding-bottom: 1.25rem; }
-  a { color: var(--folio-link); }
-  nav { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0.75rem 0; }
-  form { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .5rem; margin: .75rem 0 0; }
-  input, button { font: inherit; }
-  input[type="search"] { max-width: 100%; min-width: 0; }
-  form label { display: flex; align-items: baseline; gap: .5rem; min-width: 0; }
-  ul, ol { padding-left: 1.25rem; }
-  img { max-width: 100%; height: auto; }
-  .site-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .5rem 1rem; }
-  .site-name { font-weight: bold; display: inline-flex; align-items: center; gap: .5rem; }
-  .site-logo { height: 1.5rem; width: auto; }
-  .breadcrumbs { font-size: .9rem; }
-  .breadcrumbs ol { display: flex; flex-wrap: wrap; gap: .25rem .75rem; list-style: none; margin: 0; padding: 0; }
-  .breadcrumbs li + li { border-inline-start: 1px solid #867f70; padding-inline-start: .75rem; }
-  [data-center-search-results] { list-style: none; padding: 0; margin: .75rem 0 0; }
-  [data-center-search-results]:empty { margin: 0; }
-  [data-center-search-results] li { border-top: 1px solid #b9ad93; padding: .65rem 0; overflow-wrap: anywhere; }
-  [data-center-search-results] a { font-weight: bold; }
-  [data-center-search-results] span { display: block; font-size: .85rem; }
-  [data-center-search-results] p { margin: .2rem 0 0; font-size: .95rem; }
-  [data-center-search-status] { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
-  .related-articles { margin-top: 2rem; }
-  .related-articles h2 { font-size: 1.15rem; }
-  .preview-figure { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 8rem; margin: 1.5rem 0 0; padding: 1rem; border: 1px dashed #867f70; }
-  .preview-figure figcaption { margin: 0; }
-  .preview-figure img { max-width: 100%; height: auto; }
-  body.layout-sidebar header, body.layout-sidebar .site-columns { max-width: 56rem; }
-  body.layout-sidebar .site-columns { display: grid; grid-template-columns: 12rem minmax(0, 40rem); column-gap: 1.5rem; align-items: start; }
-  body.layout-sidebar .site-columns > nav { flex-direction: column; align-items: flex-start; gap: .35rem; margin: .75rem 0 0; }
-  @media (max-width: 720px) {
-    body.layout-sidebar header, body.layout-sidebar .site-columns { max-width: 40rem; }
-    body.layout-sidebar .site-columns { display: block; }
-    body.layout-sidebar .site-columns > nav { flex-direction: row; }
-  }
-</style>
-</head>
-<body class="layout-${layout}">
-<header>
-  <div class="site-heading">
-    <a class="site-name" href="${escapeHTML(homeHref)}">${logo}<span>${escapeHTML(siteTitle)}</span></a>
-    ${headerLinks}
-  </div>
-</header>
-<div class="site-columns">
-  <nav aria-label="Categories">${categoryLinks}</nav>
-  <main>
-    <form role="search">
-      <label>Search <input type="search" data-center-search></label>
-      <button type="submit">Search</button>
-    </form>
-    <div data-center-search-status role="status"></div>
-    <p data-center-search-empty hidden>${NO_MATCH_MESSAGE}</p>
-    <ul data-center-search-results aria-label="Search results" role="list"></ul>
-${renderBreadcrumbs(crumbs)}
-${main}
-  </main>
-</div>
-<script src="${escapeHTML(searchSrc)}"></script>
-</body>
-</html>
-`;
-};
+const renderPage = (input) => renderReaderFrame({ theme: DEFAULT_THEME, ...input });
 
 // A static host cannot answer an old address with a redirect, so a small page sends readers on. A page refresh drops the
 // part after #, which names a heading. The script keeps it, and the link works without either.
 const MOVED_SCRIPT = `const link = document.querySelector("link[rel=canonical]");
 if (link && location.hash) location.replace(link.href + location.hash);
 `;
-const renderMoved = ({ title, siteTitle, href, scriptSrc, lang }) => `<!doctype html>
+const renderMoved = ({ title, siteTitle, href, scriptSrc, lang, iconHref = "" }) => `<!doctype html>
 <html lang="${escapeHTML(lang)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
 <title>${escapeHTML(title)} · ${escapeHTML(siteTitle)}</title>
-<link rel="canonical" href="${escapeHTML(href)}">
+${iconHref ? `<link rel="icon" href="${escapeHTML(iconHref)}" type="image/png">\n` : ""}<link rel="canonical" href="${escapeHTML(href)}">
 <meta name="robots" content="noindex">
 <script src="${escapeHTML(scriptSrc)}"></script>
 <meta http-equiv="refresh" content="0; url=${escapeHTML(href)}">
@@ -1410,63 +1144,11 @@ const checkPublishedLinks = ({ base, articleReferences, slugFor, imageFiles, ski
   return warnings;
 };
 
-const renderRelatedArticles = (article, context, addressable, moved) => {
-  const names = relatedNames(article.related);
-  if (!names.length) return "";
-  const byId = new Map(addressable.map((item) => [item.id, item]));
-  // A name that is an article's old address leads to the article.
-  const byPath = new Map([...moved.map(({ from, id }) => [from, byId.get(id)]), ...addressable.map((item) => [item.path, item])]);
-  const items = [];
-  const seen = new Set();
-  for (const name of names) {
-    const match = (CENTER_ID.test(name) ? byId.get(name) : null) || (CATALOG_PATH.test(name) ? byPath.get(name) : null);
-    if (match?.id === article.id) continue;
-    const destination = match?.path || (CATALOG_PATH.test(name) ? name : "") || (CENTER_ID.test(name) ? `/${name}` : "");
-    const key = destination || name;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const linkText = match?.title || name;
-    if (!CATALOG_PATH.test(destination)) {
-      context.unresolvedRelated.push({
-        source: { id: article.id, path: article.path, title: article.title },
-        linkText,
-        destination: name,
-        reason: "target is missing from the published site",
-      });
-      continue;
-    }
-    const href = publishedLink(destination, context.base);
-    if (!href) continue;
-    context.links.push({ href, destination, linkText });
-    items.push(`<li><a href="${escapeHTML(href)}">${escapeHTML(linkText)}</a></li>`);
-  }
-  if (!items.length) return "";
-  let anchor = "related-articles";
-  if (context.anchors.has(anchor)) anchor = "related-articles-list";
-  context.anchors.add(anchor);
-  return `<nav class="related-articles" aria-label="Related articles">\n<h2 id="${escapeHTML(anchor)}">Related articles</h2>\n<ul>\n${items.join("\n")}\n</ul>\n</nav>`;
-};
-
-const renderEmptyRelatedArticles = (context) => {
-  let anchor = "related-articles";
-  if (context.anchors.has(anchor)) anchor = "related-articles-list";
-  context.anchors.add(anchor);
-  return `<nav class="related-articles" aria-label="Related articles">\n<h2 id="${escapeHTML(anchor)}">Related articles</h2>\n<ul>\n</ul>\n</nav>`;
-};
-
-const renderPreviewFigure = (article, context) => {
-  const slot = previewFigureSlot(article.screenshotSlots || [], article.id);
-  const src = slot?.hash ? context.imageSrc(slot.hash) : "";
-  const figure = previewFigureContent({ slot, src });
-  if (figure.empty) {
-    return `<figure class="preview-figure" data-preview-figure data-alt="${escapeHTML(PREVIEW_FIGURE_ALT)}"><figcaption>${escapeHTML(PREVIEW_FIGURE_ALT)}</figcaption></figure>`;
-  }
-  return `<figure class="preview-figure" data-preview-figure data-alt="${escapeHTML(figure.alt)}"><img src="${escapeHTML(figure.src)}" alt="${escapeHTML(figure.alt)}"><figcaption>${escapeHTML(figure.alt)}</figcaption></figure>`;
-};
+const UNPUBLISHED_RELATED_REASONS = new Set(["not publishable", "support confidence is not validated"]);
 
 const renderPublicSite = ({
   published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, siteLinks = [], locale = "",
-  description = "", theme = DEFAULT_THEME, logoFile = "", addressable = [], moved = [],
+  description = "", theme = DEFAULT_THEME, logoFile = "", darkLogoFile = "", iconFile = "", addressable = [], moved = [], unpublished = new Set(),
 }) => {
   const files = new Map();
   const articleReferences = [];
@@ -1482,16 +1164,11 @@ const renderPublicSite = ({
     `<a href="${escapeHTML(categoryHref(base, slug))}">${escapeHTML(name)}</a>`
   )).join("");
   const homeCrumb = { title: "Home", href: homeHref };
-  const descriptionFor = (name) => {
-    const description = categoryDescriptions.get(name);
-    return description ? `<p>${escapeHTML(description)}</p>` : "";
-  };
   const searchSrc = siteFileHref(base, "search-index.js");
   const logoSrc = logoFile ? siteFileHref(base, logoFile) : "";
+  const darkLogoSrc = darkLogoFile ? siteFileHref(base, darkLogoFile) : "";
+  const iconHref = iconFile ? siteFileHref(base, iconFile) : "";
   for (const article of published) {
-    const updated = article.updated
-      ? `<p>Updated <time datetime="${escapeHTML(article.updated)}">${escapeHTML(article.updated.slice(0, 10))}</time></p>`
-      : "";
     const images = [];
     const context = {
       base,
@@ -1507,7 +1184,7 @@ const renderPublicSite = ({
       unresolvedRelated: [],
     };
     const articleBody = renderBlocks(publicArticleBlocks(article), context);
-    const related = renderRelatedArticles(article, context, addressable, moved);
+    const related = renderRelatedArticles(article, context, { published, addressable, moved, unpublished, slugFor, base });
     const body = [articleBody, related].filter(Boolean).join("\n");
     publicArticles.push({
       id: article.id,
@@ -1518,13 +1195,7 @@ const renderPublicSite = ({
       ...(locale ? { locale } : {}),
       draft: false,
     });
-    let main = `<h1>${escapeHTML(article.title)}</h1>
-${updated}
-${body}`;
-    if (themeLayout(theme.layout) === "preview") {
-      if (!related) main += `\n${renderEmptyRelatedArticles(context)}`;
-      main += `\n${renderPreviewFigure(article, context)}`;
-    }
+    const main = renderArticleMain({ article, body, related, layout: theme.layout, context });
     articleReferences.push({
       article, anchors: context.anchors, links: context.links, images, unresolvedRelated: context.unresolvedRelated,
     });
@@ -1541,6 +1212,8 @@ ${body}`;
         { title: article.title }],
       theme,
       logoSrc,
+      darkLogoSrc,
+      iconHref,
       lang,
       description: articleLead(article.document),
       canonical: article.href,
@@ -1548,14 +1221,14 @@ ${body}`;
   }
   for (const [name, slug] of slugFor.entries()) {
     const file = `categories/${slug}/index.html`;
-    const links = published
-      .filter((article) => article.category === name)
-      .map((article) => `<li><a href="${escapeHTML(article.href)}">${escapeHTML(article.title)}</a></li>`)
-      .join("");
     add(file, renderPage({
       title: `${name} · ${siteTitle}`,
       siteTitle,
-      main: `<h1>${escapeHTML(name)}</h1>\n${descriptionFor(name)}<ul>${links}</ul>`,
+      main: renderCategoryMain({
+        name,
+        description: categoryDescriptions.get(name) || "",
+        articles: published.filter((article) => article.category === name),
+      }),
       searchSrc,
       homeHref,
       categoryLinks,
@@ -1564,27 +1237,26 @@ ${body}`;
       crumbs: [homeCrumb, { title: name }],
       theme,
       logoSrc,
+      darkLogoSrc,
+      iconHref,
       lang,
       description: clipDescription(categoryDescriptions.get(name) || ""),
       canonical: categoryHref(base, slug),
     }));
   }
-  const grouped = [...slugFor].map(([name, slug]) => {
-    const links = published
-      .filter((article) => article.category === name)
-      .map((article) => `<li><a href="${escapeHTML(article.href)}">${escapeHTML(article.title)}</a></li>`)
-      .join("");
-    const href = categoryHref(base, slug);
-    return `<section><h2><a href="${escapeHTML(href)}">${escapeHTML(name)}</a></h2>${descriptionFor(name)}<ul>${links}</ul></section>`;
-  }).join("\n");
-  const loose = published
-    .filter((article) => !slugFor.has(article.category))
-    .map((article) => `<li><a href="${escapeHTML(article.href)}">${escapeHTML(article.title)}</a></li>`)
-    .join("");
   add("index.html", renderPage({
     title: siteTitle,
     siteTitle,
-    main: `<h1>${escapeHTML(siteTitle)}</h1>\n${grouped}${loose ? `<ul>${loose}</ul>` : ""}`,
+    main: renderHomeMain({
+      siteTitle,
+      groups: [...slugFor].map(([name, slug]) => ({
+        name,
+        href: categoryHref(base, slug),
+        description: categoryDescriptions.get(name) || "",
+        articles: published.filter((article) => article.category === name),
+      })),
+      loose: published.filter((article) => !slugFor.has(article.category)),
+    }),
     searchSrc,
     homeHref,
     categoryLinks,
@@ -1592,6 +1264,8 @@ ${body}`;
     siteLinks,
     theme,
     logoSrc,
+    darkLogoSrc,
+    iconHref,
     lang,
     description,
     canonical: homeHref,
@@ -1607,12 +1281,14 @@ ${body}`;
     siteLinks,
     theme,
     logoSrc,
+    darkLogoSrc,
+    iconHref,
     lang,
     listed: false,
   }));
   if (moved.length) add("moved.js", MOVED_SCRIPT);
   for (const { file, to, title } of moved) {
-    add(file, renderMoved({ title, siteTitle, href: to, scriptSrc: siteFileHref(base, "moved.js"), lang }));
+    add(file, renderMoved({ title, siteTitle, href: to, scriptSrc: siteFileHref(base, "moved.js"), lang, iconHref }));
   }
   add("search-index.js", renderSearchScript(published));
   // lastmod is the published article stamp. Home and category rows use the latest stamp of the articles they list.
@@ -1781,6 +1457,29 @@ export const publishCenter = async ({
   const baseline = await readOutput(outRoot);
   const { articles, title: siteTitle, categoryDescriptions, helpUrl, siteLinks, locale, description } = await readCenterCatalog(centerRoot);
   const theme = await readTheme(centerRoot);
+  if (theme.blocked) {
+    const report = {
+      base: normalizedBase,
+      published: [],
+      held: [],
+      skipped: [],
+      omittedImages: [],
+      linkWarnings: [],
+      blockers: [{ reason: theme.blocked }],
+      theme: {
+        source: theme.source,
+        font: theme.font,
+        layout: themeLayout(theme.layout),
+        logo: false,
+        darkLogo: false,
+        icon: false,
+        blocked: theme.blocked,
+      },
+      changes: { files: { added: [], removed: [], changed: [] }, articles: { added: [], removed: [], changed: [] } },
+    };
+    if (check) return report;
+    return report;
+  }
   const { skipped, accepted, addressable } = await classifyRows(centerRoot, articles);
   const live = await readLivePages({ centerRoot, outRoot, manifest: baseline.manifest, base: normalizedBase });
   const blockers = [];
@@ -1837,14 +1536,51 @@ export const publishCenter = async ({
     });
     const { files: imageFiles, omittedImages } = await copyImages(centerRoot, published);
     let logoFile = "";
+    let logoWarning = "";
+    let darkLogoFile = "";
+    let darkLogoWarning = "";
+    let iconFile = "";
+    let iconWarning = "";
+    const takeBrandImage = async (hash, check) => {
+      const image = imageFiles.get(hash) || await loadImageFile(centerRoot, hash);
+      const problem = !image || image.error ? (image?.error || "missing sidecar") : check(image.bytes);
+      if (problem) return { problem };
+      imageFiles.set(hash, image);
+      return { file: image.file };
+    };
     if (theme.logo) {
-      const logo = imageFiles.get(theme.logo) || await loadImageFile(centerRoot, theme.logo);
-      if (logo && !logo.error) {
-        imageFiles.set(theme.logo, logo);
+      const logo = await takeBrandImage(theme.logo, logoProblem);
+      if (logo.problem) {
+        logoWarning = `The logo was left out and the site name is shown alone: ${logo.problem.replace(/\.+$/u, "")}.`;
+      } else {
         logoFile = logo.file;
       }
     }
+    if (theme.darkLogo) {
+      const dark = await takeBrandImage(theme.darkLogo, roleLogoProblem);
+      if (dark.problem) {
+        darkLogoWarning = `The dark logo was left out: ${dark.problem.replace(/\.+$/u, "")}.`;
+      } else {
+        darkLogoFile = dark.file;
+      }
+    }
+    if (theme.icon) {
+      const icon = await takeBrandImage(theme.icon, iconProblem);
+      if (icon.problem) {
+        iconWarning = `The icon was left out: ${icon.problem.replace(/\.+$/u, "")}.`;
+      } else {
+        iconFile = icon.file;
+      }
+    }
     const moved = findMoved({ published, slugFor, addresses: live.addresses, base: normalizedBase });
+    const leftOut = [...held.values()].filter(({ page }) => page === "left out").map(({ id, path }) => ({
+      id, path, reason: "not publishable",
+    }));
+    const unpublished = new Set(
+      [...skipped, ...leftOut]
+        .filter((row) => UNPUBLISHED_RELATED_REASONS.has(row.reason))
+        .flatMap((row) => [row.id, row.path].filter(Boolean)),
+    );
     const { files, articleReferences } = renderPublicSite({
       moved,
       published, slugFor, imageFiles, base: normalizedBase, siteTitle, categoryDescriptions,
@@ -1854,16 +1590,18 @@ export const publishCenter = async ({
       description,
       theme,
       logoFile,
+      darkLogoFile,
+      iconFile,
+      unpublished,
       // A related link names the page readers can open, so a held article keeps its public title and address. The
       // pages come last, because an article whose review file is damaged is not addressable by its catalog row.
       addressable: [...addressable.filter(({ id }) => !pages.has(id)), ...pages.values()],
     });
-    const leftOut = [...held.values()].filter(({ page }) => page === "left out").map(({ path }) => ({ path, reason: "not publishable" }));
     const linkWarnings = [
       ...checkPublishedLinks({ base: normalizedBase, articleReferences, slugFor, imageFiles, skipped: [...skipped, ...leftOut], moved }),
       ...articleReferences.flatMap((item) => item.unresolvedRelated),
     ];
-    return { collisions, slugFor, published, imageFiles, omittedImages, logoFile, files, articleReferences, linkWarnings, moved };
+    return { collisions, slugFor, published, imageFiles, omittedImages, logoFile, logoWarning, darkLogoFile, darkLogoWarning, iconFile, iconWarning, files, articleReferences, linkWarnings, moved };
   };
   let site = await compose();
   // A changed article with a broken link or picture goes back to the page readers have. Each article is tried once.
@@ -1886,7 +1624,7 @@ export const publishCenter = async ({
     if (!changed) break;
     site = await compose();
   }
-  const { collisions, slugFor, published, imageFiles, omittedImages, logoFile, files, articleReferences, linkWarnings, moved } = site;
+  const { collisions, slugFor, published, imageFiles, omittedImages, logoFile, logoWarning, darkLogoFile, darkLogoWarning, iconFile, iconWarning, files, articleReferences, linkWarnings, moved } = site;
   blockers.unshift(...collisions);
   if (blockOnWarnings && (omittedImages.length || linkWarnings.length)) {
     blockers.push({ reason: "publish policy blocks link or image warnings" });
@@ -1921,6 +1659,11 @@ export const publishCenter = async ({
       font: theme.font,
       layout: themeLayout(theme.layout),
       logo: Boolean(logoFile),
+      darkLogo: Boolean(darkLogoFile),
+      icon: Boolean(iconFile),
+      ...(logoWarning ? { logoWarning } : {}),
+      ...(darkLogoWarning ? { darkLogoWarning } : {}),
+      ...(iconWarning ? { iconWarning } : {}),
       ...(theme.ignored ? { ignored: theme.ignored } : {}),
     },
     changes,
@@ -1965,6 +1708,13 @@ export const publishCenter = async ({
           base: normalizedBase,
           files: [...files.keys()],
           pages,
+          header: {
+            siteTitle,
+            home: normalizedBase,
+            logo: logoFile ? siteFileHref(normalizedBase, logoFile) : "",
+            icon: iconFile ? siteFileHref(normalizedBase, iconFile) : "",
+            darkLogo: darkLogoFile ? siteFileHref(normalizedBase, darkLogoFile) : "",
+          },
           moved: moved.map(({ href, to, title }) => ({ from: href, to, title })),
           searchArticle: published[0] && { title: published[0].title, href: published[0].href },
         });

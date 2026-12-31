@@ -622,13 +622,18 @@
                 <option value="preview">Preview</option>
               </select>
             </label>
-            <label>Logo
-              <input data-center-theme-logo list="center-theme-logos" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Image hash, or leave empty" />
-              <datalist id="center-theme-logos" data-center-theme-logos></datalist>
-            </label>
+            <div class="center-theme__logo">
+              <span>Logo</span>
+              <input type="hidden" data-center-theme-logo />
+              <span data-center-theme-logo-state>No logo</span>
+              <button class="quiet-button" type="button" data-action="choose-center-theme-logo">Choose logo in Site Design</button>
+            </div>
           </div>
           <p data-center-theme-status hidden role="status"></p>
-          <button class="quiet-button" type="button" data-action="save-center-theme">Save theme</button>
+          <div class="center-theme__actions">
+            <button class="quiet-button" type="button" data-action="save-center-theme">Save theme</button>
+            <button class="primary-soft" type="button" data-action="open-site-design">Site Design</button>
+          </div>
         </section>
         <div class="entry-dialog__footer">
           <input type="file" accept=".json,.md,.markdown,application/json,text/markdown" data-import-draft-input hidden />
@@ -736,5 +741,212 @@
     </dialog>
 
     <div class="toast" data-toast hidden role="status" aria-live="polite"></div>
+
+    <section class="site-design" data-site-design hidden role="dialog" aria-modal="true" aria-labelledby="site-design-heading">
+      <header class="site-design__top">
+        <button class="quiet-button" type="button" data-action="close-site-design" data-site-design-back>Back to Writer</button>
+        <div>
+          <p class="site-design__kicker">Site Design</p>
+          <h1 id="site-design-heading" data-site-design-title>Help Center</h1>
+        </div>
+        <p class="site-design__badge" data-site-design-draft-state>Unsaved draft</p>
+      </header>
+      <div class="site-design__empty" data-site-design-empty hidden>
+        <p>Open a center folder to preview its published pages. A private draft does not change the folder.</p>
+      </div>
+      <div class="site-design__panes" role="group" aria-label="Site Design pane">
+        <button type="button" data-site-design-pane="preview" aria-pressed="true">Preview</button>
+        <button type="button" data-site-design-pane="settings" aria-pressed="false">Settings</button>
+      </div>
+      <div class="site-design__workspace" data-site-design-workspace data-site-design-pane="preview">
+        <aside class="site-design__inspector" aria-label="Design settings">
+          <div class="site-design__fields">
+          <label>Background
+            <span class="site-design__color">
+              <span data-site-design-swatch="background" aria-hidden="true"></span>
+              <input data-site-design-background spellcheck="false" autocomplete="off" />
+              <input type="color" data-site-design-picker="background" aria-label="Background color" />
+            </span>
+          </label>
+          <label>Text
+            <span class="site-design__color">
+              <span data-site-design-swatch="text" aria-hidden="true"></span>
+              <input data-site-design-text spellcheck="false" autocomplete="off" />
+              <input type="color" data-site-design-picker="text" aria-label="Text color" />
+            </span>
+          </label>
+          <label>Link
+            <span class="site-design__color">
+              <span data-site-design-swatch="link" aria-hidden="true"></span>
+              <input data-site-design-link spellcheck="false" autocomplete="off" />
+              <input type="color" data-site-design-picker="link" aria-label="Link color" />
+            </span>
+          </label>
+          <label>Font
+            <select data-site-design-font>
+              <option value="serif">Serif</option>
+              <option value="sans">Sans</option>
+            </select>
+          </label>
+          <label>Layout
+            <select data-site-design-layout>
+              <option value="stack">Stack</option>
+              <option value="sidebar">Sidebar</option>
+              <option value="preview">Preview</option>
+            </select>
+          </label>
+          <label class="site-design__check"><input type="checkbox" data-site-design-show-name checked /> <span>Show the site name beside the logo</span></label>
+          <p data-site-design-name-note>The site name stays visible when there is no usable logo. Hiding it, choosing a dark logo, or choosing a favicon uses theme format 2.</p>
+          <fieldset class="site-design__logos" data-site-design-logo-section>
+            <legend>Logo</legend>
+            <div class="site-design__logo-current" data-site-design-logo-current>
+              <img data-site-design-logo-thumb alt="" hidden />
+              <p data-site-design-logo-details role="status"></p>
+            </div>
+            <div class="site-design__logo-actions">
+              <button type="button" data-action="choose-site-design-logo" data-site-design-logo-choose>Choose logo from device</button>
+              <button type="button" data-action="remove-site-design-logo" data-site-design-logo-remove hidden>Remove logo</button>
+              <button type="button" data-action="cancel-site-design-logo" data-site-design-logo-cancel hidden>Cancel logo choice</button>
+              <input type="file" accept="image/png,image/jpeg,image/webp" data-site-design-logo-file hidden tabindex="-1" />
+            </div>
+            <p data-site-design-logo-public>Applying a logo adds it to the center folder, and publishing can make it public.</p>
+            <p data-site-design-logo-note></p>
+            <div data-site-design-logos></div>
+          </fieldset>
+          <fieldset class="site-design__logos" data-site-design-dark-logo-section>
+            <legend>Dark logo</legend>
+            <div class="site-design__logo-current" data-site-design-dark-logo-current>
+              <img data-site-design-dark-logo-thumb alt="" hidden />
+              <p data-site-design-dark-logo-details role="status"></p>
+            </div>
+            <div class="site-design__logo-actions">
+              <button type="button" data-action="choose-site-design-dark-logo" data-site-design-dark-logo-choose>Choose dark logo from device</button>
+              <button type="button" data-action="remove-site-design-dark-logo" data-site-design-dark-logo-remove hidden>Remove dark logo</button>
+              <button type="button" data-action="cancel-site-design-dark-logo" data-site-design-dark-logo-cancel hidden>Cancel dark logo choice</button>
+              <input type="file" accept="image/png,image/jpeg,image/webp" data-site-design-dark-logo-file hidden tabindex="-1" />
+            </div>
+            <p data-site-design-dark-logo-public>The public page stays light and keeps the primary logo. The dark sample uses this image when it can.</p>
+            <div class="site-design__logo-actions" role="group" aria-label="Preview surface">
+              <button type="button" data-site-design-surface="light" aria-pressed="true">Light page</button>
+              <button type="button" data-site-design-surface="dark" aria-pressed="false">Dark sample</button>
+            </div>
+            <p data-site-design-dark-logo-note></p>
+            <div data-site-design-dark-logos></div>
+          </fieldset>
+          <fieldset class="site-design__logos" data-site-design-icon-section>
+            <legend>Favicon</legend>
+            <div class="site-design__logo-current" data-site-design-icon-current>
+              <img data-site-design-icon-thumb alt="" hidden />
+              <p data-site-design-icon-details role="status"></p>
+            </div>
+            <div class="site-design__logo-actions">
+              <button type="button" data-action="choose-site-design-icon" data-site-design-icon-choose>Choose favicon from device</button>
+              <button type="button" data-action="remove-site-design-icon" data-site-design-icon-remove hidden>Remove favicon</button>
+              <button type="button" data-action="cancel-site-design-icon" data-site-design-icon-cancel hidden>Cancel favicon choice</button>
+              <input type="file" accept="image/png" data-site-design-icon-file hidden tabindex="-1" />
+            </div>
+            <p data-site-design-icon-public>The favicon must be a square PNG. Applying it adds it to the center folder, and publishing can make it public.</p>
+            <p data-site-design-icon-note></p>
+            <div data-site-design-icons></div>
+          </fieldset>
+          <p data-site-design-theme-note hidden role="status"></p>
+          <section class="site-design__drafts" data-site-design-drafts hidden aria-label="Private drafts">
+            <h2 data-site-design-drafts-title>Other private drafts</h2>
+            <ul data-site-design-draft-list></ul>
+          </section>
+          </div>
+          <div class="site-design__actions">
+            <button class="primary-soft" type="button" data-action="save-site-design-draft">Save draft</button>
+            <button type="button" data-action="review-site-design">Review design</button>
+            <button type="button" data-action="review-site-design" data-site-design-apply>Apply design</button>
+            <button type="button" data-action="download-site-design">Download theme.json</button>
+            <button type="button" data-action="export-site-design-v1" data-site-design-v1-export hidden>Export v1 copy</button>
+            <button type="button" data-action="recover-site-design" data-site-design-recover hidden>Recover previous design</button>
+            <button type="button" data-action="export-site-design-backup" data-site-design-backup-export hidden>Export previous design</button>
+            <p data-site-design-absent-recovery hidden>The previous design was no theme.json. Use Export previous design for the safe way back to that state in a copy. Folio does not delete the current file.</p>
+            <button type="button" data-action="export-site-design-draft" data-site-design-export hidden>Export draft</button>
+            <button type="button" data-action="reconcile-site-design" data-site-design-reconcile hidden>Review draft against current file</button>
+          </div>
+          <section class="site-design__review" data-site-design-review hidden>
+            <h2 tabindex="-1">Review design</h2>
+            <p data-site-design-destination></p>
+            <ul data-site-design-changes></ul>
+            <div class="site-design__logo-review" data-site-design-logo-review hidden>
+              <img data-site-design-logo-review-thumb alt="" />
+              <p data-site-design-logo-review-text></p>
+            </div>
+            <div class="site-design__logo-review" data-site-design-dark-logo-review hidden>
+              <img data-site-design-dark-logo-review-thumb alt="" />
+              <p data-site-design-dark-logo-review-text></p>
+            </div>
+            <div class="site-design__logo-review" data-site-design-icon-review hidden>
+              <img data-site-design-icon-review-thumb alt="" />
+              <p data-site-design-icon-review-text></p>
+            </div>
+            <div class="site-design__repair" data-site-design-repair hidden>
+              <p>This save changes settings that are in theme.json now:</p>
+              <ul data-site-design-repair-list></ul>
+              <label class="site-design__check"><input type="checkbox" data-site-design-repair-accept /> <span>Apply and accept these changes</span></label>
+            </div>
+            <section class="site-design__upgrade" data-site-design-upgrade hidden>
+              <h3>Upgrade this center to theme format 2</h3>
+              <p>Hiding the site name, choosing a dark logo, or choosing a favicon writes theme.json format 2. Older editors can drop those settings. Older format 2 readers that recognize only the site-name setting can drop a dark logo or favicon. This Folio build can edit and publish format 2 with Site Design, the standalone publisher, the portable package, the local watcher, and the pinned GitHub Action.</p>
+              <p>A verified backup is saved before the write. If a theme.json was present, recovery can restore those exact bytes. If the folder had no theme.json, recovery explains how to return to that state in a copy and does not delete the new file. Cancel keeps the current design.</p>
+              <p>This Folio build can publish format 2 with its own writer, publisher, portable package, watcher, and Action script. An installed Action or another writer is not checked from this browser. Update or pause those copies before applying.</p>
+              <label class="site-design__check"><input type="checkbox" data-site-design-upgrade-tools /> <span>The publishing tools I use from this Folio build support format 2</span></label>
+              <label class="site-design__check"><input type="checkbox" data-site-design-upgrade-copies /> <span>Other copies and automation I use have been upgraded or paused</span></label>
+            </section>
+            <p data-site-design-warning>A watcher may publish other changes. Pause it before applying. Apply updates theme.json only. It does not publish the site.</p>
+            <div class="site-design__actions">
+              <button class="primary-soft" type="button" data-action="confirm-site-design-apply" data-site-design-confirm>Apply to this center</button>
+              <button type="button" data-action="cancel-site-design-review">Cancel</button>
+              <button type="button" data-action="return-site-design-fields" data-site-design-return-fields>Back to settings</button>
+            </div>
+          </section>
+          <section class="site-design__review" data-site-design-conflict hidden>
+            <h2 tabindex="-1">Theme changed</h2>
+            <p data-site-design-conflict-text>theme.json in the folder is different from the file this draft started from. The folder was left unchanged.</p>
+            <ul data-site-design-conflict-changes></ul>
+            <div class="site-design__actions">
+              <button type="button" data-action="reload-site-design">Reload from folder</button>
+              <button type="button" data-action="keep-site-design-draft">Keep this draft</button>
+              <button type="button" data-action="export-site-design-draft">Export draft</button>
+              <button type="button" data-action="reconcile-site-design">Review draft against current file</button>
+              <button type="button" data-action="return-site-design-fields">Back to settings</button>
+            </div>
+          </section>
+          <p class="site-design__progress" data-site-design-progress hidden role="status" aria-live="polite" tabindex="-1"></p>
+          <section class="site-design__review" data-site-design-v1-review hidden>
+            <h2 tabindex="-1">Export v1 copy</h2>
+            <p data-site-design-v1-snapshot></p>
+            <ul data-site-design-v1-losses></ul>
+            <div class="site-design__actions">
+              <button class="primary-soft" type="button" data-action="confirm-site-design-v1">Export this v1 copy</button>
+              <button type="button" data-action="cancel-site-design-v1">Cancel</button>
+            </div>
+          </section>
+          <p data-site-design-status hidden role="status"></p>
+        </aside>
+        <div class="site-design__stage">
+          <div class="site-design__toolbar" role="toolbar" aria-label="Preview page and width">
+            <div role="group" aria-label="Page">
+              <button type="button" data-site-design-view="home" aria-pressed="true">Home</button>
+              <button type="button" data-site-design-view="category" aria-pressed="false">Category</button>
+              <button type="button" data-site-design-view="article" aria-pressed="false">Article</button>
+            </div>
+            <div role="group" aria-label="Preview width">
+              <button type="button" data-site-design-width="1280" aria-pressed="true">Desktop</button>
+              <button type="button" data-site-design-width="768" aria-pressed="false">Tablet</button>
+              <button type="button" data-site-design-width="390" aria-pressed="false">Phone</button>
+            </div>
+          </div>
+          <div class="site-design__frame-scroll" data-site-design-frame-scroll tabindex="0" aria-label="Published page preview"></div>
+          <div class="site-design__summary-block">
+            <p class="site-design__summary" data-site-design-summary></p>
+            <button class="site-design__summary-toggle" type="button" data-site-design-summary-toggle hidden aria-expanded="false">Show full description</button>
+          </div>
+        </div>
+      </div>
+    </section>
   </body>
 </html>

@@ -7997,10 +7997,12 @@ test("An article that moved can still be opened at every address it had", async 
     assert.match(linked, /<li><a href="\/guides\/share">Share a &lt;note&gt;<\/a><\/li>/);
     assert.equal(linked.replace('<li><a href="/guides/share">', '<li><a href="/help/share">'), resetPage);
     // Search, the sitemap, and the article list name only the page itself.
-    for (const file of ["sitemap.xml", "articles.json", "search-index.js"]) {
+    for (const file of ["sitemap.xml", "articles.json", "search-index.js", "llms.txt"]) {
       const listed = (await readFile(join(out, file), "utf8")).replaceAll('href=\\"/help/share\\"', "").replaceAll('<a href=\\"/help/share\\">', "");
       assert.doesNotMatch(listed, /share-a-note|"\/help\/share"|<loc>\/help\/share</, file);
     }
+    assert.equal((await publicFiles(out)).includes("help/share.md"), false);
+    assert.equal((await publicFiles(out)).includes("guides/share.md"), true);
 
     // The approvals remember the addresses, so a new output has them too. The host's base applies to both sides.
     const fresh = `${out}-fresh`;
@@ -9815,7 +9817,8 @@ test("Publish copies locale, description, canonical, sitemap, and robots, includ
     assert.match(article, /href="\/docs\/help\/save"/);
     assert.match(article, /<meta property="og:title" content="Cash and accrual · Money Help">/);
     assert.match(article, /<meta property="og:description" content="Cash records money when it moves\.">/);
-    assert.doesNotMatch(article, /og:image|https?:\/\//);
+    assert.doesNotMatch(article, /og:image/);
+    assert.match(article, /"@type":"Article"/);
     assert.match(article, /connect-src 'none'/);
     assert.match(home, /<meta name="description" content="Forecast help for a small team\.">/);
     assert.match(home, /<link rel="canonical" href="\/docs\/">/);
@@ -9917,6 +9920,105 @@ test("Publish sitemap lastmod matches the published article and omits an empty d
   });
 });
 
+const jsonLdFrom = (html) => {
+  const match = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/u);
+  assert.ok(match, "page includes JSON-LD");
+  return JSON.parse(match[1]);
+};
+
+test("Publish writes llms.txt, Markdown copies, and JSON-LD for published articles", async () => {
+  await withPublishDirs(async (center, out) => {
+    await writeFile(join(center, "articles", "cash.json"), publishReviewJSON({
+      id: "cash",
+      title: "Cash and accrual",
+      publishable: true,
+      document: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Cash records money when it moves." }] },
+          { type: "paragraph", content: [
+            { type: "text", text: "Save the file", marks: [{ type: "link", attrs: { href: "/help/save" } }] },
+          ] },
+        ],
+      },
+    }));
+    await writeFile(join(center, "articles", "save.json"), publishReviewJSON({
+      id: "save", title: "Save the file", body: "Save writes a forecast file.", publishable: true,
+    }));
+    await writeFile(join(center, "articles", "draft.json"), publishReviewJSON({
+      id: "draft", title: "Hidden draft", body: "This draft stays unpublished.", publishable: false,
+    }));
+    await writeFile(join(center, "catalog.json"), JSON.stringify({
+      title: "Money Help",
+      description: "Forecast help for a small team.",
+      articles: [
+        centerRow("cash", "/help/cash", "Forecast", "2026-12-01T00:00:00.000Z"),
+        centerRow("save", "/help/save", "Forecast", "2026-12-08T12:30:00.000Z"),
+        centerRow("draft", "/help/draft", "Forecast"),
+      ],
+    }));
+    runPublishCenter(center, out, ["--base", "/docs/"]);
+    const files = await publicFiles(out);
+    const llms = await readFile(join(out, "llms.txt"), "utf8");
+    const cashMarkdown = await readFile(join(out, "help/cash.md"), "utf8");
+    const saveMarkdown = await readFile(join(out, "help/save.md"), "utf8");
+    const cashPage = await readFile(join(out, "help/cash/index.html"), "utf8");
+    const home = await readFile(join(out, "index.html"), "utf8");
+    const category = await readFile(join(out, "categories/forecast/index.html"), "utf8");
+    const listed = JSON.parse(await readFile(join(out, "articles.json"), "utf8"));
+
+    assert.equal(files.includes("llms.txt"), true);
+    assert.equal(files.includes("help/cash.md"), true);
+    assert.equal(files.includes("help/save.md"), true);
+    assert.equal(files.includes("help/draft.md"), false);
+    assert.equal(files.includes("mcp"), false);
+    assert.equal(files.some((file) => file.includes("llms-full")), false);
+    assert.match(llms, /^# Money Help\n/u);
+    assert.match(llms, /^> Forecast help for a small team\.$/mu);
+    assert.match(llms, /^## Forecast$/mu);
+    assert.match(llms, /\[Cash and accrual\]\(\/docs\/help\/cash\.md\): Cash records money when it moves\./);
+    assert.match(llms, /\[Save the file\]\(\/docs\/help\/save\.md\): Save writes a forecast file\./);
+    assert.doesNotMatch(llms, /Hidden draft|\/help\/draft/);
+    assert.match(cashMarkdown, /^# Cash and accrual\n/u);
+    assert.match(cashMarkdown, /Cash records money when it moves\./);
+    assert.match(cashMarkdown, /\[Save the file\]\(\/docs\/help\/save\)/);
+    assert.match(saveMarkdown, /^# Save the file\n/u);
+    assert.equal(listed.articles.some((item) => item.id === "draft"), false);
+    assert.match(cashPage, /<link rel="alternate" type="text\/markdown" href="\/docs\/help\/cash\.md">/);
+    assert.match(cashPage, /<link rel="describedby" href="\/docs\/llms\.txt">/);
+    assert.match(cashPage, /connect-src 'none'/);
+    const articleLd = jsonLdFrom(cashPage);
+    const article = articleLd["@graph"].find((item) => item["@type"] === "Article");
+    const crumbs = articleLd["@graph"].find((item) => item["@type"] === "BreadcrumbList");
+    assert.equal(article.headline, "Cash and accrual");
+    assert.equal(article.url, "/docs/help/cash");
+    assert.equal(article.dateModified, listed.articles.find((item) => item.id === "cash").updated);
+    assert.equal(article.description, "Cash records money when it moves.");
+    assert.deepEqual(crumbs.itemListElement.map((item) => item.name), ["Home", "Forecast", "Cash and accrual"]);
+    assert.equal(jsonLdFrom(home)["@type"], "WebSite");
+    assert.equal(jsonLdFrom(home).name, "Money Help");
+    assert.equal(jsonLdFrom(category)["@graph"][0]["@type"], "BreadcrumbList");
+    assert.doesNotMatch(cashMarkdown, /private-review-note|Hidden draft/);
+
+    await writeFile(join(center, "catalog.json"), JSON.stringify({
+      title: "Money Help",
+      articles: [
+        centerRow("cash", "/help/cash", "Forecast", ""),
+        centerRow("save", "/help/save", "Forecast", "not-a-date"),
+      ],
+    }));
+    runPublishCenter(center, out, ["--base", "/docs/"]);
+    const undated = jsonLdFrom(await readFile(join(out, "help/cash/index.html"), "utf8"));
+    assert.equal(Object.hasOwn(undated["@graph"].find((item) => item["@type"] === "Article"), "dateModified"), false);
+
+    const repeated = runPublishCenter(center, out, ["--base", "/help/"]);
+    assert.equal(repeated.published[0].href, "/help/cash");
+    assert.equal(await readFile(join(out, "cash.md"), "utf8").then((text) => text.startsWith("# Cash and accrual\n")), true);
+    assert.match(await readFile(join(out, "llms.txt"), "utf8"), /\[Cash and accrual\]\(\/help\/cash\.md\)/);
+    assert.match(await readFile(join(out, "cash/index.html"), "utf8"), /href="\/help\/cash\.md"/);
+  });
+});
+
 const writeForecastHelp = async (center, paths) => {
   for (const id of Object.keys(paths)) {
     await writeFile(join(center, "articles", `${id}.json`), publishReviewJSON({
@@ -9945,6 +10047,11 @@ test("Published pages are written where their links point for any base", async (
       const reached = new Set();
       for (const href of linked) {
         assert.ok(href.startsWith(base), `${href} is outside ${base}`);
+        if (href.endsWith(".md") || href.endsWith("/llms.txt") || href.endsWith("llms.txt")) {
+          const file = href.slice(base.length).replace(/^\//u, "");
+          assert.ok(files.includes(file), `${href} points to ${file}, which was not published at ${base}`);
+          continue;
+        }
         const file = `${href.slice(base.length).replace(/\/?$/u, "/")}index.html`.replace(/^\//u, "");
         assert.ok(pages.includes(file), `${href} points to ${file}, which was not published at ${base}`);
         reached.add(file);
@@ -9996,9 +10103,12 @@ test("Moving a help center to the base its paths start with keeps approvals and 
 
     const moved = await publishCenter({ ...policy, base: "/help/" });
     assert.deepEqual(moved.blockers, []);
-    assert.deepEqual(moved.changes.files.removed.toSorted(), ["help/cash/index.html", "help/save/index.html"]);
+    assert.deepEqual(moved.changes.files.removed.toSorted(), [
+      "help/cash.md", "help/cash/index.html", "help/save.md", "help/save/index.html",
+    ]);
     const after = await publicFiles(out);
     assert.ok(after.includes("cash/index.html") && after.includes("save/index.html"));
+    assert.ok(after.includes("cash.md") && after.includes("save.md"));
     assert.equal(after.some((file) => file.startsWith("help/")), false);
 
     assert.equal(spawnRollback(out).status, 0);

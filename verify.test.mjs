@@ -9116,6 +9116,30 @@ test("A help center can link back to the site it belongs to", async () => {
   });
 });
 
+test("Every page of a help center names an icon only when the publisher is given one", async () => {
+  await withPublishDirs(async (center, out) => {
+    const article = (path) => ({ id: "share", path, title: "Share a note", body: "Copy the link.", category: "Guides" });
+    const icons = async (site) => Object.fromEntries(await Promise.all((await publicFiles(site)).filter((file) => file.endsWith(".html"))
+      .map(async (file) => [file, (await readFile(join(site, file), "utf8")).match(/<link rel="icon"[^>]*>/gu) || []])));
+    const pages = ["404.html", "categories/guides/index.html", "guides/share/index.html", "help/share/index.html", "index.html"];
+    // The second address leaves a page behind at the first one.
+    await writeCenterArticles(center, [article("/help/share")]);
+    await publishCenter({ center, out });
+    await writeCenterArticles(center, [article("/guides/share")]);
+    assert.deepEqual((await publishCenter({ center, out })).blockers, []);
+    assert.deepEqual(await icons(out), Object.fromEntries(pages.map((file) => [file, []])));
+    assert.deepEqual((await publishCenter({ center, out, iconHref: '/a"b/mark.svg' })).blockers, []);
+    assert.deepEqual(await icons(out), Object.fromEntries(pages.map((file) => [file, ['<link rel="icon" href="/a&quot;b/mark.svg">']])));
+  });
+});
+
+test("Static help centers name an icon that is in the build", async () => {
+  const icon = (await readFile(join(root, "help/index.html"), "utf8")).match(/<link rel="icon" href="\/([^"]+)">/u)?.[1];
+  assert.ok((await publicFiles(root)).includes(icon), icon);
+  // GitHub Pages serves the same build one folder down.
+  assert.ok((await readFile(".github/workflows/pages.yml", "utf8")).includes(`iconHref: "/minimus-folio/${icon}",`));
+});
+
 test("Publish the public directory records a missing sidecar without an image src", async () => {
   const missingHash = createHash("sha256").update("missing-sidecar").digest("hex");
   await withPublishDirs(async (center, out) => {
@@ -19389,6 +19413,27 @@ test("Branding: the watcher publishes a favicon and leaves out a bad one", async
     assert.equal(result.status, 0, result.stdout);
     assert.match(result.stdout, /iconWarning/);
     assert.doesNotMatch(site("index.html"), /rel="icon"/);
+  });
+});
+
+test("Branding: a chosen icon replaces the publisher's icon address, and a broken one does not", async () => {
+  const iconBytes = await brandingPng(16, 16);
+  const icon = brandingHash(iconBytes);
+  await withPublishDirs(async (center, out) => {
+    await copyDesignSample(center);
+    await writeFile(join(center, "images", icon), iconBytes);
+    for (const [chosen, tag] of [
+      ["b".repeat(64), '<link rel="icon" href="/assets/mark.svg">'],
+      [icon, `<link rel="icon" href="/images/${icon}.png" type="image/png">`],
+    ]) {
+      await writeFile(join(center, "theme.json"), brandingBrandTheme({ icon: chosen }));
+      const report = await publishCenter({ center, out, iconHref: "/assets/mark.svg", verifyStaged: verifyStagedSite });
+      assert.equal(report.verification.status, "passed", JSON.stringify(report.verification.failures));
+      assert.equal(report.verification.icons, report.verification.pages);
+      for (const file of ["index.html", "404.html"]) {
+        assert.deepEqual((await readFile(join(out, file), "utf8")).match(/<link rel="icon"[^>]*>/gu), [tag]);
+      }
+    }
   });
 });
 

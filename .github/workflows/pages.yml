@@ -74,6 +74,7 @@ jobs:
             out,
             base: "/minimus-folio/help/",
             blockOnWarnings: true,
+            iconHref: "/minimus-folio/assets/folio-mark-square.svg",
             verifyStaged: verifyStagedSite,
           });
           console.log(JSON.stringify(report, null, 2));

@@ -63,7 +63,7 @@ await cp("demo/sample-center", out + "/sample-center", {
   filter: (source) => !/[\\/]sample-center[\\/]pages(?:[\\/]|$)/u.test(source),
 });
 // The last step of the demo path opens this finished help center.
-const help = await publishCenter({ center: "demo/sample-center", out: out + "/help", base: "/help/", blockOnWarnings: true });
+const help = await publishCenter({ center: "demo/sample-center", out: out + "/help", base: "/help/", blockOnWarnings: true, iconHref: "/assets/folio-mark-square.svg" });
 if (help.blockers?.length || !help.published.length) throw Error("The sample help center did not publish.");
 await rm(out + "/help/.folio-publish-manifest");
 const font = "node_modules/@fontsource-variable/atkinson-hyperlegible-next/";

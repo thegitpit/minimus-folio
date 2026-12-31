@@ -184,6 +184,10 @@ export const verifyStagedSite = async ({ directory, base, files, pages, moved = 
                 }
               }
             }
+          } else if (header.siteIcon) {
+            // This icon belongs to the site around the help center, so its file is not in the staged folder.
+            if (shown.icon?.href !== header.siteIcon || shown.icons !== 1) fail("icon", activePath, `Expected the icon ${header.siteIcon}.`);
+            else report.icons = (report.icons || 0) + 1;
           } else if (shown.icons) {
             fail("icon", activePath, "The page shows an icon that was not expected.");
           }

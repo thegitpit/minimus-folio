@@ -13,6 +13,7 @@ import {
   NO_MATCH_MESSAGE,
   PAGE_CSP,
   escapeHTML,
+  iconLink,
   renderReaderFrame,
   themeLayout,
 } from "./reader-frame.js";
@@ -622,14 +623,14 @@ const renderPage = (input) => renderReaderFrame({ theme: DEFAULT_THEME, ...input
 const MOVED_SCRIPT = `const link = document.querySelector("link[rel=canonical]");
 if (link && location.hash) location.replace(link.href + location.hash);
 `;
-const renderMoved = ({ title, siteTitle, href, scriptSrc, lang, iconHref = "" }) => `<!doctype html>
+const renderMoved = ({ title, siteTitle, href, scriptSrc, lang, iconHref = "", iconType = "" }) => `<!doctype html>
 <html lang="${escapeHTML(lang)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
 <title>${escapeHTML(title)} · ${escapeHTML(siteTitle)}</title>
-${iconHref ? `<link rel="icon" href="${escapeHTML(iconHref)}" type="image/png">\n` : ""}<link rel="canonical" href="${escapeHTML(href)}">
+${iconLink(iconHref, iconType)}<link rel="canonical" href="${escapeHTML(href)}">
 <meta name="robots" content="noindex">
 <script src="${escapeHTML(scriptSrc)}"></script>
 <meta http-equiv="refresh" content="0; url=${escapeHTML(href)}">
@@ -1148,7 +1149,8 @@ const UNPUBLISHED_RELATED_REASONS = new Set(["not publishable", "support confide
 
 const renderPublicSite = ({
   published, slugFor, imageFiles, base, siteTitle, categoryDescriptions, helpHref, siteLinks = [], locale = "",
-  description = "", theme = DEFAULT_THEME, logoFile = "", darkLogoFile = "", iconFile = "", addressable = [], moved = [], unpublished = new Set(),
+  description = "", theme = DEFAULT_THEME, logoFile = "", darkLogoFile = "", iconFile = "", siteIconHref = "",
+  addressable = [], moved = [], unpublished = new Set(),
 }) => {
   const files = new Map();
   const articleReferences = [];
@@ -1167,7 +1169,10 @@ const renderPublicSite = ({
   const searchSrc = siteFileHref(base, "search-index.js");
   const logoSrc = logoFile ? siteFileHref(base, logoFile) : "";
   const darkLogoSrc = darkLogoFile ? siteFileHref(base, darkLogoFile) : "";
-  const iconHref = iconFile ? siteFileHref(base, iconFile) : "";
+  // The icon a center chose comes first. Without one, its pages use the address the publisher was given, if any.
+  // With neither, a page has no tag, so the browser uses the icon at the root of the site's own domain.
+  const iconHref = iconFile ? siteFileHref(base, iconFile) : siteIconHref;
+  const iconType = iconFile ? "image/png" : "";
   for (const article of published) {
     const images = [];
     const context = {
@@ -1214,6 +1219,7 @@ const renderPublicSite = ({
       logoSrc,
       darkLogoSrc,
       iconHref,
+      iconType,
       lang,
       description: articleLead(article.document),
       canonical: article.href,
@@ -1239,6 +1245,7 @@ const renderPublicSite = ({
       logoSrc,
       darkLogoSrc,
       iconHref,
+      iconType,
       lang,
       description: clipDescription(categoryDescriptions.get(name) || ""),
       canonical: categoryHref(base, slug),
@@ -1266,6 +1273,7 @@ const renderPublicSite = ({
     logoSrc,
     darkLogoSrc,
     iconHref,
+    iconType,
     lang,
     description,
     canonical: homeHref,
@@ -1283,12 +1291,13 @@ const renderPublicSite = ({
     logoSrc,
     darkLogoSrc,
     iconHref,
+    iconType,
     lang,
     listed: false,
   }));
   if (moved.length) add("moved.js", MOVED_SCRIPT);
   for (const { file, to, title } of moved) {
-    add(file, renderMoved({ title, siteTitle, href: to, scriptSrc: siteFileHref(base, "moved.js"), lang, iconHref }));
+    add(file, renderMoved({ title, siteTitle, href: to, scriptSrc: siteFileHref(base, "moved.js"), lang, iconHref, iconType }));
   }
   add("search-index.js", renderSearchScript(published));
   // lastmod is the published article stamp. Home and category rows use the latest stamp of the articles they list.
@@ -1445,6 +1454,7 @@ const readLivePages = async ({ centerRoot, outRoot, manifest, base }) => {
 
 export const publishCenter = async ({
   center, out, base = "/", check = false, requireApproval = false, blockOnWarnings = false, allowRemovals = false, verifyStaged,
+  iconHref = "",
 }) => {
   const normalizedBase = normalizeBase(base);
   const centerRoot = await realpath(center);
@@ -1592,6 +1602,7 @@ export const publishCenter = async ({
       logoFile,
       darkLogoFile,
       iconFile,
+      siteIconHref: iconHref,
       unpublished,
       // A related link names the page readers can open, so a held article keeps its public title and address. The
       // pages come last, because an article whose review file is damaged is not addressable by its catalog row.
@@ -1713,6 +1724,7 @@ export const publishCenter = async ({
             home: normalizedBase,
             logo: logoFile ? siteFileHref(normalizedBase, logoFile) : "",
             icon: iconFile ? siteFileHref(normalizedBase, iconFile) : "",
+            siteIcon: iconFile ? "" : iconHref,
             darkLogo: darkLogoFile ? siteFileHref(normalizedBase, darkLogoFile) : "",
           },
           moved: moved.map(({ href, to, title }) => ({ from: href, to, title })),

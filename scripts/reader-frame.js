@@ -24,6 +24,11 @@ export const renderBreadcrumbs = (crumbs) => crumbs.length
     : `<li aria-current="page">${escapeHTML(title)}</li>`).join("")}</ol></nav>`
   : "";
 
+// The icon a center chose is always a PNG. Another address can be any kind of image, so its tag names no type.
+export const iconLink = (href, type = "") => (
+  href ? `<link rel="icon" href="${escapeHTML(href)}"${type ? ` type="${escapeHTML(type)}"` : ""}>\n` : ""
+);
+
 export const readerLogoSrc = ({ logoSrc = "", darkLogoSrc = "", surface = "light" } = {}) => (
   surface === "dark" ? (darkLogoSrc || logoSrc) : logoSrc
 );
@@ -31,7 +36,7 @@ export const readerLogoSrc = ({ logoSrc = "", darkLogoSrc = "", surface = "light
 export const renderReaderFrame = ({
   title, siteTitle, main, searchSrc, homeHref, categoryLinks, helpHref, siteLinks = [], crumbs = [],
   theme = { background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack" },
-  logoSrc = "", darkLogoSrc = "", iconHref = "", lang = "en", description = "", canonical = "", listed = true, preview = false,
+  logoSrc = "", darkLogoSrc = "", iconHref = "", iconType = "image/png", lang = "en", description = "", canonical = "", listed = true, preview = false,
 }) => {
   const surface = theme.surface === "dark" ? "dark" : "light";
   const chosenLogo = readerLogoSrc({ logoSrc, darkLogoSrc, surface });
@@ -40,7 +45,6 @@ export const renderReaderFrame = ({
     : "";
   const optionalName = theme.showName === false && Boolean(chosenLogo);
   const hideName = optionalName && theme.logoConfirmed === true;
-  const iconTag = iconHref ? `<link rel="icon" href="${escapeHTML(iconHref)}" type="image/png">\n` : "";
   const pageBackground = surface === "dark" ? "#10152e" : theme.background;
   const pageText = surface === "dark" ? "#e9decc" : theme.text;
   const pageLink = surface === "dark" ? "#91c0bc" : theme.link;
@@ -68,7 +72,7 @@ export const renderReaderFrame = ({
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
 <title>${escapeHTML(title)}</title>
-${iconTag}${descriptionTag}${canonicalTag}${robots}${openGraph}
+${iconLink(iconHref, iconType)}${descriptionTag}${canonicalTag}${robots}${openGraph}
 <style>
   :root { --folio-background: ${pageBackground}; --folio-text: ${pageText}; --folio-link: ${pageLink}; --folio-font: ${themeFont(theme.font)}; }
   body { margin: 0; background: var(--folio-background); color: var(--folio-text); font: 1.05rem/1.5 var(--folio-font); }

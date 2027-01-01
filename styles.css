@@ -6574,6 +6574,16 @@ textarea:focus-visible,
   color: var(--folio-teal-ink);
 }
 
+.site-design__preview-status {
+  margin: 0;
+  padding: 0.65rem 1rem 0;
+  color: var(--folio-ink);
+}
+
+.site-design__preview-status[hidden] {
+  display: none;
+}
+
 .site-design__summary-block {
   min-width: 0;
   padding: 0 1rem 0.75rem;

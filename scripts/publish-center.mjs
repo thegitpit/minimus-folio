@@ -1353,6 +1353,56 @@ const comparePlan = (previous, next) => {
   return { baseline, articles, files };
 };
 
+// A blocked theme installs nothing. Article lists still name the real pending work
+// so status can tell a waiting approved fact from an outdated page.
+const blockedThemeChanges = async ({ centerRoot, outRoot, baseline, articles, base, requireApproval }) => {
+  const { skipped, accepted } = await classifyRows(centerRoot, articles);
+  const live = await readLivePages({ centerRoot, outRoot, manifest: baseline.manifest, base });
+  const baselineArticles = new Map((Array.isArray(baseline.manifest?.articles) ? baseline.manifest.articles : []).map((article) => [article.id, article]));
+  const planned = [];
+  const kept = new Set();
+  const keepLive = (id) => {
+    const current = baselineArticles.get(id);
+    if (!current || kept.has(id)) return;
+    planned.push(current);
+    kept.add(id);
+  };
+  for (const article of accepted) {
+    const { id, approvedRevision } = article;
+    if (approvedRevision !== undefined && approvedRevision !== publicationRevision(article)) {
+      const snapshot = await readApprovedSnapshot(centerRoot, approvedRevision).catch(() => null);
+      if (snapshot?.id === id) {
+        planned.push(approvedCopy(snapshot, article));
+        continue;
+      }
+      if (live.has(id)) {
+        keepLive(id);
+        continue;
+      }
+    } else if (requireApproval && approvedRevision === undefined) {
+      if (live.recorded && live.has(id)) keepLive(id);
+      continue;
+    }
+    planned.push(article);
+  }
+  if (requireApproval) {
+    for (const row of skipped) {
+      if (LEFT_OUT_ON_PURPOSE.has(row.reason)) continue;
+      if (row.id && live.recorded && live.has(row.id)) keepLive(row.id);
+    }
+  }
+  const rendered = planned.filter((article) => article.document);
+  const { files: imageFiles } = await copyImages(centerRoot, rendered);
+  return comparePlan(baseline.manifest, {
+    articles: planned.map((article) => (
+      article.revision
+        ? article
+        : { id: article.id, path: article.path, revision: manifestRevision(article, base, imageFiles) }
+    )),
+    files: baseline.manifest?.files || {},
+  });
+};
+
 // Removing this many articles, and more than half of the site, is more often a lost folder than a decision.
 const REMOVAL_LIMIT = 3;
 const STALE_APPROVAL = "approval is stale";
@@ -1485,7 +1535,9 @@ export const publishCenter = async ({
         icon: false,
         blocked: theme.blocked,
       },
-      changes: { files: { added: [], removed: [], changed: [] }, articles: { added: [], removed: [], changed: [] } },
+      changes: await blockedThemeChanges({
+        centerRoot, outRoot, baseline, articles, base: normalizedBase, requireApproval,
+      }),
     };
     if (check) return report;
     return report;

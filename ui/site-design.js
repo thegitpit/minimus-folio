@@ -53,6 +53,7 @@ export const createSiteDesign = ({
 
   const frameScroll = root.querySelector("[data-site-design-frame-scroll]");
   const summary = root.querySelector("[data-site-design-summary]");
+  const previewStatus = root.querySelector("[data-site-design-preview-status]");
   const summaryToggle = root.querySelector("[data-site-design-summary-toggle]");
   const status = root.querySelector("[data-site-design-status]");
   const themeNote = root.querySelector("[data-site-design-theme-note]");
@@ -548,11 +549,156 @@ export const createSiteDesign = ({
     }
   };
 
+  const PREVIEW_LOAD_MS = 1800;
+  const PREVIEW_STALE = "The preview did not load. The last page is still shown. Change a setting to try again.";
+  const PREVIEW_UNAVAILABLE = "The preview is unavailable. Change a setting to try again.";
   let previewTicket = 0;
+  let previewTimer = 0;
+  let previewBinding = null;
+  let previewNavPending = 0;
+  let previewNavStuck = false;
+  let previewNavLoaded = false;
+  let previewLoadUntrusted = false;
+  let previewDisplayed = false;
+  const livePreviewFrame = () => root.querySelector("[data-site-design-frame]");
+  const clearPreviewWait = () => {
+    if (previewTimer) {
+      clearTimeout(previewTimer);
+      previewTimer = 0;
+    }
+    if (previewBinding) {
+      previewBinding.frame.removeEventListener("load", previewBinding.onLoad);
+      if (!previewBinding.frame.hasAttribute("data-site-design-frame")) previewBinding.frame.remove();
+      previewBinding = null;
+    }
+  };
+  const makePreviewFrame = () => {
+    const frame = document.createElement("iframe");
+    frame.className = "site-design__frame";
+    frame.dataset.siteDesignFrame = "";
+    frame.title = "Published page preview";
+    frame.tabIndex = -1;
+    frame.setAttribute("sandbox", "");
+    return frame;
+  };
+  const keepPreviewPlace = () => {
+    const focused = document.activeElement;
+    const scrollTop = frameScroll?.scrollTop || 0;
+    const scrollLeft = frameScroll?.scrollLeft || 0;
+    return () => {
+      if (frameScroll) {
+        frameScroll.scrollTop = scrollTop;
+        frameScroll.scrollLeft = scrollLeft;
+      }
+      if (focused instanceof HTMLElement && focused.isConnected && document.activeElement !== focused) {
+        focused.focus({ preventScroll: true });
+      }
+    };
+  };
+  const clearPreviewProblem = () => {
+    if (!previewStatus) return;
+    previewStatus.hidden = true;
+    previewStatus.textContent = "";
+  };
+  const announcePreviewProblem = () => {
+    if (!previewStatus) return;
+    previewStatus.hidden = false;
+    previewStatus.textContent = previewDisplayed ? PREVIEW_STALE : PREVIEW_UNAVAILABLE;
+  };
+  const mountPreview = (html, ticket, token, attempt) => {
+    if (!session || token !== sessionToken || ticket !== previewTicket || !frameScroll) return;
+    clearPreviewWait();
+    let frame = livePreviewFrame();
+    let candidate = null;
+    if (!frame) {
+      frame = makePreviewFrame();
+      frameScroll.append(frame);
+    } else if (attempt > 0) {
+      candidate = makePreviewFrame();
+      candidate.removeAttribute("data-site-design-frame");
+      candidate.hidden = true;
+      candidate.setAttribute("aria-hidden", "true");
+      candidate.style.width = frame.style.width || `${width}px`;
+      frameScroll.append(candidate);
+    }
+    const target = candidate || frame;
+    target.style.width = `${width}px`;
+    if (!candidate) {
+      frame.dataset.previewRevision = String(ticket);
+      delete frame.dataset.previewSettled;
+      previewLoadUntrusted = previewNavStuck && !previewNavLoaded;
+      previewNavStuck = false;
+      previewNavLoaded = false;
+      previewNavPending = 0;
+    } else {
+      previewNavPending = 0;
+    }
+    let finished = false;
+    const onLoad = (event) => {
+      if (finished || event.target !== target) return;
+      if (!session || token !== sessionToken || ticket !== previewTicket || !target.isConnected) return;
+      if (target.getAttribute("srcdoc") !== html) return;
+      if (!candidate && livePreviewFrame() !== frame) return;
+      if (!candidate) previewDisplayed = true;
+      if (!candidate) {
+        previewNavLoaded = true;
+        if (previewNavPending > 0) previewNavPending -= 1;
+        if (previewLoadUntrusted) {
+          previewLoadUntrusted = false;
+          mountPreview(html, ticket, token, 1);
+          return;
+        }
+        if (previewNavPending > 0) return;
+      }
+      finished = true;
+      const restorePlace = keepPreviewPlace();
+      if (candidate) {
+        const previous = livePreviewFrame();
+        candidate.hidden = false;
+        candidate.removeAttribute("aria-hidden");
+        candidate.dataset.siteDesignFrame = "";
+        candidate.dataset.previewRevision = String(ticket);
+        candidate.dataset.previewSettled = String(ticket);
+        previous?.replaceWith(candidate);
+        previewNavPending = 0;
+        previewNavStuck = true;
+        previewNavLoaded = true;
+        previewLoadUntrusted = false;
+      } else {
+        frame.dataset.previewSettled = String(ticket);
+      }
+      previewDisplayed = true;
+      clearPreviewWait();
+      restorePlace();
+      clearPreviewProblem();
+    };
+    target.addEventListener("load", onLoad);
+    previewBinding = { frame: target, onLoad };
+    const restorePlace = keepPreviewPlace();
+    target.srcdoc = html;
+    if (!candidate) {
+      previewNavStuck = target.getAttribute("srcdoc") === html;
+      if (previewNavStuck) previewNavPending = 1;
+    }
+    restorePlace();
+    previewTimer = setTimeout(() => {
+      previewTimer = 0;
+      if (finished || !session || token !== sessionToken || ticket !== previewTicket) return;
+      if (attempt === 0) {
+        mountPreview(html, ticket, token, 1);
+        return;
+      }
+      finished = true;
+      candidate?.remove();
+      clearPreviewWait();
+      announcePreviewProblem();
+    }, PREVIEW_LOAD_MS);
+  };
   const renderPreview = () => {
     const frame = previewFrame();
     if (!session || !frame) return;
     const ticket = ++previewTicket;
+    const token = sessionToken;
     const fields = currentFields();
     const images = session.images || [];
     const chosen = logoImage(fields.logo);
@@ -567,7 +713,7 @@ export const createSiteDesign = ({
     if (darkUsable) byHash.set(darkUsable.hash, darkUsable.url);
     if (iconUsable) byHash.set(iconUsable.hash, iconUsable.url);
     const paint = (logoConfirmed, shown, decodedDark, decodedPrimary) => {
-      if (ticket !== previewTicket || !session) return;
+      if (ticket !== previewTicket || token !== sessionToken || !session) return;
       const html = buildDesignPreviewPage({
       view,
       siteTitle: session.siteTitle,
@@ -588,9 +734,7 @@ export const createSiteDesign = ({
       locale: session.locale,
       description: session.description,
     });
-    frame.style.width = `${width}px`;
-    frame.dataset.previewRevision = String(ticket);
-    frame.srcdoc = html;
+    mountPreview(html, ticket, token, 0);
     if (summary) {
       summary.textContent = designPreviewSummary({
         view,
@@ -606,7 +750,7 @@ export const createSiteDesign = ({
     void (async () => {
       const decodedPrimary = usable && (await verifyLogoDecodes(usable.bytes, { strict: false })).ok && await previewImageDecodes(usable.url) ? usable : null;
       const decodedDark = darkUsable && (await verifyLogoDecodes(darkUsable.bytes, { strict: true })).ok && await previewImageDecodes(darkUsable.url) ? darkUsable : null;
-      if (ticket !== previewTicket || !session) return;
+      if (ticket !== previewTicket || token !== sessionToken || !session) return;
       const shown = surface === "dark" ? (decodedDark || decodedPrimary) : decodedPrimary;
       paint(Boolean(shown), shown, decodedDark, decodedPrimary);
     })();
@@ -716,6 +860,12 @@ export const createSiteDesign = ({
 
   const open = async (options = {}) => {
     sessionToken += 1;
+    previewNavPending = 0;
+    previewNavStuck = false;
+    previewNavLoaded = false;
+    previewLoadUntrusted = false;
+    if (!livePreviewFrame()) previewDisplayed = false;
+    clearPreviewProblem();
     clearV1Review();
     const token = sessionToken;
     endBusy();
@@ -790,10 +940,18 @@ export const createSiteDesign = ({
 
   const close = () => {
     sessionToken += 1;
+    previewTicket += 1;
+    previewNavPending = 0;
+    previewNavStuck = false;
+    previewNavLoaded = false;
+    previewLoadUntrusted = false;
+    clearPreviewWait();
     clearV1Review();
     endBusy();
     hideReview();
     root.querySelector("[data-site-design-frame]")?.remove();
+    previewDisplayed = false;
+    clearPreviewProblem();
     root.hidden = true;
     delete document.body.dataset.siteDesignOpen;
     setBackgroundInert(false);
@@ -1649,6 +1807,10 @@ export const createSiteDesign = ({
   const reload = async () => {
     if (busy) return;
     sessionToken += 1;
+    previewNavPending = 0;
+    previewNavStuck = false;
+    previewNavLoaded = false;
+    previewLoadUntrusted = false;
     cancelChoice();
     const token = sessionToken;
     const kept = retained || { fields: designFields(currentFields()), draft: { ...draft } };
@@ -1673,6 +1835,10 @@ export const createSiteDesign = ({
   const reconcile = async () => {
     if (busy || !canWrite()) return;
     sessionToken += 1;
+    previewNavPending = 0;
+    previewNavStuck = false;
+    previewNavLoaded = false;
+    previewLoadUntrusted = false;
     cancelChoice();
     const token = sessionToken;
     const proposal = retained || { fields: designFields(currentFields()), draft };

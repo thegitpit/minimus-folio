@@ -21055,3 +21055,840 @@ test("Branding pending: an accepted Save finishes while a later logo is still pr
     assert.deepEqual(await brandingImages(first), images);
   });
 });
+
+const previewBodyColor = (design) => design.frameLocator("[data-site-design-frame]").locator("body").evaluate((node) => getComputedStyle(node).backgroundColor);
+const previewBodyToken = (design) => design.frameLocator("[data-site-design-frame]").locator("html").evaluate((node) => getComputedStyle(node).getPropertyValue("--folio-background").trim());
+
+for (const engineName of ["chromium", "firefox", "webkit"]) {
+  test(`Site Design preview recovers when a requested document never loads in ${engineName}`, async (t) => {
+    await withDesignEngine(t, engineName, async ({ first, open }) => {
+      await designDraftTheme(first, brandingBrandTheme({}));
+      const ui = await open(first);
+      await ui.apply("#f2ead2");
+      await expect(ui.status).toContainText(/Applied theme/);
+      await ui.background.fill("#f2ead3");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#f2ead3");
+      await first.evaluate(() => {
+        const frame = document.querySelector("[data-site-design-frame]");
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        const seen = window.previewFault = { hits: 0, swaps: 0 };
+        new MutationObserver((entries) => {
+          for (const entry of entries) {
+            for (const node of entry.addedNodes) if (node.matches?.("[data-site-design-frame]")) seen.swaps += 1;
+          }
+        }).observe(frame.parentNode, { childList: true });
+        Object.defineProperty(frame, "srcdoc", {
+          configurable: true,
+          get() { return native.get.call(this); },
+          set(html) {
+            if (!seen.hits && String(html).includes("#f2ead4")) {
+              seen.hits += 1;
+              return;
+            }
+            native.set.call(this, html);
+          },
+        });
+      });
+      await ui.background.click();
+      await ui.background.fill("#f2ead4");
+      await expect(ui.background).toHaveValue("#f2ead4");
+      await expect(ui.design.locator("[data-site-design-summary]")).toContainText("#f2ead4");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#f2ead4");
+      await expect.poll(() => previewBodyColor(ui.design), { timeout: 5000 }).toBe("rgb(242, 234, 212)");
+      const fault = await first.evaluate(() => window.previewFault);
+      assert.equal(fault.hits, 1);
+      assert.equal(fault.swaps, 1);
+      assert.equal(await ui.background.evaluate((node) => node === document.activeElement), true);
+      assert.equal(await ui.design.locator("[data-site-design-frame]").getAttribute("sandbox"), "");
+      assert.equal(await ui.design.locator("[data-site-design-frame]").getAttribute("title"), "Published page preview");
+      assert.equal(JSON.parse(await designDraftTheme(first)).background, "#f2ead2");
+      await ui.background.fill("#f2ead5");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#f2ead5");
+    });
+  });
+
+  test(`Site Design preview keeps the latest request through delayed work in ${engineName}`, async (t) => {
+    await withDesignEngine(t, engineName, async ({ first, open }) => {
+      const logoBytes = await brandingPng(32, 16, { color: [20, 80, 90, 255] });
+      const logo = brandingHash(logoBytes);
+      await brandingWrite(first, `images/${logo}`, logoBytes);
+      await designDraftTheme(first, brandingBrandTheme({ logo }));
+      const ui = await open(first);
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#f2ead3");
+      await expect(ui.design.frameLocator("[data-site-design-frame]").locator("body")).not.toHaveText("");
+
+      await ui.background.fill("#d9e4e2");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#d9e4e2");
+      await ui.background.fill("#c5d5d2");
+      await ui.background.fill("#b7cbc7");
+      await ui.background.fill("#a8c0bc");
+      await expect(ui.background).toHaveValue("#a8c0bc");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#a8c0bc");
+
+      await first.evaluate(() => {
+        const frame = document.querySelector("[data-site-design-frame]");
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        window.latePreview = { hits: 0 };
+        Object.defineProperty(frame, "srcdoc", {
+          configurable: true,
+          get() { return native.get.call(this); },
+          set(html) {
+            if (!window.latePreview.hits && String(html).includes("#91aea8")) {
+              window.latePreview.hits += 1;
+              window.latePreview.frame = frame;
+              return;
+            }
+            native.set.call(this, html);
+          },
+        });
+      });
+      await ui.background.fill("#91aea8");
+      await first.waitForFunction(() => window.latePreview.hits === 1);
+      await ui.background.fill("#7d9c96");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#7d9c96");
+      await first.evaluate(() => window.latePreview.frame.dispatchEvent(new Event("load")));
+      await first.waitForTimeout(200);
+      assert.equal(await previewBodyToken(ui.design), "#7d9c96");
+      assert.equal(await ui.background.inputValue(), "#7d9c96");
+
+      await first.evaluate(() => {
+        window.heldDecodes = [];
+        const real = HTMLImageElement.prototype.decode;
+        HTMLImageElement.prototype.decode = function decodePreview() {
+          if (String(this.src || "").startsWith("data:image/")) {
+            return new Promise((resolve, reject) => {
+              window.heldDecodes.push(() => real.call(this).then(resolve, reject));
+            });
+          }
+          return real.call(this);
+        };
+      });
+      await ui.background.fill("#6b8b85");
+      await first.waitForFunction(() => window.heldDecodes.length > 0);
+      await ui.background.fill("#5a7a74");
+      await first.waitForFunction(() => window.heldDecodes.length > 0);
+      await first.evaluate(() => {
+        for (const release of window.heldDecodes.splice(0)) release();
+      });
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#5a7a74");
+      await first.evaluate(() => {
+        HTMLImageElement.prototype.decode = function decodeFail() {
+          if (String(this.src || "").startsWith("data:image/")) {
+            return Promise.reject(new DOMException("The image could not be decoded.", "EncodingError"));
+          }
+          return Promise.resolve();
+        };
+      });
+      await ui.background.fill("#4d6c67");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#4d6c67");
+      await expect(ui.design.locator("[data-site-design-summary]")).toContainText("#4d6c67");
+
+      await first.evaluate(() => {
+        const frame = document.querySelector("[data-site-design-frame]");
+        if (frame) delete frame.srcdoc;
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        window.previewHold = { hits: 0, swaps: 0, native };
+        const scroll = document.querySelector("[data-site-design-frame-scroll]");
+        new MutationObserver((entries) => {
+          for (const entry of entries) {
+            for (const node of entry.addedNodes) if (node.matches?.("[data-site-design-frame]")) window.previewHold.swaps += 1;
+          }
+        }).observe(scroll, { childList: true });
+        Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", {
+          configurable: true,
+          get() { return native.get.call(this); },
+          set(html) {
+            if (this.closest?.("[data-site-design-frame-scroll]")) {
+              window.previewHold.hits += 1;
+              return;
+            }
+            native.set.call(this, html);
+          },
+        });
+      });
+      await ui.background.fill("#3f5e59");
+      await expect(ui.background).toHaveValue("#3f5e59");
+      await expect(ui.design.locator("[data-site-design-preview-status]")).toContainText(/preview did not load|preview is unavailable/, { timeout: 5000 });
+      await expect(ui.design.locator("[data-site-design-preview-status]")).toBeVisible();
+      const held = await first.evaluate(() => ({ hits: window.previewHold.hits, swaps: window.previewHold.swaps }));
+      assert.equal(held.hits >= 2, true);
+      assert.equal(held.swaps, 0);
+      assert.equal(await previewBodyToken(ui.design), "#4d6c67");
+      assert.equal(await ui.design.locator("[data-site-design-frame]").count(), 1);
+      await first.evaluate(() => {
+        Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", window.previewHold.native);
+      });
+      await ui.background.fill("#345650");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#345650");
+      await expect(ui.design.locator("[data-site-design-preview-status]")).toBeHidden();
+
+      await ui.background.fill("#2c4b46");
+      await first.keyboard.press("Escape");
+      await expect(ui.design).toBeHidden();
+      const reopened = await open(first);
+      await expect.poll(() => previewBodyToken(reopened.design), { timeout: 5000 }).not.toBe("");
+      await reopened.background.fill("#25423e");
+      await expect.poll(() => previewBodyToken(reopened.design), { timeout: 5000 }).toBe("#25423e");
+      assert.equal(JSON.parse(await designDraftTheme(first)).logo, logo);
+    });
+  });
+
+  test(`Site Design preview keeps the current field focus after a delayed page load in ${engineName}`, async (t) => {
+    await withDesignEngine(t, engineName, async ({ first, open }) => {
+      await designDraftTheme(first, brandingBrandTheme({}));
+      const ui = await open(first);
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#f2ead3");
+      await first.evaluate(() => {
+        const frame = document.querySelector("[data-site-design-frame]");
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        window.previewHold = { count: 0 };
+        Object.defineProperty(frame, "srcdoc", {
+          configurable: true,
+          get() { return window.previewHold.html ?? native.get.call(this); },
+          set(html) {
+            window.previewHold.html = html;
+            window.previewHold.count += 1;
+            window.previewHold.release = () => {
+              delete frame.srcdoc;
+              native.set.call(frame, window.previewHold.html);
+            };
+          },
+        });
+      });
+      const article = ui.design.locator("[data-site-design-view='article']");
+      await article.focus();
+      await first.keyboard.press("Enter");
+      await ui.design.locator("[data-site-design-text]").click();
+      assert.equal(await first.evaluate(() => document.activeElement.matches("[data-site-design-text]")), true);
+      assert.equal(await first.evaluate(() => window.previewHold.count > 0), true);
+      await first.setViewportSize({ width: 960, height: 512 });
+      const scroll = ui.design.locator("[data-site-design-frame-scroll]");
+      const keptScroll = await scroll.evaluate((node) => {
+        node.scrollTop = 24;
+        return node.scrollTop;
+      });
+      await first.evaluate(() => window.previewHold.release());
+      await expect(ui.design.frameLocator("[data-site-design-frame]").locator("h1").first()).toContainText("Save a draft");
+      await first.waitForTimeout(200);
+      assert.equal(await first.evaluate(() => document.activeElement.matches("[data-site-design-text]")), true);
+      assert.equal(await scroll.evaluate((node) => node.scrollTop), keptScroll);
+    });
+  });
+
+  test(`Site Design preview warns when a later page never loads in ${engineName}`, async (t) => {
+    await withDesignEngine(t, engineName, async ({ first, open }) => {
+      await designDraftTheme(first, brandingBrandTheme({}));
+      const ui = await open(first);
+      await ui.background.fill("#e3e5d3");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#e3e5d3");
+      await ui.design.locator("[data-action='save-site-design-draft']").first().click();
+      await expect(ui.status).toContainText(/saved/i);
+      const heading = ui.design.frameLocator("[data-site-design-frame]").locator("h1").first();
+      const before = await heading.innerText();
+      await first.evaluate(() => {
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        window.previewDenied = 0;
+        Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", {
+          configurable: true,
+          get() { return native.get.call(this); },
+          set(html) {
+            if (this.closest?.("[data-site-design-frame-scroll]")) {
+              window.previewDenied += 1;
+              return;
+            }
+            native.set.call(this, html);
+          },
+        });
+      });
+      await ui.design.locator("[data-site-design-view='article']").click();
+      await expect(ui.design.locator("[data-site-design-preview-status]")).toContainText(/last page is still shown|preview is unavailable/, { timeout: 5000 });
+      await expect(ui.design.locator("[data-site-design-preview-status]")).toBeVisible();
+      await expect(ui.status).toContainText(/saved/i);
+      assert.equal(await first.evaluate(() => window.previewDenied >= 2), true);
+      assert.equal(await heading.innerText(), before);
+      await expect(ui.design.locator("[data-site-design-summary]")).toContainText("article");
+    });
+  });
+
+  test(`Site Design preview keeps the last-page warning after repeated missed loads in ${engineName}`, async (t) => {
+    await withDesignEngine(t, engineName, async ({ first, open }) => {
+      await designDraftTheme(first, brandingBrandTheme({}));
+      const ui = await open(first);
+      await ui.background.fill("#e3e5d3");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#e3e5d3");
+      await ui.design.locator("[data-action='save-site-design-draft']").first().click();
+      await expect(ui.status).toContainText(/saved/i);
+      const heading = ui.design.frameLocator("[data-site-design-frame]").locator("h1").first();
+      const before = await heading.innerText();
+      const notice = ui.design.locator("[data-site-design-preview-status]");
+      await first.evaluate(() => {
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        window.previewDenied = 0;
+        window.previewNativeSrcdoc = native;
+        Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", {
+          configurable: true,
+          get() { return native.get.call(this); },
+          set(html) {
+            if (this.closest?.("[data-site-design-frame-scroll]")) {
+              window.previewDenied += 1;
+              return;
+            }
+            native.set.call(this, html);
+          },
+        });
+      });
+      await ui.design.locator("[data-site-design-view='article']").click();
+      await expect(notice).toContainText(/last page is still shown/, { timeout: 5000 });
+      await expect(notice).toBeVisible();
+      await expect(ui.status).toContainText(/saved/i);
+      assert.equal(await heading.innerText(), before);
+      await ui.design.locator("[data-site-design-view='category']").click();
+      await ui.design.locator("[data-site-design-view='article']").click();
+      await expect.poll(() => first.evaluate(() => window.previewDenied), { timeout: 8000 }).toBeGreaterThanOrEqual(4);
+      await expect(notice).toContainText(/last page is still shown/, { timeout: 5000 });
+      await expect(notice).toBeVisible();
+      await expect(notice).not.toContainText(/preview is unavailable/);
+      await expect(ui.status).toContainText(/saved/i);
+      assert.equal(await heading.innerText(), before);
+      await first.evaluate(() => {
+        Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", window.previewNativeSrcdoc);
+        const frame = document.querySelector("[data-site-design-frame]");
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        window.previewHold = { html: "", count: 0 };
+        Object.defineProperty(frame, "srcdoc", {
+          configurable: true,
+          get() { return window.previewHold.html || native.get.call(this); },
+          set(html) {
+            window.previewHold.html = html;
+            window.previewHold.count += 1;
+            window.previewHold.release = () => {
+              delete frame.srcdoc;
+              native.set.call(frame, window.previewHold.html);
+            };
+          },
+        });
+      });
+      await ui.background.fill("#d5d8c4");
+      await first.waitForFunction(() => window.previewHold.count > 0);
+      await ui.design.locator("[data-site-design-text]").click();
+      await first.setViewportSize({ width: 960, height: 512 });
+      const scroll = ui.design.locator("[data-site-design-frame-scroll]");
+      const keptScroll = await scroll.evaluate((node) => {
+        node.scrollTop = 24;
+        return node.scrollTop;
+      });
+      await first.evaluate(() => window.previewHold.release());
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#d5d8c4");
+      await expect(notice).toBeHidden();
+      await expect(ui.design.frameLocator("[data-site-design-frame]").locator("h1").first()).toContainText("Save a draft");
+      assert.equal(await first.evaluate(() => document.activeElement.matches("[data-site-design-text]")), true);
+      assert.equal(await scroll.evaluate((node) => node.scrollTop), keptScroll);
+      await first.keyboard.press("Escape");
+      await expect(ui.design).toBeHidden();
+      const reopened = await open(first);
+      await expect(reopened.design.locator("[data-site-design-preview-status]")).toBeHidden();
+      await expect(reopened.design.frameLocator("[data-site-design-frame]").locator("h1").first()).toContainText("Minimus Folio Help Center");
+      await expect.poll(() => previewBodyToken(reopened.design), { timeout: 5000 }).not.toBe("");
+      await first.evaluate(() => {
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        window.previewDenied = 0;
+        Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", {
+          configurable: true,
+          get() { return native.get.call(this); },
+          set(html) {
+            if (this.closest?.("[data-site-design-frame-scroll]")) {
+              window.previewDenied += 1;
+              return;
+            }
+            native.set.call(this, html);
+          },
+        });
+      });
+      await reopened.design.locator("[data-site-design-view='article']").click();
+      await expect(reopened.design.locator("[data-site-design-preview-status]")).toContainText(/last page is still shown/, { timeout: 5000 });
+    });
+  });
+
+  test(`Site Design preview reports unavailable when the first page never loads in ${engineName}`, async (t) => {
+    await withDesignEngine(t, engineName, async ({ first, open }) => {
+      await designDraftTheme(first, brandingBrandTheme({}));
+      await first.evaluate(() => {
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        window.previewDenied = 0;
+        window.previewNativeSrcdoc = native;
+        Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", {
+          configurable: true,
+          get() { return native.get.call(this); },
+          set(html) {
+            if (this.classList.contains("site-design__frame") || this.closest?.("[data-site-design-frame-scroll]")) {
+              window.previewDenied += 1;
+              return;
+            }
+            native.set.call(this, html);
+          },
+        });
+      });
+      const ui = await open(first);
+      const notice = ui.design.locator("[data-site-design-preview-status]");
+      await expect(notice).toContainText(/preview is unavailable/, { timeout: 5000 });
+      await expect(notice).toBeVisible();
+      await expect(notice).not.toContainText(/last page is still shown/);
+      assert.equal(await first.evaluate(() => window.previewDenied >= 2), true);
+      await first.evaluate(() => {
+        Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", window.previewNativeSrcdoc);
+      });
+      await ui.background.fill("#e3e5d3");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#e3e5d3");
+      await expect(notice).toBeHidden();
+      await first.keyboard.press("Escape");
+      await expect(ui.design).toBeHidden();
+      await first.evaluate(() => {
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        window.previewDenied = 0;
+        Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", {
+          configurable: true,
+          get() { return native.get.call(this); },
+          set(html) {
+            if (this.classList.contains("site-design__frame") || this.closest?.("[data-site-design-frame-scroll]")) {
+              window.previewDenied += 1;
+              return;
+            }
+            native.set.call(this, html);
+          },
+        });
+      });
+      const reopened = await open(first);
+      await expect(reopened.design.locator("[data-site-design-preview-status]")).toContainText(/preview is unavailable/, { timeout: 5000 });
+      await expect(reopened.design.locator("[data-site-design-preview-status]")).not.toContainText(/last page is still shown/);
+    });
+  });
+
+  test(`Site Design preview keeps the reopened page after an interrupted request in ${engineName}`, async (t) => {
+    await withDesignEngine(t, engineName, async ({ first, open }) => {
+      await designDraftTheme(first, brandingBrandTheme({}));
+      await first.setViewportSize({ width: 1280, height: 540 });
+      const ui = await open(first);
+      const frame = ui.design.locator("[data-site-design-frame]");
+      const scroll = ui.design.locator("[data-site-design-frame-scroll]");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#f2ead3");
+      await expect.poll(() => frame.evaluate((node) => node.dataset.previewSettled === node.dataset.previewRevision)).toBe(true);
+
+      const assertSettledScroll = async (design) => {
+        const live = design.locator("[data-site-design-frame]");
+        await live.evaluate((node) => { window.reopenedPreview = node; });
+        const paint = await previewBodyToken(design);
+        const moved = await design.frameLocator("[data-site-design-frame]").locator("body").evaluate((node) => {
+          node.ownerDocument.defaultView.scrollTo(0, 160);
+          return node.ownerDocument.defaultView.scrollY;
+        });
+        assert.equal(moved > 30, true);
+        const outer = await scroll.evaluate((node) => node.scrollTop);
+        await first.waitForTimeout(2250);
+        assert.equal(await design.frameLocator("[data-site-design-frame]").locator("body").evaluate((node) => node.ownerDocument.defaultView.scrollY), moved);
+        assert.equal(await live.evaluate((node) => node === window.reopenedPreview), true);
+        assert.equal(await live.evaluate((node) => node.dataset.previewSettled), await live.evaluate((node) => node.dataset.previewRevision));
+        assert.equal(await previewBodyToken(design), paint);
+        assert.equal(await scroll.evaluate((node) => node.scrollTop), outer);
+        await expect(design.locator("[data-site-design-preview-status]")).toBeHidden();
+      };
+
+      await first.keyboard.press("Escape");
+      await expect(ui.design).toBeHidden();
+      const normal = await open(first);
+      await expect.poll(() => previewBodyToken(normal.design), { timeout: 5000 }).toBe("#f2ead3");
+      await expect.poll(() => normal.design.locator("[data-site-design-frame]").evaluate((node) => node.dataset.previewSettled === node.dataset.previewRevision)).toBe(true);
+      await assertSettledScroll(normal.design);
+
+      await first.evaluate(() => {
+        const current = document.querySelector("[data-site-design-frame]");
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        window.previewHold = 0;
+        Object.defineProperty(current, "srcdoc", {
+          configurable: true,
+          get() { return native.get.call(this); },
+          set(html) {
+            if (String(html).includes("#f2ead4")) {
+              window.previewHold += 1;
+              return;
+            }
+            native.set.call(this, html);
+          },
+        });
+      });
+      await normal.background.fill("#f2ead4");
+      await expect.poll(() => first.evaluate(() => window.previewHold)).toBe(1);
+      await first.keyboard.press("Escape");
+      await expect(normal.design).toBeHidden();
+      const interrupted = await open(first);
+      await expect.poll(() => previewBodyToken(interrupted.design), { timeout: 5000 }).toMatch(/^#f2ead[34]$/);
+      await expect.poll(() => interrupted.design.locator("[data-site-design-frame]").evaluate((node) => node.dataset.previewSettled === node.dataset.previewRevision)).toBe(true);
+      await assertSettledScroll(interrupted.design);
+      assert.equal(await interrupted.design.locator("[data-site-design-frame]").getAttribute("sandbox"), "");
+    });
+  });
+
+  test(`Site Design preview keeps the latest painted page when an earlier request never finishes in ${engineName}`, async (t) => {
+    await withDesignEngine(t, engineName, async ({ first, open }) => {
+      await designDraftTheme(first, brandingBrandTheme({}));
+      await first.setViewportSize({ width: 1280, height: 540 });
+      const ui = await open(first);
+      const frame = ui.design.locator("[data-site-design-frame]");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#f2ead3");
+      await first.evaluate(() => {
+        const current = document.querySelector("[data-site-design-frame]");
+        const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+        window.previewHold = 0;
+        Object.defineProperty(current, "srcdoc", {
+          configurable: true,
+          get() { return native.get.call(this); },
+          set(html) {
+            if (String(html).includes("#91aea8")) {
+              window.previewHold += 1;
+              return;
+            }
+            native.set.call(this, html);
+          },
+        });
+      });
+      await ui.background.fill("#91aea8");
+      await expect.poll(() => first.evaluate(() => window.previewHold)).toBe(1);
+      await ui.background.fill("#7d9c96");
+      await expect.poll(() => previewBodyToken(ui.design), { timeout: 5000 }).toBe("#7d9c96");
+      await expect.poll(() => frame.evaluate((node) => node.dataset.previewSettled === node.dataset.previewRevision)).toBe(true);
+      await frame.evaluate((node) => { window.latestPreview = node; });
+      const moved = await ui.design.frameLocator("[data-site-design-frame]").locator("body").evaluate((node) => {
+        node.ownerDocument.defaultView.scrollTo(0, 160);
+        return node.ownerDocument.defaultView.scrollY;
+      });
+      assert.equal(moved > 30, true);
+      await first.waitForTimeout(2250);
+      assert.equal(await ui.design.frameLocator("[data-site-design-frame]").locator("body").evaluate((node) => node.ownerDocument.defaultView.scrollY), moved);
+      assert.equal(await frame.evaluate((node) => node === window.latestPreview), true);
+      assert.equal(await previewBodyToken(ui.design), "#7d9c96");
+      await expect(ui.design.locator("[data-site-design-preview-status]")).toBeHidden();
+      assert.equal(await frame.getAttribute("sandbox"), "");
+    });
+  });
+}
+
+test("Blocked theme: status stays parseable and a waiting approved fact is not called outdated", async () => {
+  const root = await mkdtemp(join(tmpdir(), "folio-blocked-theme-"));
+  try {
+    const folio = resolve("scripts/folio-local.mjs");
+    const publisher = resolve("scripts/publish-center.mjs");
+    const call = (...args) => spawnSync(process.execPath, [folio, ...args], { encoding: "utf8" });
+    const parse = (result) => JSON.parse(result.stdout);
+    assert.equal(call("init", root, "--title", "Blocked theme").status, 0);
+    const config = join(root, "folio-local.json");
+    assert.equal(call("intake", config).status, 0);
+    const review = parse(call("review", config, "inbox-getting-started"));
+    assert.equal(call("approve", config, "inbox-getting-started", "--revision", review.selected.revision).status, 0);
+    assert.equal(call("run", config).status, 0);
+
+    const fact = {
+      version: 1,
+      entries: [{
+        id: "inbox-rule",
+        kind: "step",
+        statement: "Add a Markdown file to the inbox folder.",
+        articles: ["inbox-getting-started"],
+      }],
+    };
+    await writeFile(join(root, "app-workflow.json"), `${JSON.stringify(fact, null, 2)}\n`);
+    const liveBefore = await readFile(join(root, "site/guides/getting-started/index.html"), "utf8");
+    const inventoryBefore = await readFile(join(root, "site/articles.json"), "utf8");
+
+    const inbox = join(root, "inbox/getting-started.md");
+    const original = await readFile(inbox, "utf8");
+    const pending = "This approved fact is waiting behind the blocked theme.";
+    await writeFile(inbox, `${original.replace("Add a Markdown file to the inbox folder.", pending)}\nThe old inbox sentence stays off this edit.\n`);
+    // Keep a saved approved fact that the live page does not yet state.
+    await writeFile(inbox, original.replace(
+      "This is the first article in your help center.",
+      "This approved edit must stay unpublished while the theme is blocked.",
+    ).replace(
+      "Add a Markdown file to the inbox folder.",
+      pending,
+    ));
+    assert.equal(call("intake", config).status, 0);
+    const edited = parse(call("review", config, "inbox-getting-started"));
+    assert.equal(call("approve", config, "inbox-getting-started", "--revision", edited.selected.revision).status, 0);
+    await writeFile(join(root, "app-workflow.json"), `${JSON.stringify({
+      version: 1,
+      entries: [{ id: "inbox-rule", kind: "step", statement: pending, articles: ["inbox-getting-started"] }],
+    }, null, 2)}\n`);
+
+    const themePath = join(root, "center/theme.json");
+    const themeBytes = `${JSON.stringify({ dark: { background: "#000000" } }, null, 2)}\n`;
+    await writeFile(themePath, themeBytes);
+
+    const checked = spawnSync(process.execPath, [publisher, "--center", join(root, "center"), "--out", join(root, "site"), "--check"], { encoding: "utf8" });
+    assert.equal(checked.status, 0, checked.stderr);
+    const plan = JSON.parse(checked.stdout);
+    assert.equal(plan.blockers.length, 1);
+    assert.match(plan.blockers[0].reason, /nested theme|previous site was left unchanged/i);
+    for (const group of ["articles", "files"]) {
+      for (const key of ["added", "updated", "removed"]) {
+        assert.equal(Array.isArray(plan.changes[group][key]), true, `${group}.${key}`);
+      }
+    }
+    assert.equal(plan.changes.articles.updated.some((row) => row.id === "inbox-getting-started"), true);
+
+    const status = call("status", config, join(root, "app-workflow.json"));
+    assert.equal(status.status, 1, status.stderr || status.stdout);
+    const statusReport = parse(status);
+    assert.equal(statusReport.format, "minimus-folio-publish-status.v1");
+    assert.equal(Array.isArray(statusReport.entries), true);
+    assert.equal(statusReport.publishBlockers.length, 1);
+    assert.equal(statusReport.status, "needs-publish");
+    assert.notEqual(statusReport.status, "outdated");
+
+    const blocked = call("run", config);
+    assert.equal(blocked.status, 1, blocked.stderr);
+    const runReport = parse(blocked);
+    assert.equal(runReport.status, "blocked");
+    assert.equal(runReport.publish.blockers.length, 1);
+    assert.notEqual(runReport.checks.facts.status, "failed");
+    assert.equal(await readFile(themePath, "utf8"), themeBytes);
+    assert.equal(await readFile(join(root, "site/guides/getting-started/index.html"), "utf8"), liveBefore);
+    assert.equal(await readFile(join(root, "site/articles.json"), "utf8"), inventoryBefore);
+    assert.doesNotMatch(liveBefore, /This approved edit must stay unpublished while the theme is blocked/);
+    assert.doesNotMatch(liveBefore, new RegExp(pending.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
+    await writeFile(themePath, `${JSON.stringify({
+      version: 1, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "",
+    }, null, 2)}\n`);
+    const recovered = parse(call("run", config));
+    assert.equal(recovered.status, "complete");
+    const liveAfter = await readFile(join(root, "site/guides/getting-started/index.html"), "utf8");
+    assert.match(liveAfter, /This approved edit must stay unpublished while the theme is blocked/);
+    assert.match(liveAfter, new RegExp(pending.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    const again = parse(call("run", config));
+    assert.equal(again.status, "complete");
+    assert.equal(await readFile(join(root, "site/guides/getting-started/index.html"), "utf8"), liveAfter);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Blocked theme: outdated, approval-pending, no-facts, healthy and unrelated blocker stay distinct", async () => {
+  const root = await mkdtemp(join(tmpdir(), "folio-blocked-theme-controls-"));
+  try {
+    const folio = resolve("scripts/folio-local.mjs");
+    const call = (...args) => spawnSync(process.execPath, [folio, ...args], { encoding: "utf8" });
+    const parse = (result) => JSON.parse(result.stdout);
+    assert.equal(call("init", root, "--title", "Theme controls").status, 0);
+    const config = join(root, "folio-local.json");
+    assert.equal(call("intake", config).status, 0);
+    const review = parse(call("review", config, "inbox-getting-started"));
+    assert.equal(call("approve", config, "inbox-getting-started", "--revision", review.selected.revision).status, 0);
+    assert.equal(call("run", config).status, 0);
+
+    await writeFile(join(root, "app-workflow.json"), `${JSON.stringify({
+      version: 1,
+      entries: [{
+        id: "inbox-rule",
+        kind: "step",
+        statement: "Place a reviewed Markdown file in the inbox folder.",
+        articles: ["inbox-getting-started"],
+      }],
+    }, null, 2)}\n`);
+    const outdated = call("status", config, join(root, "app-workflow.json"));
+    assert.equal(outdated.status, 1);
+    assert.equal(parse(outdated).status, "outdated");
+
+    await writeFile(join(root, "app-workflow.json"), `${JSON.stringify({
+      version: 1,
+      entries: [{
+        id: "inbox-rule",
+        kind: "step",
+        statement: "Add a Markdown file to the inbox folder.",
+        articles: ["inbox-getting-started"],
+      }],
+    }, null, 2)}\n`);
+    const inbox = join(root, "inbox/getting-started.md");
+    await writeFile(inbox, (await readFile(inbox, "utf8")).replace(
+      "This is the first article in your help center.",
+      "This unapproved change must not replace the live page.",
+    ));
+    assert.equal(call("intake", config).status, 0);
+    const pendingApproval = call("status", config, join(root, "app-workflow.json"));
+    assert.equal(parse(pendingApproval).status, "current");
+    assert.equal(pendingApproval.status, 0);
+    assert.equal(parse(pendingApproval).publishBlockers.length, 0);
+
+    const stale = parse(call("run", config));
+    assert.equal(stale.status, "needs-attention");
+    assert.equal(stale.publish.held[0].reason, "approval is stale");
+
+    const edited = parse(call("review", config, "inbox-getting-started"));
+    assert.equal(call("approve", config, "inbox-getting-started", "--revision", edited.selected.revision).status, 0);
+    assert.equal(call("run", config).status, 0);
+
+    await writeFile(join(root, "center/theme.json"), `${JSON.stringify({
+      version: 1, background: "#e8f0e8", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "",
+    }, null, 2)}\n`);
+    const healthy = parse(call("run", config));
+    assert.equal(healthy.status, "complete");
+    assert.match(await readFile(join(root, "site/index.html"), "utf8"), /#e8f0e8/);
+
+    await writeFile(join(root, "center/theme.json"), `${JSON.stringify({ dark: { background: "#000000" } }, null, 2)}\n`);
+    await rm(join(root, "app-workflow.json"));
+    const noFacts = call("run", config);
+    assert.equal(noFacts.status, 1);
+    const noFactsReport = parse(noFacts);
+    assert.equal(noFactsReport.status, "blocked");
+    assert.equal(noFactsReport.checks, undefined);
+    for (const group of ["articles", "files"]) {
+      for (const key of ["added", "updated", "removed"]) {
+        assert.equal(Array.isArray(noFactsReport.publish.changes[group][key]), true);
+      }
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Blocked theme: held stale and unreadable pages are not announced as changes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "folio-blocked-held-"));
+  try {
+    const folio = resolve("scripts/folio-local.mjs");
+    const publisher = resolve("scripts/publish-center.mjs");
+    const call = (...args) => spawnSync(process.execPath, [folio, ...args], { encoding: "utf8" });
+    const parse = (result) => JSON.parse(result.stdout);
+    assert.equal(call("init", root, "--title", "Held pages").status, 0);
+    const config = join(root, "folio-local.json");
+    assert.equal(call("intake", config).status, 0);
+    const review = parse(call("review", config, "inbox-getting-started"));
+    assert.equal(call("approve", config, "inbox-getting-started", "--revision", review.selected.revision).status, 0);
+    assert.equal(call("run", config).status, 0);
+    const live = await readFile(join(root, "site/guides/getting-started/index.html"), "utf8");
+
+    const inbox = join(root, "inbox/getting-started.md");
+    await writeFile(inbox, (await readFile(inbox, "utf8")).replace(
+      "Add a Markdown file to the inbox folder.",
+      "Deliver a fresh amber envelope to the inbox folder.",
+    ));
+    assert.equal(call("intake", config).status, 0);
+    await writeFile(join(root, "center/theme.json"), `${JSON.stringify({ dark: { background: "#000000" } }, null, 2)}\n`);
+    const staleCheck = spawnSync(process.execPath, [publisher, "--center", join(root, "center"), "--out", join(root, "site"), "--require-approval", "--check"], { encoding: "utf8" });
+    const stalePlan = JSON.parse(staleCheck.stdout);
+    assert.equal(stalePlan.changes.articles.updated.some((row) => row.id === "inbox-getting-started"), false);
+    const staleRun = parse(call("run", config));
+    assert.equal(staleRun.status, "blocked");
+    assert.equal(staleRun.publish.changes.articles.updated.some((row) => row.id === "inbox-getting-started"), false);
+    assert.equal(await readFile(join(root, "site/guides/getting-started/index.html"), "utf8"), live);
+
+    await writeFile(join(root, "center/articles/inbox-getting-started.json"), "{");
+    const unreadCheck = spawnSync(process.execPath, [publisher, "--center", join(root, "center"), "--out", join(root, "site"), "--require-approval", "--check"], { encoding: "utf8" });
+    const unreadPlan = JSON.parse(unreadCheck.stdout);
+    assert.equal(unreadPlan.changes.articles.removed.some((row) => row.id === "inbox-getting-started"), false);
+    assert.equal(await readFile(join(root, "site/guides/getting-started/index.html"), "utf8"), live);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Blocked theme: an approved revision waiting behind a later edit stays on the update list", async () => {
+  const root = await mkdtemp(join(tmpdir(), "folio-blocked-lineage-"));
+  try {
+    const folio = resolve("scripts/folio-local.mjs");
+    const publisher = resolve("scripts/publish-center.mjs");
+    const call = (...args) => spawnSync(process.execPath, [folio, ...args], { encoding: "utf8" });
+    const parse = (result) => JSON.parse(result.stdout);
+    assert.equal(call("init", root, "--title", "Lineage").status, 0);
+    const config = join(root, "folio-local.json");
+    assert.equal(call("intake", config).status, 0);
+    const review = parse(call("review", config, "inbox-getting-started"));
+    assert.equal(call("approve", config, "inbox-getting-started", "--revision", review.selected.revision).status, 0);
+    assert.equal(call("run", config).status, 0);
+    const inbox = join(root, "inbox/getting-started.md");
+    const replace = async (from, to) => {
+      const text = await readFile(inbox, "utf8");
+      assert.equal(text.includes(from), true);
+      await writeFile(inbox, text.replace(from, to));
+      assert.equal(call("intake", config).status, 0);
+    };
+    await replace("Add a Markdown file to the inbox folder.", "Send an amber envelope to the inbox folder.");
+    const approved = parse(call("review", config, "inbox-getting-started"));
+    assert.equal(call("approve", config, "inbox-getting-started", "--revision", approved.selected.revision).status, 0);
+    await replace("Send an amber envelope to the inbox folder.", "Send a violet envelope to the inbox folder.");
+    await writeFile(join(root, "center/theme.json"), `${JSON.stringify({ dark: { background: "#000000" } }, null, 2)}\n`);
+    const live = await readFile(join(root, "site/guides/getting-started/index.html"), "utf8");
+    assert.match(live, /Add a Markdown file to the inbox folder/);
+    const checked = spawnSync(process.execPath, [publisher, "--center", join(root, "center"), "--out", join(root, "site"), "--require-approval", "--check"], { encoding: "utf8" });
+    const plan = JSON.parse(checked.stdout);
+    assert.equal(plan.changes.articles.updated.some((row) => row.id === "inbox-getting-started"), true);
+    const blocked = parse(call("run", config));
+    assert.equal(blocked.status, "blocked");
+    assert.equal(blocked.publish.changes.articles.updated.some((row) => row.id === "inbox-getting-started"), true);
+    assert.equal(await readFile(join(root, "site/guides/getting-started/index.html"), "utf8"), live);
+    assert.doesNotMatch(live, /Send a violet envelope/);
+    await writeFile(join(root, "center/theme.json"), `${JSON.stringify({
+      version: 1, background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "",
+    }, null, 2)}\n`);
+    assert.equal(parse(call("run", config)).status, "needs-attention");
+    const recovered = await readFile(join(root, "site/guides/getting-started/index.html"), "utf8");
+    assert.match(recovered, /Send an amber envelope to the inbox folder/);
+    assert.doesNotMatch(recovered, /Send a violet envelope/);
+    const again = parse(call("run", config));
+    assert.equal(again.status, "needs-attention");
+    assert.equal(await readFile(join(root, "site/guides/getting-started/index.html"), "utf8"), recovered);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Blocked theme: a new publishable article without approval is not listed as added", async () => {
+  const root = await mkdtemp(join(tmpdir(), "folio-blocked-legacy-mark-"));
+  try {
+    const folio = resolve("scripts/folio-local.mjs");
+    const publisher = resolve("scripts/publish-center.mjs");
+    const call = (...args) => spawnSync(process.execPath, [folio, ...args], { encoding: "utf8" });
+    const parse = (result) => JSON.parse(result.stdout);
+    assert.equal(call("init", root, "--title", "Legacy mark").status, 0);
+    const config = join(root, "folio-local.json");
+    assert.equal(call("intake", config).status, 0);
+    const review = parse(call("review", config, "inbox-getting-started"));
+    assert.equal(call("approve", config, "inbox-getting-started", "--revision", review.selected.revision).status, 0);
+    assert.equal(call("run", config).status, 0);
+
+    const catalogPath = join(root, "center/catalog.json");
+    const catalog = JSON.parse(await readFile(catalogPath, "utf8"));
+    catalog.articles.push({ id: "pending-guide", path: "/guides/pending", category: "Guides" });
+    await writeFile(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`);
+    const source = JSON.parse(await readFile(join(root, "center/articles/inbox-getting-started.json"), "utf8"));
+    source.article.local_document_id = "pending-guide";
+    source.article.entry_mode = "pending-guide";
+    source.article.title = "Pending guide";
+    delete source.inbox_source;
+    delete source.approved_revision;
+    source.publishable = true;
+    await writeFile(join(root, "center/articles/pending-guide.json"), `${JSON.stringify(source, null, 2)}\n`);
+
+    const snapshot = join(root, "snapshot");
+    await mkdir(snapshot);
+    for (const name of await readdir(root)) {
+      if (name === "snapshot") continue;
+      await cp(join(root, name), join(snapshot, name), { recursive: true });
+    }
+    const lists = {};
+    for (const theme of ["healthy", "blocked"]) {
+      const dir = join(root, theme);
+      await cp(snapshot, dir, { recursive: true });
+      await writeFile(join(dir, "center/theme.json"), `${JSON.stringify(theme === "blocked" ? { dark: { background: "#000000" } } : { version: 1, background: "#f2ead3" })}\n`);
+      const check = JSON.parse(spawnSync(process.execPath, [publisher, "--center", join(dir, "center"), "--out", join(dir, "site"), "--require-approval", "--check"], { encoding: "utf8" }).stdout);
+      const run = parse(call("run", join(dir, "folio-local.json")));
+      lists[theme] = {
+        check: check.changes.articles,
+        run: run.publish.changes.articles,
+      };
+      assert.equal(check.changes.articles.added.some((row) => row.id === "pending-guide"), false);
+      assert.equal(run.publish.changes.articles.added.some((row) => row.id === "pending-guide"), false);
+    }
+    assert.deepEqual(lists.healthy.check.added, lists.blocked.check.added);
+    assert.deepEqual(lists.healthy.run.added, lists.blocked.run.added);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

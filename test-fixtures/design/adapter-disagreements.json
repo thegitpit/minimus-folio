@@ -1,0 +1,31 @@
+{
+  "invalidBackground": {
+    "input": "red",
+    "browserRaw": "red",
+    "cliEffective": "#f2ead3",
+    "firstDivergentField": "background"
+  },
+  "uppercaseLogo": {
+    "browserKeepsUppercase": true,
+    "cliAcceptsUppercase": false,
+    "saveLowercasesWhenPresent": true,
+    "uppercaseFilenameIsMissing": true
+  },
+  "extraCssKey": {
+    "browserNotesExtraKeys": true,
+    "cliIgnoresSilently": true
+  },
+  "version9": {
+    "browserAcceptsValidFields": true,
+    "cliAcceptsValidFields": true
+  },
+  "changedLogoBytes": {
+    "cliOmitsLogo": true,
+    "reason": "sidecar hash does not match its bytes"
+  },
+  "filenameFallback": {
+    "logoName": "logo.png",
+    "cliAcceptsFilename": false,
+    "browserKeepsRaw": true
+  }
+}

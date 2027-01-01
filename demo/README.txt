@@ -106,6 +106,14 @@ Published page to save that file. Set the layout to Preview and save, then
 open Preview in Writer to see it. Republish to see the public page. Without
 that file the page stays a cream stack with Georgia type. The article text
 does not change. Raw CSS in theme.json is left out.
+Site Design saves private drafts in this browser and writes theme.json only
+after you review and apply. Publish stops when theme.json is damaged or uses
+a newer format, and the previous site stays in place.
+Site Design can also take a PNG, JPEG, or still WebP logo from your device.
+It keeps that logo in the browser until you apply it. Download design files
+gives a ZIP: copy its images file into the center's images folder first, then
+theme.json beside catalog.json. A missing or unusable logo is left out of the
+published pages and reported as theme.logoWarning.
 Check linkWarnings in the publish report for links to missing pages,
 unpublished articles, or missing headings. The report identifies the source
 article, link text, and destination. Warnings are advisory.

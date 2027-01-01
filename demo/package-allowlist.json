@@ -34,8 +34,11 @@
     "help/search-index.js",
     "help/sitemap.xml",
     "index.html",
+    "logo-image.js",
     "publication-revision.js",
     "publish-center.mjs",
+    "reader-content.js",
+    "reader-frame.js",
     "robots.txt",
     "routes.mjs",
     "sample-center/articles/folio-check-a-publish.json",
@@ -51,6 +54,7 @@
     "screenshot-slot.js",
     "search-content.js",
     "serve.mjs",
+    "site-theme.js",
     "styles.css"
   ]
 }

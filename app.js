@@ -1,4 +1,16 @@
 import { mountSampleWorkspace } from "./ui/sample-workspace.js";
+import { createSiteDesign } from "./ui/site-design.js";
+import {
+  PICKED_DRAFTS,
+  backupRecord,
+  centerIdentityHolds,
+  createDesignStore,
+  draftRecord,
+  recoveryPointFor,
+  resolveCenterIdentity,
+  validateBackupRecord,
+} from "./ui/design-session.js";
+import { loadLogoAsset, saveLogoAsset, verifyLogoDecodes } from "./ui/design-logo.js";
 import { guides, PRACTICE_MISTAKE, guideHTML, earlierRevision, related, catalog, SAMPLE_COMPARISON_ORIGIN } from "./guides.js";
 import { createDraftSummary, writeDraftSummary, removeDraftSummary, readDraftSummary, TEMPLATE_DOCUMENT_IDS } from "./draft-summary.js";
 import { compileArticleHealth, linkAuthorityForDocument } from "./article-health.js";
@@ -79,6 +91,8 @@ import {
 import {
   centerDocumentImageHashes,
   centerThemeWritable,
+  centerThemeCoordinated,
+  THEME_COORDINATION_ERROR,
   compileCenterTheme,
   createFileSystemAccessPort,
   addScratchDraftToCenter,
@@ -87,13 +101,16 @@ import {
   openCenterFolder,
   saveCenterGalleryImage,
   prepareCenterFolderDownload,
-  readCenterTheme,
+  applyCenterDesign,
+  recoverCenterDesign,
+  readCenterThemeSnapshot,
+  readCenterLogo,
+  decodeCenterThemeBytes,
   readCenterArticle,
   reviewFingerprint,
   resolveCenterOpen,
   saveCenterArticle,
   saveCenterDismissal,
-  saveCenterTheme,
 } from "./center-folder.js";
 import { previewFigureContent, previewFigureSlot } from "./scripts/screenshot-slot.js";
 import { articleForReviewQueue, centerReviewQueue, withDismissal } from "./scripts/publication-revision.js";
@@ -308,6 +325,7 @@ import {
   const managedDialog = document.querySelector("[data-managed-dialog]");
   const managedNote = document.querySelector("[data-managed-note]");
   const articlesDialog = document.querySelector("[data-articles-dialog]");
+  const siteDesignRoot = document.querySelector("[data-site-design]");
   const articlesResetConfirmation = document.querySelector("[data-reset-confirmation]");
   const articlesResetSaveState = document.querySelector("[data-reset-save-state]");
   const articlesImportInput = document.querySelector("[data-import-draft-input]");
@@ -3665,6 +3683,7 @@ import {
     return copies;
   };
 
+  let centerThemeEpoch = 0;
   const centerThemeSection = articlesDialog?.querySelector("[data-center-theme]");
   const centerThemeField = (name) => centerThemeSection?.querySelector(`[data-center-theme-${name}]`);
   const paintCenterThemeSwatches = () => {
@@ -3676,7 +3695,7 @@ import {
       swatch.style.background = /^#[0-9A-Fa-f]{6}$/u.test(value) ? value : "transparent";
     }
   };
-  const showCenterTheme = (values, notes, writable) => {
+  const showCenterTheme = (values, notes, writable, canApply = true) => {
     if (!centerThemeSection) return;
     centerThemeSection.hidden = false;
     for (const name of ["background", "text", "link", "font", "layout", "logo"]) {
@@ -3684,13 +3703,17 @@ import {
       if (field) field.value = values[name] ?? "";
     }
     paintCenterThemeSwatches();
+    const logoState = centerThemeSection.querySelector("[data-center-theme-logo-state]");
+    if (logoState) logoState.textContent = values.logo ? "Logo set" : "No logo";
     const save = centerThemeSection.querySelector("[data-action='save-center-theme']");
-    if (save) save.textContent = writable ? "Save theme" : "Download theme.json";
+    if (save) save.textContent = writable && canApply ? "Save theme" : "Download theme.json";
     const note = centerThemeSection.querySelector("[data-center-theme-note]");
     if (note) {
-      note.textContent = writable
-        ? "Saved as theme.json beside the catalog. Republish to update the public page."
-        : "This folder is read-only. Download theme.json and place it beside catalog.json. Republish to update the public page.";
+      note.textContent = !canApply
+        ? "This theme.json cannot be replaced. Download the original file, repair it, then save again."
+        : writable
+          ? "Saved as theme.json beside the catalog. Republish to update the public page."
+          : "This folder is read-only. Download theme.json and place it beside catalog.json. Republish to update the public page.";
     }
     const status = centerThemeSection.querySelector("[data-center-theme-status]");
     if (status) {
@@ -3704,73 +3727,402 @@ import {
       centerThemeSection.hidden = true;
       return;
     }
-    let theme;
-    try {
-      theme = await readCenterTheme(filesystem);
-    } catch {
-      theme = {
-        values: { background: "#f2ead3", text: "#323631", link: "#2f6567", font: "serif", layout: "stack", logo: "" },
-        notes: ["theme.json could not be read, so these are the built-in colors."],
-      };
+    const folder = centerFolderContext;
+    const { theme, baseline } = await readCenterThemeSnapshot(filesystem);
+    if (folder !== centerFolderContext) return;
+    showCenterTheme(theme.values, theme.notes, centerThemeWritable(filesystem), theme.canApply !== false);
+    if (folder) {
+      folder.layout = theme.values.layout;
+      folder.themeCanApply = theme.canApply !== false;
+      folder.themeOriginalBytes = theme.originalBytes || null;
+      folder.themeLogo = theme.values.logo || "";
+      folder.themeVersion = theme.values.version === 2 ? 2 : 1;
+      folder.themeShowName = theme.values.showName !== false;
+      folder.themeDarkLogo = theme.values.darkLogo || "";
+      folder.themeIcon = theme.values.icon || "";
+      folder.formBaseline = baseline;
     }
-    const hashes = await listCenterImageHashes(filesystem).catch(() => []);
-    const logos = centerThemeSection.querySelector("[data-center-theme-logos]");
-    if (logos) {
-      logos.replaceChildren(...hashes.map((hash) => {
-        const option = document.createElement("option");
-        option.value = hash;
-        return option;
-      }));
-    }
-    showCenterTheme(theme.values, theme.notes, centerThemeWritable(filesystem));
-    if (centerFolderContext) centerFolderContext.layout = theme.values.layout;
     applyWriterPreviewLayout();
   };
+  const centerThemeFields = () => ({
+    background: centerThemeField("background")?.value,
+    text: centerThemeField("text")?.value,
+    link: centerThemeField("link")?.value,
+    font: centerThemeField("font")?.value,
+    layout: centerThemeField("layout")?.value,
+    logo: centerThemeField("logo")?.value,
+    showName: centerFolderContext?.themeShowName !== false,
+    darkLogo: centerFolderContext?.themeDarkLogo || "",
+    icon: centerFolderContext?.themeIcon || "",
+    version: centerFolderContext?.themeVersion === 2 ? 2 : 1,
+  });
+  const sameCenterThemeFields = (left, right) => ["background", "text", "link", "font", "layout", "logo", "darkLogo", "icon"].every((name) => String(left?.[name] ?? "") === String(right?.[name] ?? ""))
+    && (left?.showName !== false) === (right?.showName !== false);
+  const setCenterThemeStatus = (message) => {
+    const status = centerThemeSection?.querySelector("[data-center-theme-status]");
+    if (!status) return;
+    status.hidden = !message;
+    status.textContent = message || "";
+  };
+  articlesDialog?.addEventListener("close", () => { centerThemeEpoch += 1; });
   if (centerThemeSection) {
     centerThemeSection.addEventListener("input", paintCenterThemeSwatches);
     centerThemeSection.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
+    });
+    centerThemeSection.querySelector("[data-action='choose-center-theme-logo']")?.addEventListener("click", async () => {
+      const folder = centerFolderContext;
+      if (!folder?.themeFilesystem) return;
+      const fields = centerThemeFields();
+      await openSiteDesign({ pending: { fields, baseline: folder.formBaseline || { state: "unreadable", bytes: null, digest: null }, focusLogo: true } });
     });
     const saveTheme = centerThemeSection.querySelector("[data-action='save-center-theme']");
     saveTheme?.addEventListener("click", async () => {
       const folder = centerFolderContext;
       const themeFilesystem = folder?.themeFilesystem;
       if (!themeFilesystem || !saveTheme) return;
-      const fields = {
-        background: centerThemeField("background")?.value,
-        text: centerThemeField("text")?.value,
-        link: centerThemeField("link")?.value,
-        font: centerThemeField("font")?.value,
-        layout: centerThemeField("layout")?.value,
-        logo: centerThemeField("logo")?.value,
-      };
+      const fields = centerThemeFields();
+      const epoch = centerThemeEpoch;
+      const sessionOpen = () => epoch === centerThemeEpoch && folder === centerFolderContext && articlesDialog?.open && !centerThemeSection.hidden;
       saveTheme.disabled = true;
       try {
+        if (folder.themeCanApply === false) {
+          const original = folder.themeOriginalBytes;
+          if (original) downloadBlob(new Blob([original], { type: "application/json" }), "theme.json");
+          setCenterThemeStatus("Downloaded the original theme.json. Repair it, then save again. This copy is not ready to install.");
+          return;
+        }
         if (!centerThemeWritable(themeFilesystem)) {
           const imageHashes = await listCenterImageHashes(themeFilesystem);
-          const compiled = compileCenterTheme({ ...fields, imageHashes });
+          if (!sessionOpen()) return;
+          const logo = String(fields.logo || "").trim().toLowerCase();
+          const checkRole = async (hash, kept, label, icon = false) => {
+            if (!hash) return true;
+            const found = await readCenterLogo(themeFilesystem, hash);
+            if (!sessionOpen()) return false;
+            if (!found.image || found.image.problem) {
+              setCenterThemeStatus(`This image cannot be used as a ${label}. ${found.image?.problem || `The ${label} file in the center folder could not be checked.`} ${label === "logo" ? "Choose another logo or remove it." : "Choose another image or remove it."} Nothing was downloaded.`);
+              return false;
+            }
+            const keep = label === "logo" && hash === String(kept || "").trim().toLowerCase();
+            const decoded = await verifyLogoDecodes(found.image.bytes, { strict: label === "logo" ? !keep : true });
+            if (!sessionOpen()) return false;
+            if (!decoded.ok) {
+              setCenterThemeStatus(`This image cannot be used as a ${label}. ${decoded.reason} ${label === "logo" ? "Choose another logo or remove it." : "Choose another image or remove it."} Nothing was downloaded.`);
+              return false;
+            }
+            if (icon && (decoded.format !== "png" || decoded.width !== decoded.height)) {
+              setCenterThemeStatus("The favicon must be a square PNG image. Choose another image or remove it. Nothing was downloaded.");
+              return false;
+            }
+            return true;
+          };
+          if (!await checkRole(logo, folder.themeLogo, "logo")) return;
+          if (!await checkRole(String(fields.darkLogo || "").trim().toLowerCase(), folder.themeDarkLogo, "dark logo")) return;
+          if (!await checkRole(String(fields.icon || "").trim().toLowerCase(), folder.themeIcon, "icon", true)) return;
+          if (!sameCenterThemeFields(fields, centerThemeFields())) {
+            setCenterThemeStatus("The Published page settings changed while the logo was checked. Download again to use the current settings. Nothing was downloaded.");
+            return;
+          }
+          const compiled = compileCenterTheme({
+            ...fields,
+            version: folder.themeVersion === 2 ? 2 : 1,
+            showName: folder.themeShowName !== false,
+            darkLogo: folder.themeDarkLogo || "",
+            icon: folder.themeIcon || "",
+            imageHashes,
+          });
+          if (!sessionOpen() || !sameCenterThemeFields(fields, centerThemeFields())) {
+            if (sessionOpen()) setCenterThemeStatus("The Published page settings changed while the logo was checked. Download again to use the current settings. Nothing was downloaded.");
+            return;
+          }
           downloadBlob(new Blob([compiled.bytes], { type: "application/json" }), "theme.json");
           showCenterTheme(compiled.theme, compiled.notes, false);
-          showToast("Downloaded theme.json. Place it beside catalog.json.");
+          setCenterThemeStatus("Downloaded theme.json. The center folder is unchanged. Place the file beside catalog.json, then publish to update the public site.");
           return;
         }
-        const saved = await saveCenterTheme({ filesystem: themeFilesystem, ...fields });
-        if (folder !== centerFolderContext) return;
-        if (!saved.ok) {
-          showToast(saved.error || "theme.json could not be saved.");
-          return;
-        }
-        showCenterTheme(saved.theme, saved.notes, true);
-        if (folder === centerFolderContext) centerFolderContext.layout = saved.theme.layout;
-        applyWriterPreviewLayout();
-        showToast(`Saved theme.json to the ${folder.folderName} folder.`);
+        await openSiteDesign({ pending: { fields, baseline: folder.formBaseline || { state: "unreadable", bytes: null, digest: null } } });
+        showToast("Review the design before applying it to this center.");
       } catch {
-        showToast("theme.json could not be saved.");
+        if (sessionOpen()) setCenterThemeStatus("theme.json could not be saved. Nothing was downloaded.");
       } finally {
         saveTheme.disabled = false;
       }
     });
   }
+
+  let siteDesignReturn = null;
+  let activeDesign = null;
+  const designStore = createDesignStore();
+  const designThemeAt = (baseline) => {
+    if (!baseline || baseline.state === "unreadable") return null;
+    const theme = decodeCenterThemeBytes(baseline.bytes);
+    return theme.canApply === false ? null : (theme.effective || theme.values);
+  };
+  const readDesignSession = async (folder, identity, pending = null, activate = true, watch = []) => {
+    const { theme, baseline, losses } = await readCenterThemeSnapshot(folder.themeFilesystem);
+    const verified = identity.verified === true;
+    const draftHome = verified ? identity.centerId : PICKED_DRAFTS;
+    const operations = verified ? designStore.listOperations(identity.centerId) : [];
+    const recovery = verified ? recoveryPointFor(operations, baseline) : null;
+    const images = (folder.galleryImages || []).map((image) => ({
+      hash: image.hash,
+      alt: image.alt || "",
+      bytes: image.bytes,
+      contentType: image.contentType || "image/png",
+    }));
+    const current = (folder.previewArticles || []).find((article) => article.id === currentDocumentId && article.publishable);
+    const drafts = designStore.listDrafts(draftHome);
+    const live = new Set(await listCenterImageHashes(folder.themeFilesystem));
+    const gallery = images.filter((image) => live.has(image.hash));
+    const relevant = [...new Set([
+      (theme.effective || theme.values).logo, pending?.fields?.logo,
+      (theme.effective || theme.values).darkLogo, pending?.fields?.darkLogo,
+      (theme.effective || theme.values).icon, pending?.fields?.icon,
+      ...drafts.flatMap((row) => [row.design?.logo, row.design?.darkLogo, row.design?.icon]), ...watch,
+    ].map((hash) => String(hash || "").trim().toLowerCase()).filter((hash) => /^[a-f0-9]{64}$/u.test(hash)))];
+    const logoStates = {};
+    for (const hash of relevant) {
+      const found = await readCenterLogo(folder.themeFilesystem, hash);
+      logoStates[hash] = found.state;
+      const index = gallery.findIndex((image) => image.hash === hash);
+      const alt = index >= 0 ? gallery[index].alt : "";
+      if (index >= 0) gallery.splice(index, 1);
+      if (found.image) gallery.splice(index >= 0 ? index : gallery.length, 0, { ...found.image, alt });
+    }
+    const wanted = [...new Set(drafts.flatMap((row) => [row.logoAsset, row.darkLogoAsset, row.iconAsset]).filter((hash) => hash && logoStates[hash] !== "present"))];
+    const logoAssets = (await Promise.all(wanted.map((hash) => loadLogoAsset(draftHome, hash)))).filter(Boolean);
+    const sessionId = crypto.randomUUID();
+    if (activate) activeDesign = { sessionId, folder, identity };
+    return {
+      ready: true,
+      sessionId,
+      siteTitle: folder.catalog?.title || folder.folderName || "Help Center",
+      theme: theme.effective || theme.values,
+      themeCanApply: theme.canApply !== false,
+      themeOriginalBytes: theme.originalBytes || null,
+      themeNotes: theme.notes || [],
+      themeAt: designThemeAt,
+      baseline,
+      losses,
+      articles: folder.previewArticles || [],
+      categoryDescriptions: folder.catalog?.categoryDescriptions || {},
+      images: gallery,
+      logoStates,
+      screenshotSlots: folder.screenshotSlots || [],
+      articleId: current?.id || "",
+      categoryName: current?.category || "",
+      helpUrl: folder.catalog?.helpUrl || "",
+      siteLinks: folder.catalog?.siteLinks || [],
+      locale: folder.catalog?.locale || "",
+      description: folder.catalog?.description || "",
+      folderName: folder.folderName || "center",
+      writable: centerThemeWritable(folder.themeFilesystem),
+      writeBlocked: centerThemeCoordinated(folder.themeFilesystem) ? "" : THEME_COORDINATION_ERROR,
+      verified,
+      centerId: verified ? identity.centerId : null,
+      draftHome,
+      drafts,
+      logoAssets,
+      recovery,
+      backupExport: recovery || operations.find((row) => !row.aborted) || null,
+      operationFor: (operationId) => (verified ? designStore.readOperation(identity.centerId, operationId) : null),
+      pending,
+    };
+  };
+  const liveDesign = (session) => (
+    session && activeDesign?.sessionId === session.sessionId && activeDesign.folder === centerFolderContext ? activeDesign : null
+  );
+  const designWriter = (session, beginCommit) => {
+    const live = liveDesign(session);
+    const centerId = live.identity.centerId;
+    const { folder } = live;
+    return {
+      filesystem: folder.themeFilesystem,
+      centerId,
+      destinationVerified: live.identity.verified === true,
+      requireBackup: true,
+      requireProposal: true,
+      beginCommit: () => {
+        if (liveDesign(session) !== live) return "This design session is no longer active. The center was left unchanged.";
+        return beginCommit?.() || "";
+      },
+      guard: async () => {
+        if (liveDesign(session) !== live) return "This design session is no longer active. The center was left unchanged.";
+        if (!await centerIdentityHolds({ handle: folder.directoryHandle, centerId })) {
+          return "This folder no longer matches the verified center. The center was left unchanged.";
+        }
+        return liveDesign(session) === live ? "" : "This design session is no longer active. The center was left unchanged.";
+      },
+      saveBackup: async (operation) => {
+        const latest = designStore.listOperations(centerId)[0];
+        const record = await backupRecord({
+          centerId,
+          operationId: operation.operationId,
+          kind: operation.kind,
+          baseline: operation,
+          proposedBytes: operation.proposedBytes,
+          proposedDigest: operation.proposedDigest,
+          sourceOperationId: operation.sourceOperationId,
+          order: Math.max(Date.now(), (latest?.order || 0) + 1),
+        });
+        return designStore.writeBackup(centerId, record);
+      },
+      finishBackup: (operation, receipt) => designStore.finishBackup(centerId, operation.operationId, receipt),
+      abortBackup: (operation) => designStore.abortBackup(centerId, operation.operationId),
+    };
+  };
+  let detachedDesignOutcome = "";
+  const reportDetachedDesign = (session, result, done) => {
+    if (liveDesign(session) || !(result?.wrote || result?.uncertain)) return;
+    detachedDesignOutcome = result.ok ? done : `The previous center: ${result.error}`;
+    showToast(detachedDesignOutcome);
+  };
+  const siteDesign = createSiteDesign({
+    root: siteDesignRoot,
+    getSession: async ({ pending } = {}) => {
+      const folder = centerFolderContext;
+      if (!folder?.themeFilesystem) return { ready: false };
+      const identity = await resolveCenterIdentity({
+        handle: folder.directoryHandle,
+        kind: folder.themeFilesystem.kind,
+        folderName: folder.folderName,
+      });
+      if (folder !== centerFolderContext) return { ready: false };
+      const session = await readDesignSession(folder, identity, pending || null);
+      if (folder !== centerFolderContext) return { ready: false };
+      session.notice = detachedDesignOutcome;
+      detachedDesignOutcome = "";
+      return session;
+    },
+    checkLogo: async (session, hash) => {
+      const live = liveDesign(session);
+      if (!live) return null;
+      const found = await readCenterLogo(live.folder.themeFilesystem, hash);
+      return liveDesign(session) === live ? found : null;
+    },
+    refreshSession: async (session, { peek = false, watch = [] } = {}) => {
+      const live = liveDesign(session);
+      if (!live) return { ready: false };
+      const next = await readDesignSession(live.folder, live.identity, null, !peek, watch);
+      return live.folder === centerFolderContext ? next : { ready: false };
+    },
+    readAppliedTheme: async (session) => {
+      const live = liveDesign(session);
+      if (!live) return { ready: false };
+      const folder = live.folder;
+      const { theme, baseline } = await readCenterThemeSnapshot(folder.themeFilesystem);
+      if (liveDesign(session) !== live || folder !== centerFolderContext) return { ready: false };
+      return {
+        ready: true,
+        baseline,
+        theme: theme.effective || theme.values,
+        themeCanApply: theme.canApply !== false,
+        themeStatus: theme.status,
+      };
+    },
+    onSaveDraft: async ({ session, fields, draftId, parent, baseline, logoAsset, darkLogoAsset, iconAsset }) => {
+      const live = liveDesign(session);
+      if (!live) return { ok: false, error: "This design session is no longer active. Export the draft to keep a copy." };
+      for (const asset of [logoAsset, darkLogoAsset, iconAsset].filter(Boolean)) {
+        try {
+          await saveLogoAsset(session.draftHome, asset);
+        } catch (error) {
+          const reason = error?.name === "QuotaExceededError" ? "This browser is out of storage for the logo." : "The logo could not be saved in this browser.";
+          return { ok: false, error: `${reason} The earlier draft is unchanged. Export this design to keep a copy.` };
+        }
+      }
+      try {
+        const record = designStore.writeDraft(session.draftHome, await draftRecord({
+          centerId: session.draftHome,
+          draftId,
+          parent,
+          folderName: live.folder.folderName,
+          baseline,
+          design: fields,
+          logoAsset: logoAsset?.hash,
+          darkLogoAsset: darkLogoAsset?.hash,
+          iconAsset: iconAsset?.hash,
+        }));
+        return { ok: true, record, drafts: designStore.listDrafts(session.draftHome) };
+      } catch {
+        return { ok: false, error: "The private draft could not be saved. The design is still open in this window. Export it to keep a copy." };
+      }
+    },
+    onApply: async ({ session, proposal, beginCommit }) => {
+      const live = liveDesign(session);
+      if (!live) return { ok: false, error: "This design session is no longer active. The center was left unchanged." };
+      if (!proposal || proposal.sessionId !== session.sessionId || proposal.centerId !== session.centerId
+        || proposal.expected !== session.baseline || !proposal.fields) {
+        return { ok: false, error: "This review is incomplete. Review the design again. The center was left unchanged." };
+      }
+      const result = await applyCenterDesign({
+        ...proposal.fields,
+        ...designWriter(session, beginCommit),
+        expected: proposal.expected,
+        reviewedBytes: proposal.reviewedBytes,
+        reviewedDigest: proposal.reviewedDigest,
+        repairAccepted: proposal.repairAccepted === true,
+        upgradeAccepted: proposal.upgradeAccepted === true,
+        logoAsset: proposal.logoAsset || null,
+        logoApproved: proposal.logoAsset?.hash || "",
+        darkLogoAsset: proposal.darkLogoAsset || null,
+        darkLogoApproved: proposal.darkLogoAsset?.hash || "",
+        iconAsset: proposal.iconAsset || null,
+        iconApproved: proposal.iconAsset?.hash || "",
+        approvedAssets: [proposal.logoAsset?.hash, proposal.darkLogoAsset?.hash, proposal.iconAsset?.hash].filter(Boolean),
+      });
+      if (result.ok || result.outcome === "verified-proposed") {
+        if (proposal.revision) {
+          try {
+            designStore.retireDraft(session.draftHome, proposal.draftId, proposal.revision);
+          } catch {
+            result.retireFailed = true;
+          }
+        }
+        if (live.folder === centerFolderContext) await refreshCenterThemeForm(live.folder.themeFilesystem);
+      }
+      reportDetachedDesign(session, result, "Applied theme.json to the previous center.");
+      return result;
+    },
+    onRecover: async ({ session, operationId, beginCommit }) => {
+      const live = liveDesign(session);
+      if (!live) return { ok: false, error: "This design session is no longer active. The current file was left unchanged." };
+      const centerId = live.identity.centerId;
+      const result = await recoverCenterDesign({
+        ...designWriter(session, beginCommit),
+        operationId,
+        readOperation: (id) => designStore.readOperation(centerId, id),
+        validateOperation: (record) => validateBackupRecord(record, centerId),
+        currentOperation: (current) => recoveryPointFor(designStore.listOperations(centerId), current),
+      });
+      if ((result.ok || result.outcome === "verified-proposed") && live.folder === centerFolderContext) {
+        await refreshCenterThemeForm(live.folder.themeFilesystem);
+      }
+      reportDetachedDesign(session, result, "Restored the previous theme.json in the previous center.");
+      return result;
+    },
+    onClose: () => {
+      activeDesign = null;
+      const back = siteDesignReturn;
+      siteDesignReturn = null;
+      if (!back) return;
+      if (back.surface) showSurface(back.surface, { preserveDrawer: true });
+      window.scrollTo(0, back.scroll || 0);
+      const editor = writerMount?.querySelector("[contenteditable='true']") || writerTitle;
+      editor?.focus();
+    },
+  });
+  const openSiteDesign = async ({ pending } = {}) => {
+    siteDesignReturn = {
+      documentId: currentDocumentId,
+      surface: currentSurface,
+      scroll: window.scrollY,
+    };
+    if (articlesDialog?.open) articlesDialog.close();
+    if (toast) toast.hidden = true;
+    await siteDesign.open({ pending });
+  };
 
   const revokeScreenshotUrls = (folder) => {
     const urls = folder?.screenshotUrls;
@@ -3945,7 +4297,9 @@ import {
     renderCenterReviewQueue(rows);
   };
 
-  const presentCenterFolder = async ({ filesystem, files, folderName }) => {
+  const presentCenterFolder = async ({ filesystem, files, folderName, handle }) => {
+    centerThemeEpoch += 1;
+    if (siteDesign.isOpen()) siteDesign.close();
     const opened = await openCenterFolder({
       filesystem,
       files,
@@ -3962,6 +4316,7 @@ import {
     const figures = await screenshotFiguresForFolder(opened.filesystem || filesystem);
     centerFolderContext = {
       filesystem,
+      directoryHandle: handle || null,
       themeFilesystem: opened.filesystem || filesystem,
       folderName: folderName || "center",
       catalog: opened.catalog,
@@ -3972,6 +4327,21 @@ import {
         category: article.catalogRow?.category || "",
         publishable: article.publishable === true,
       })),
+      previewArticles: opened.articles.map((article) => ({
+        id: article.id,
+        title: article.title || article.id,
+        path: article.catalogRow?.path || "",
+        category: article.catalogRow?.category || "",
+        updated: article.catalogRow?.updated || "",
+        publishable: article.publishable === true,
+        document: article.document,
+        related: article.metadata?.related || [],
+        metadata: article.metadata,
+        profile: article.metadata?.profile,
+        confidence: article.metadata?.confidence,
+        movedFrom: article.catalogRow?.movedFrom || [],
+      })),
+      galleryImages: opened.galleryImages || [],
       layout: "stack",
       ...figures,
       queueArticles: opened.articles.map(articleForReviewQueue),
@@ -4026,6 +4396,7 @@ import {
         const handle = await window.showDirectoryPicker({ mode: "readwrite", id: "minimus-folio-center" });
         await presentCenterFolder({
           filesystem: createFileSystemAccessPort(handle),
+          handle,
           folderName: handle.name || "center",
         });
       } catch (error) {
@@ -4041,6 +4412,7 @@ import {
     const picked = [...(centerFolderInput.files || [])];
     centerFolderInput.value = "";
     if (!picked.length) return;
+    centerThemeEpoch += 1;
     try {
       const files = [];
       for (const file of picked) {
@@ -4263,6 +4635,16 @@ import {
           matchedCenterCopies.set(input.id, reviewFingerprint(input));
           const choice = pendingCenterArticles.get(input.id);
           if (choice) updateCenterChoice({ ...choice, title: input.title, needsConfirm: false });
+          const preview = folder.previewArticles?.find((article) => article.id === input.id);
+          if (preview) {
+            preview.document = input.document;
+            preview.title = input.title || preview.title;
+            preview.publishable = input.publishable === true;
+            preview.related = result.metadata?.related ?? preview.related;
+            preview.metadata = result.metadata ?? preview.metadata;
+            preview.profile = result.metadata?.profile ?? preview.profile;
+            preview.confidence = result.metadata?.confidence ?? preview.confidence;
+          }
           const stored = folder.queueArticles?.find((article) => article.id === input.id);
           if (stored) {
             stored.document = input.document;
@@ -5504,6 +5886,9 @@ import {
     if (action === "articles") {
       if (mobileHeaderMedia.matches) setMobileHeaderDisclosure(false);
       openArticlesDialog();
+    }
+    if (action === "open-site-design") {
+      void openSiteDesign();
     }
     if (action === "toggle-mobile-header") setMobileHeaderDisclosure(mobileHeaderPanel.hidden);
     if (action === "toggle-changelog") toggleChangelog();
